@@ -4,7 +4,7 @@
 use crate::geom::{self, Grid};
 use crate::osm::{MapData, Tags};
 use crate::render::{shade, v3, GpuMesh, MeshBuilder, Renderer, MAT_ADD, MAT_GLOW, MAT_TINT, MAT_WATER, MAT_WET};
-use crate::{buildings, landmarks, props};
+use crate::{buildings, campus, landmarks, props};
 use macroquad::math::{Vec2, Vec3};
 use std::collections::HashMap;
 
@@ -665,7 +665,7 @@ pub fn build(data: &MapData, renderer: &Renderer) -> World {
     for a in &data.areas {
         if a.tags.contains_key("building") {
             building_count += 1;
-            if !landmarks::try_build(&mut ch, a, &mut walls, &mut map, jamno) {
+            if !campus::try_build(&mut ch, a, &mut walls, &mut map) && !landmarks::try_build(&mut ch, a, &mut walls, &mut map, jamno) {
                 let ctx = buildings::Ctx { segs: &segs, seg_grid: &seg_grid };
                 buildings::add_building(&mut ch, &ctx, &a.outer, &a.holes, &a.tags, &mut walls, &mut map);
             }

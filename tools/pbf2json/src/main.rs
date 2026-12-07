@@ -70,6 +70,7 @@ fn node_wanted(t: &Tags) -> bool {
         || is(t, "highway", &["traffic_signals", "bus_stop"])
         || is(t, "amenity", &["bench", "fountain"])
         || is(t, "historic", &["memorial", "monument"])
+        || is(t, "tourism", &["artwork"])
 }
 
 fn tags_json(t: &Tags) -> Value {

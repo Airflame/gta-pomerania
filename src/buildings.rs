@@ -227,7 +227,11 @@ pub fn add_building(ch: &mut Chunks, ctx: &Ctx, outer: &[Vec2], holes: &[Vec<Vec
     let (oc, ou, oa, ob) = geom::min_area_obb(&outer);
     let rectness = if holes.is_empty() { area / (4.0 * oa * ob).max(1e-3) } else { 0.0 };
     let (seed, seed2) = (geom::hash01(c.x, c.y, 1), geom::hash01(c.x, c.y, 2));
-    let style = building_style(tags, area, rectness, seed, seed2, c);
+    let mut style = building_style(tags, area, rectness, seed, seed2, c);
+    if let Some((facade, wall)) = crate::campus::street_look(tags, seed) {
+        style.facade = facade;
+        style.wall = wall;
+    }
     let h = style.height;
     let tris = geom::triangulate(&outer, &holes);
     for t in &tris {

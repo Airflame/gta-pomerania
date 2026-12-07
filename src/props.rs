@@ -135,6 +135,8 @@ pub fn build(ch: &mut Chunks, data: &MapData, segs: &[RoadSeg], grid: &Grid, wal
             }
             (_, "bench", _, _) => bench(&mut mb, p.pos, h * std::f32::consts::TAU),
             (_, "fountain", _, _) => fountain(&mut mb, &mut glow, p.pos),
+            // Władysław Hasior's "Płomienne ptaki" at the Politechnika (1982)
+            (_, _, "memorial", _) if tag(t, "artist_name").contains("Hasior") => crate::campus::hasior_birds(&mut mb, &mut glow, p.pos),
             (_, _, "memorial" | "monument", _) => memorial(&mut mb, &mut glow, p.pos, h, tag(t, "memorial")),
             (_, _, _, "mast" | "tower") => {
                 let mut height = t.get("height").and_then(|s| parse_num(s)).unwrap_or(0.0);

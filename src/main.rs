@@ -2,6 +2,7 @@
 //! built from real OpenStreetMap data.
 
 mod buildings;
+mod campus;
 mod geom;
 mod hud;
 mod landmarks;
@@ -20,7 +21,7 @@ const LANDMARKS: [(&str, f64, f64); 10] = [
     ("Rynek Staromiejski", 54.19086, 16.18165),
     ("Dworzec PKP Koszalin", 54.19068, 16.16972),
     ("Amfiteatr im. I. J. Paderewskiego", 54.19362, 16.18816),
-    ("Politechnika Koszalińska", 54.20546, 16.17790),
+    ("Politechnika Koszalińska, Śniadeckich", 54.20362, 16.19743),
     ("Góra Chełmska", 54.20390, 16.22700),
     ("Bałtycki Teatr Dramatyczny", 54.18642, 16.18502),
     ("Osiedle Unii Europejskiej", 54.21946, 16.17378),
@@ -81,10 +82,18 @@ struct Args {
     pitch: Option<f32>,
     /// start at the road nearest to this latitude, longitude
     pos: Option<(f64, f64)>,
+    /// fixed camera for screenshots: eye and target as latitude, longitude, height
+    eye: Option<(f64, f64, f32)>,
+    look: Option<(f64, f64, f32)>,
+}
+
+fn parse_point(s: &str) -> Option<(f64, f64, f32)> {
+    let mut it = s.split(',').map(|p| p.trim());
+    Some((it.next()?.parse().ok()?, it.next()?.parse().ok()?, it.next().and_then(|h| h.parse().ok()).unwrap_or(1.5)))
 }
 
 fn parse_args() -> Args {
-    let mut a = Args { screenshot: None, frames: 90, at: None, map: false, map_zoom: 1.0, cam: None, yaw: None, throttle: 0.0, steer: 0.0, zoom: 1.0, pitch: None, pos: None };
+    let mut a = Args { screenshot: None, frames: 90, at: None, map: false, map_zoom: 1.0, cam: None, yaw: None, throttle: 0.0, steer: 0.0, zoom: 1.0, pitch: None, pos: None, eye: None, look: None };
     let v: Vec<String> = std::env::args().collect();
     let mut i = 1;
     while i < v.len() {
@@ -106,6 +115,8 @@ fn parse_args() -> Args {
                 });
                 i += 1;
             }
+            "--eye" => { a.eye = next.as_deref().and_then(parse_point); i += 1; }
+            "--look" => { a.look = next.as_deref().and_then(parse_point); i += 1; }
             "--zoom" => { a.zoom = next.and_then(|s| s.parse().ok()).unwrap_or(1.0); i += 1; }
             "--pitch" => { a.pitch = next.and_then(|s| s.parse::<f32>().ok()).map(|d| d.to_radians()); i += 1; }
             "--cam" => {
@@ -195,11 +206,17 @@ impl Game {
         let Some(n) = self.world.nearest_node(p) else { return };
         let node = &self.world.nodes[n as usize];
         let pos = node.pos;
-        let heading = node.edges.first().map(|e| {
+        // drive off along the road that heads most towards the landmark, so it is in view
+        let to_target = (p - pos).normalize_or_zero();
+        let edge = node.edges.iter().max_by(|a, b| {
+            let score = |e: &&world::Edge| (self.world.nodes[e.to as usize].pos - pos).normalize_or_zero().dot(to_target);
+            score(a).total_cmp(&score(b))
+        });
+        let heading = edge.map(|e| {
             let d = self.world.nodes[e.to as usize].pos - pos;
             d.y.atan2(d.x)
         }).unwrap_or(0.0);
-        let lane = node.edges.first().map(|e| e.lane).unwrap_or(0.0);
+        let lane = edge.map(|e| e.lane).unwrap_or(0.0);
         let right = Vec2::new(-heading.sin(), heading.cos());
         // clear traffic near the destination
         self.vehicles.retain(|v| v.is_player || v.pos.distance(pos) > 15.0);
@@ -870,6 +887,13 @@ async fn main() {
         game.fps = game.fps * 0.95 + (1.0 / get_frame_time().max(1e-4)) * 0.05;
         game.update(dt);
         let (eye, target) = game.update_camera(dt);
+        let (eye, target) = match (args.eye, args.look) {
+            (Some(e), Some(l)) => {
+                let (pe, pl) = (osm::project(e.0, e.1), osm::project(l.0, l.1));
+                (Vec3::new(pe.x, e.2, pe.y), Vec3::new(pl.x, l.2, pl.y))
+            }
+            _ => (eye, target),
+        };
         game.draw_world(eye, target);
         game.draw_hud();
 

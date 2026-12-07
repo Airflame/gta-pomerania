@@ -105,21 +105,21 @@ pub fn try_build(ch: &mut Chunks, a: &Area, walls_out: &mut Vec<(Vec2, Vec2)>, m
 // ------------------------------------------------------------------ helpers
 
 /// Local frame of a footprint: centre, unit axis pointing east-ish, half length, half width.
-struct Frame {
-    c: Vec2,
-    e: Vec2,
-    s: Vec2,
-    hl: f32,
-    hw: f32,
+pub(crate) struct Frame {
+    pub c: Vec2,
+    pub e: Vec2,
+    pub s: Vec2,
+    pub hl: f32,
+    pub hw: f32,
 }
 
 impl Frame {
-    fn of(outer: &[Vec2]) -> Frame {
+    pub fn of(outer: &[Vec2]) -> Frame {
         let (oc, ou, oa, ob) = geom::min_area_obb(outer);
         let e = if ou.x >= 0.0 { ou } else { -ou };
         Frame { c: oc, e, s: perp(e), hl: oa, hw: ob }
     }
-    fn p(&self, x: f32, y: f32) -> Vec2 {
+    pub fn p(&self, x: f32, y: f32) -> Vec2 {
         self.c + self.e * x + self.s * y
     }
     fn rot(&self) -> f32 {
@@ -128,7 +128,7 @@ impl Frame {
 }
 
 /// Oriented box: centre `c`, axis `ax` (unit), half sizes along/across.
-fn obox(mb: &mut MeshBuilder, c: Vec2, ax: Vec2, hl: f32, hw: f32, y0: f32, y1: f32, col: [u8; 3], facade: Option<Facade>) {
+pub(crate) fn obox(mb: &mut MeshBuilder, c: Vec2, ax: Vec2, hl: f32, hw: f32, y0: f32, y1: f32, col: [u8; 3], facade: Option<Facade>) {
     let s = perp(ax);
     let mut ring = vec![c - ax * hl - s * hw, c + ax * hl - s * hw, c + ax * hl + s * hw, c - ax * hl + s * hw];
     if geom::signed_area(&ring) < 0.0 {

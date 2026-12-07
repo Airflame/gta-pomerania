@@ -55,7 +55,7 @@ python scripts/fetch_tiles.py 3     # 3×3 tiles, merged into assets/koszalin.js
 | M | full map of Koszalin with street names (wheel: zoom, drag: pan) |
 | N | spawn a car in front of you |
 | R | put the car back on the nearest road |
-| 1–9, 0 | teleport: Rynek Staromiejski, Dworzec PKP, Amfiteatr, Politechnika, Góra Chełmska, Bałtycki Teatr Dramatyczny, Os. Unii Europejskiej, Katedra, Jamno, Mielno (Jezioro Jamno) |
+| 1–9, 0 | teleport: Rynek Staromiejski, Dworzec PKP, Amfiteatr, Politechnika (Śniadeckich campus), Góra Chełmska, Bałtycki Teatr Dramatyczny, Os. Unii Europejskiej, Katedra, Jamno, Mielno (Jezioro Jamno) |
 | H / F1 | help |
 
 ## What is modelled from real data
@@ -80,6 +80,24 @@ python scripts/fetch_tiles.py 3     # 3×3 tiles, merged into assets/koszalin.js
   * **Wieża widokowa on Góra Chełmska** (1888, 31.5 m): a brick observation tower with a glazed lookout.
   * **Kościół pw. Matki Boskiej Różańcowej in Jamno** and the other village churches: brick Gothic with a west tower,
     or an onion-domed Orthodox church.
+* **Politechnika Koszalińska**, all three campuses, modelled from photographs and the university's own campus
+  illustration on the real OSM footprints (see `src/campus.rs`):
+  * **Śniadeckich 2** (main campus, teleport key 4): the two 8-storey slabs on a red ground floor. The north slab (C)
+    has green-grey bands, a glazed stair shaft, antenna masts and the name in gold letters. The south slab (A) has a
+    gold-glazed stair strip. Between them is the dark-glass entrance pavilion B with the lit "POLITECHNIKA KOSZALIŃSKA"
+    sign over a blue "REKRUTACJA" board, fairy lights and a canopy. Behind them are the six pavilions D–I of the 2007–2012 expansion, in white,
+    timber and orange, with maroon roof bands, glazed corner stair towers and rooftop plant frames. They are joined
+    by glazed footbridges with diagonal timber trusses. Nearby are the sports hall (Hala Widowiskowo-Sportowa,
+    Śniadeckich 4), whose outward-leaning facade has a pattern of dark grey and red rectangles over a glazed ground
+    floor, and Władysław Hasior's "Płomienne ptaki" (1982), a row of blue birds on red wheeled carts on the
+    embankment.
+  * **Kwiatkowskiego 6E**: the 7-storey beige slab with a stacked glazed bay, gold lettering, white pilasters on
+    the gable and a white stair tower with antennas. It also has the 4-storey glazed wing with an orange end panel
+    and the 2-storey yellow annex with an orange band and an entrance portico under a blue glass canopy.
+  * **Racławicka 15–17**: buildings A, A1 (library, with a colonnade), B, B-C, C, D (with an external stair gallery),
+    E (with a roof lantern), H, J, L, M and W (with green fins). They are cream, with dark roofs and orange copings,
+    and have the storey counts shown in the university's illustration.
+  * The prefab blocks of Osiedle Śniadeckich get their pale yellow and peach paint.
 * **Street furniture and details** from OSM points and lines: traffic lights on the real junctions,
   bus shelters with lit adverts, benches, fountains with lit jets, memorials, city walls with battlements
   (Koszalin's medieval wall fragments), walls and hedges, and telecom masts. Ordinary mobile-phone masts are grey;
@@ -117,8 +135,8 @@ HUD with a dark neon map.
 * The terrain is flat. Real Koszalin is hilly (Góra Chełmska is 137 m high), so the observation tower stands on level ground.
   Adding elevation would need a DEM data source.
 * Landmark shapes follow published descriptions and photos, not measured drawings, so proportions and roof colours are approximate.
-* The Politechnika Koszalińska campus has no individual landmark model; its buildings use the generic styles
-  (glass/modernist for university buildings).
+* The Politechnika buildings are not measured. Their heights come from storey counts, and the window rhythm is the
+  generic facade pattern.
 * Bridges and tunnels are drawn at ground level.
 * There are no pedestrians, police or missions; this version is purely about driving and exploring.
 
@@ -131,6 +149,7 @@ HUD with a dark neon map.
 | `src/world.rs` | builds the city: road ribbons, pavements, land use, trees, the sea, collision walls, road graph |
 | `src/buildings.rs` | generic buildings: style selection, facade styles, roofs, balconies, awnings, rooftop details |
 | `src/landmarks.rs` | hand-modelled landmarks (cathedral, town hall, chapel, amphitheatre, observation tower, churches) |
+| `src/campus.rs` | Politechnika Koszalińska: the Śniadeckich, Kwiatkowskiego and Racławicka campuses, the sports hall, Hasior's "Płomienne ptaki" |
 | `src/props.rs` | street furniture, walls, piers, masts, boats, beach umbrellas, sea polygon from the coastline |
 | `src/render.rs` | miniquad renderer: sky shader, static GPU chunks, frustum culling, sky-coloured fog, colour grading, procedural windows and neon, reflective materials, additive glow pass |
 | `src/vehicle.rs` | car models, arcade driving physics, AI traffic |
@@ -141,7 +160,16 @@ HUD with a dark neon map.
 Debug flags for automated screenshots:
 `--screenshot out.png --frames 120 --at 3 --cam far --yaw 90 --zoom 4 --pitch 20 --throttle 1 --steer 0.3 --map --map-zoom 4`.
 `--at` uses the same numbers as the teleport keys (1–9, 0). `--pos 54.2628,16.0560` starts at the road nearest to a
-latitude and longitude.
+latitude and longitude. `--eye lat,lon,height --look lat,lon,height` fixes the camera anywhere, for close-ups.
+
+## Sources for the Politechnika models
+
+* Wikimedia Commons, category "Koszalin University of Technology" (CC licences): "Koszalin University of Technology
+  2010-08.jpg", "Technical University of Koszalin.jpg", "Politechnika koszalińska blok e.jpg", "Politechnika
+  koszalińska tyły.jpg", "Politechnika Koszalińska-ekonomia i zarzadzanie.jpg",
+  "Plomienne ptaki.Wladyslaw.Hasior.Koszalin.JPG" and "Hala widowiskowo-sportowa koszalin.jpg".
+* The university brochure "Koszalin and Its University" (tu.koszalin.pl), with the illustrated plans of all three campuses.
+* "Rozbudowa kampusu Politechniki Koszalińskiej przy ul. Śniadeckich" (tu.koszalin.pl), about the 2007–2012 expansion.
 
 ## Licence of the data
 

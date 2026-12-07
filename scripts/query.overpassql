@@ -20,6 +20,6 @@
   node[man_made~"^(tower|mast|lighthouse)$"];
   node[highway~"^(traffic_signals|bus_stop)$"];
   node[amenity~"^(bench|fountain)$"];
-  node[historic~"^(memorial|monument)$"];
+  node[historic~"^(memorial|monument)$"]; node[tourism=artwork];
 );
 out geom;
