@@ -16,7 +16,8 @@ pub struct Vtx {
     pub uv: [f32; 2],
 }
 
-/// Light direction used for baked shading (low evening sun from the west).
+/// Light direction used for baked shading. The scene shader divides this back out and
+/// relights faces by the time of day (keep in sync with `baked_l` in `FRAGMENT_MAIN`).
 pub const SUN: Vec3 = Vec3::new(-0.78, 0.52, -0.34);
 /// Direction of the sun disc in the sky (just above the horizon, same azimuth).
 pub const SUN_SKY: Vec3 = Vec3::new(-0.90, 0.075, -0.39);
@@ -290,9 +291,11 @@ pub struct Env {
     pub env: [f32; 4],
     /// xyz: moon direction, w: night
     pub moon: [f32; 4],
+    /// xyz: key light for face shading (sun by day, moon by night), w: its strength
+    pub light: [f32; 4],
 }
 
-const ENV_UNIFORMS: [&str; 9] = ["sky_hor", "sky_low", "sky_mid", "sky_zen", "sky_glow", "grade_lo", "grade_hi", "env", "moon"];
+const ENV_UNIFORMS: [&str; 10] = ["sky_hor", "sky_low", "sky_mid", "sky_zen", "sky_glow", "grade_lo", "grade_hi", "env", "moon", "light"];
 
 #[repr(C)]
 struct Uniforms {
@@ -352,6 +355,7 @@ uniform highp vec4 grade_lo;
 uniform highp vec4 grade_hi;
 uniform highp vec4 env;
 uniform highp vec4 moon;
+uniform highp vec4 light;
 
 vec3 sky_col(vec3 d, vec3 sun) {
     float h = d.y;
@@ -383,8 +387,10 @@ varying lowp vec3 v_col;
 varying highp vec2 v_uv;
 varying highp vec3 v_world;
 varying highp float v_mat;
+varying highp vec3 v_rel;
 void main() {
     vec4 wp = model * vec4(in_pos, 1.0);
+    v_rel = wp.xyz - cam.xyz;
     gl_Position = mvp * wp;
     vec3 c = in_col.rgb / 255.0;
     float m = in_col.a;
@@ -401,6 +407,8 @@ varying lowp vec3 v_col;
 varying highp vec2 v_uv;
 varying highp vec3 v_world;
 varying highp float v_mat;
+varying highp vec3 v_rel;
+uniform highp mat4 model;
 uniform highp vec4 fog;
 uniform highp vec4 cam;
 uniform highp vec4 sun;
@@ -443,6 +451,22 @@ void main() {
     }
 
     vec3 c = v_col;
+#ifdef DYN_SHADE
+    if (!glow) {
+        // Relight by the time of day. Mesh colours carry face shading baked for a fixed light
+        // (`SUN` in render.rs, in model space); the face normal comes from screen-space
+        // derivatives, the baked factor is divided out and the current key light applied.
+        // Horizontal surfaces keep their brightness (the grade handles overall exposure).
+        vec3 n = normalize(cross(dFdx(v_rel), dFdy(v_rel)));
+        if (dot(n, v_rel) > 0.0) n = -n;
+        vec3 nl = vec3(dot(model[0].xyz, n), dot(model[1].xyz, n), dot(model[2].xyz, n));
+        vec3 baked_l = vec3(-0.7822, 0.5215, -0.3410);
+        float baked = 0.52 + 0.55 * max(dot(nl, baked_l), 0.0);
+        float dif = 0.55 * light.w;
+        float now = (0.52 + dif * max(dot(n, light.xyz), 0.0)) / (0.52 + dif * max(light.y, 0.0)) * (0.52 + 0.55 * baked_l.y);
+        c *= clamp(now / baked, 0.4, 1.8);
+    }
+#endif
     if (!glow) {
         // time-of-day grade (dusk: purple shadows, warm pink light), a little extra saturation
         float l = dot(c, vec3(0.299, 0.587, 0.114));
@@ -719,28 +743,35 @@ fn fragment(body: &str) -> String {
     format!("#version 100\nprecision highp float;\n{SKY_FN}\n{body}")
 }
 
+/// Fragment shader with time-of-day face shading, which needs screen-space derivatives.
+fn fragment_dyn(body: &str) -> String {
+    format!("#version 100\n#extension GL_OES_standard_derivatives : enable\n#define DYN_SHADE 1\nprecision highp float;\n{SKY_FN}\n{body}")
+}
+
 impl Renderer {
     pub fn new() -> Renderer {
         let gl = unsafe { get_internal_gl() };
         let ctx = gl.quad_context;
-        let frag = fragment(FRAGMENT_MAIN);
+        let meta = || ShaderMeta {
+            images: vec![],
+            uniforms: UniformBlockLayout {
+                uniforms: with_env(vec![
+                    UniformDesc::new("mvp", UniformType::Mat4),
+                    UniformDesc::new("model", UniformType::Mat4),
+                    UniformDesc::new("cam", UniformType::Float4),
+                    UniformDesc::new("fog", UniformType::Float4),
+                    UniformDesc::new("tint", UniformType::Float4),
+                    UniformDesc::new("sun", UniformType::Float4),
+                ]),
+            },
+        };
+        // face shading that follows the sun needs derivatives; fall back to the baked light without them
         let shader = ctx
-            .new_shader(
-                ShaderSource::Glsl { vertex: VERTEX, fragment: &frag },
-                ShaderMeta {
-                    images: vec![],
-                    uniforms: UniformBlockLayout {
-                        uniforms: with_env(vec![
-                            UniformDesc::new("mvp", UniformType::Mat4),
-                            UniformDesc::new("model", UniformType::Mat4),
-                            UniformDesc::new("cam", UniformType::Float4),
-                            UniformDesc::new("fog", UniformType::Float4),
-                            UniformDesc::new("tint", UniformType::Float4),
-                            UniformDesc::new("sun", UniformType::Float4),
-                        ]),
-                    },
-                },
-            )
+            .new_shader(ShaderSource::Glsl { vertex: VERTEX, fragment: &fragment_dyn(FRAGMENT_MAIN) }, meta())
+            .or_else(|e| {
+                eprintln!("dynamic face shading unavailable, using baked lighting: {e:?}");
+                ctx.new_shader(ShaderSource::Glsl { vertex: VERTEX, fragment: &fragment(FRAGMENT_MAIN) }, meta())
+            })
             .unwrap_or_else(|e| panic!("shader error: {e:?}"));
         let attrs = [
             VertexAttribute::new("in_pos", VertexFormat::Float3),

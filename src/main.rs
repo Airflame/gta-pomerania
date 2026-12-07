@@ -187,6 +187,8 @@ struct Game {
     fps: f32,
     /// time of day in hours (0..24)
     clock: f32,
+    /// time of day stands still (P)
+    time_paused: bool,
     /// test/demo inputs from the command line
     auto: (f32, f32),
 }
@@ -316,8 +318,13 @@ impl Game {
                 self.teleport(k);
             }
         }
-        // ---------------- time of day (hold T to fast-forward)
-        let rate = daynight::MINUTES_PER_SECOND * if is_key_down(KeyCode::T) { daynight::FAST_FORWARD } else { 1.0 };
+        // ---------------- time of day (P: pause, hold T: fast-forward, also while paused)
+        if is_key_pressed(KeyCode::P) {
+            self.time_paused = !self.time_paused;
+            self.message(if self.time_paused { "Time paused (P to resume)" } else { "Time resumed" });
+        }
+        let rate = daynight::MINUTES_PER_SECOND
+            * if is_key_down(KeyCode::T) { daynight::FAST_FORWARD } else if self.time_paused { 0.0 } else { 1.0 };
         self.clock = (self.clock + dt * rate / 60.0).rem_euclid(24.0);
         if is_key_pressed(KeyCode::R) {
             if let Some(i) = self.player_idx() {
@@ -736,7 +743,11 @@ impl Game {
         self.hud.neon(hint, sw - w - 22.0, 34.0, 18.0, hud::CYAN);
         let clock = daynight::clock_text(self.clock);
         let w = self.hud.measure(&clock, 34.0);
-        self.hud.neon(&clock, sw - w - 22.0, 76.0, 34.0, hud::PINK);
+        self.hud.neon(&clock, sw - w - 22.0, 76.0, 34.0, if self.time_paused { hud::LAVENDER } else { hud::PINK });
+        if self.time_paused {
+            let pw = self.hud.measure("paused", 16.0);
+            self.hud.neon("paused", sw - pw - 22.0, 98.0, 16.0, hud::CYAN);
+        }
 
         // location (bottom right)
         let street = self.world.street_at(pp).unwrap_or("").to_string();
@@ -790,7 +801,7 @@ impl Game {
                 "M               map of Koszalin",
                 "N               spawn a car in front of you",
                 "R               reset car to the nearest road",
-                "T (hold)        fast-forward time of day",
+                "T (hold) / P    fast-forward / pause the time of day",
                 "1-0             teleport: Rynek, Dworzec PKP, Amfiteatr, Politechnika,",
                 "                Góra Chełmska, Teatr, Os. Unii Eur., Katedra, Jamno, Mielno",
             ];
@@ -876,6 +887,7 @@ async fn main() {
         last_mouse: Vec2::from(mouse_position()),
         fps: 60.0,
         clock: args.time.unwrap_or(daynight::START_HOUR).rem_euclid(24.0),
+        time_paused: false,
         auto: (args.throttle, args.steer),
     };
     game.vehicles.push(Vehicle {

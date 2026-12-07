@@ -56,7 +56,8 @@ python scripts/fetch_tiles.py 3     # 3×3 tiles, merged into assets/koszalin.js
 | N | spawn a car in front of you |
 | R | put the car back on the nearest road |
 | 1–9, 0 | teleport: Rynek Staromiejski, Dworzec PKP, Amfiteatr, Politechnika (Śniadeckich campus), Góra Chełmska, Bałtycki Teatr Dramatyczny, Os. Unii Europejskiej, Katedra, Jamno, Mielno (Jezioro Jamno) |
-| T (hold) | fast-forward the time of day (one game hour per second) |
+| T (hold) | fast-forward the time of day (one game hour per second, also while paused) |
+| P | pause / resume the passage of time |
 | H / F1 | help |
 
 ## What is modelled from real data
@@ -130,7 +131,8 @@ the clock is in the top-right corner). The game starts at 18:00, just before the
 sky with a striped retro sun on the horizon, stars and cloud streaks. The sun and a full moon follow a real solar path
 over Koszalin (early autumn, solar time). The sky, haze and colour grade blend between four moods: a peach dawn, a
 pastel turquoise day with a pink horizon haze, the pink-orange dusk and a violet night with a magenta city glow.
-Street lamps, headlights and most windows switch on as the sun gets low; shop neon and underglow stay on all day.
+Walls, roofs and cars are lit from the side the sun is on (by the moon, more softly, at night), so the light moves
+around the buildings during the day. Street lamps, headlights and most windows switch on as the sun gets low; shop neon and underglow stay on all day.
 Other details: pastel art-deco facades with lit windows, shop-front neon and
 glowing rooftop trims; wet asphalt and water that reflect the sky; coloured street lamps with
 pools of light; palm trees; glowing car lights, headlight beams and neon underglow; and a pink/cyan
