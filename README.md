@@ -1,0 +1,149 @@
+# GTA Pomerania
+
+An open-world driving game set in **Koszalin, Poland** and the coast around **Jezioro Jamno**, written in Rust.
+It is loosely inspired by GTA, but it is not a clone: you drive around a faithful
+3D model of the real city, take any car you like and explore.
+
+The whole city is built from real **OpenStreetMap** data, so the streets, building
+footprints, parks, forests, lakes, railway lines and district names all match the real Koszalin.
+
+## Running
+
+```sh
+cargo run --release
+```
+
+The map data (`assets/koszalin.json`, about 33 MB) is already included. The most reliable way to refresh it
+with the latest OSM data is the Geofabrik extract of the Zachodniopomorskie voivodeship (about 100 MB). The
+script downloads it, verifies its checksum and converts it with the small Rust tool in `tools/pbf2json`, which is
+built on first use. On Windows with the GNU toolchain it falls back to the MSVC toolchain.
+
+```sh
+./scripts/fetch_geofabrik.sh        # Linux / macOS / Git Bash
+.\scripts\fetch_geofabrik.ps1       # Windows PowerShell
+```
+
+Pass `--no-download` (`-NoDownload` in PowerShell) to convert an extract you have already downloaded.
+
+The bounding box (54.140–54.318 N, 16.040–16.285 E: Koszalin, Jamno, the lake, Mielno and the Baltic
+coast) and the feature selection are in `scripts/query.overpassql`. The converter reads both from that file.
+The same data can also be queried from the Overpass API when its public servers aren't overloaded:
+
+```sh
+./scripts/fetch_map.sh        # Linux / macOS / Git Bash
+.\scripts\fetch_map.ps1       # Windows PowerShell
+```
+
+If the Overpass servers time out on the full query, it can be downloaded in tiles. Finished tiles are cached in
+`target/osm-tiles`, so an interrupted run resumes where it stopped:
+
+```sh
+python scripts/fetch_tiles.py 3     # 3×3 tiles, merged into assets/koszalin.json
+```
+
+## Controls
+
+| Key | Action |
+|---|---|
+| W / S or ↑ / ↓ | accelerate / brake, reverse |
+| A / D or ← / → | steer |
+| Space | handbrake (drift) |
+| F / Enter | get in / out of a car; you can take any car, including traffic |
+| Shift | sprint (on foot) |
+| V / C | camera mode: chase / far / bonnet / top-down |
+| Mouse drag, wheel | look around, camera distance |
+| M | full map of Koszalin with street names (wheel: zoom, drag: pan) |
+| N | spawn a car in front of you |
+| R | put the car back on the nearest road |
+| 1–9, 0 | teleport: Rynek Staromiejski, Dworzec PKP, Amfiteatr, Politechnika, Góra Chełmska, Bałtycki Teatr Dramatyczny, Os. Unii Europejskiej, Katedra, Jamno, Mielno (Jezioro Jamno) |
+| H / F1 | help |
+| Esc | quit |
+
+## What is modelled from real data
+
+* **Buildings** with their real footprints. Heights come from `height` and
+  `building:levels` tags where they exist, otherwise from the building type.
+  `building:colour` and `roof:colour` tags are used. Each building gets one of ten procedural facade styles
+  chosen from its type, size, shape and location: detached house, tenement with cornices and string courses,
+  prefab block (wielka płyta) with balconies, glass office, corrugated industrial hall, Gothic brick with
+  stained-glass lancets, plain brick, storefront, half-timbered (Fachwerk) and modernist. Street-facing ground
+  floors get shop neon and striped awnings; roofs get chimneys, vents, aerials, parapets and neon trims.
+* **Hand-modelled landmarks**, built on top of their real OSM footprints and placed automatically by name and tags
+  (see `src/landmarks.rs`):
+  * **Katedra Niepokalanego Poczęcia NMP** (1300–1333): a three-nave brick Gothic basilica with a nave higher than its aisles,
+    a polygonal chancel, stepped buttresses, a hexagonal stair turret and a ridge turret. The four-storey west tower has
+    clock faces (the clock dates from 1754), a tent roof, a hexagonal gallery, a lantern and an onion helm, about 56 m in total.
+  * **Ratusz (town hall)** on Rynek Staromiejski (1958–1962, by W. and M. Michałowski): a modernist block with a projecting
+    staircase bay (ryzalit) carrying a clock, an open pavilion on top and a flagpole.
+  * **Kaplica św. Gertrudy** (1383): the small octagonal brick chapel with stepped corner buttresses, an octagonal drum
+    and a pointed eight-sided helm.
+  * **Amfiteatr im. Hanki Bielickiej** (1973, rebuilt 2019–2021): the white membrane roof on masts with stays.
+  * **Wieża widokowa on Góra Chełmska** (1888, 31.5 m): a brick observation tower with a glazed lookout.
+  * **Kościół pw. Matki Boskiej Różańcowej in Jamno** and the other village churches: brick Gothic with a west tower,
+    or an onion-domed Orthodox church.
+* **Street furniture and details** from OSM points and lines: traffic lights on the real junctions,
+  bus shelters with lit adverts, benches, fountains with lit jets, memorials, city walls with battlements
+  (Koszalin's medieval wall fragments), walls and hedges, and telecom masts. Ordinary mobile-phone masts are grey;
+  the 87 m radio and TV tower on Góra Chełmska is red and white with aviation lights. There are also jetties with
+  lamps at the marinas on Jezioro Jamno (Unieście, Jamno, Mielno), groynes, sailboats on the lake and striped
+  umbrellas along the beaches.
+* **About 17,500 roads and paths**: widths come from the road class and lane count, with centre and edge markings,
+  red cycle paths, paved footways and pedestrian zones such as Rynek Staromiejski.
+* **Land use**: parks, forests (including the woods of Góra Chełmska), farmland with crop rows, lawns with
+  mowing stripes, cemeteries, allotments, water (Jezioro Jamno, Jezioro Lubiatowo, Dzierżęcinka and other streams),
+  the Baltic Sea north of the real coastline, beaches, car parks and railways (including the narrow-gauge line).
+  Main streets in built-up areas get pavements.
+* **Trees**: individually mapped trees, plus forests and parks filled procedurally, with conifers, birches,
+  poplars, broadleaf trees, the odd copper beech, and palms for the neon look.
+* **Traffic** drives on the real street graph. It respects one-way streets and roundabouts and keeps
+  to the right-hand side (Polish traffic). It brakes for cars ahead and slows down for turns.
+  A hard crash knocks a car out of traffic.
+* **HUD**: the current street name (real OSM names) and district/osiedle (for example Śródmieście,
+  Osiedle Na Skarpie, Rokosowo, or Jamno, which has been part of Koszalin since 2010), or the village or town
+  outside the city (Mielno, Unieście, Łazy), a minimap and a full city map. On the full map, street names follow
+  the direction of each street. Main roads are labelled first, and residential streets appear as you zoom in.
+  Zoomed in, the map and minimap are drawn as vector geometry on the GPU, so they stay sharp down to
+  individual building outlines and footpaths. Even the smallest named streets and paths are labelled at maximum zoom.
+
+## Look
+
+The city is drawn at a neon-soaked dusk: a pink-to-indigo sky with a striped retro sun, stars and
+cloud streaks; sky-coloured haze; pastel art-deco facades with lit windows, shop-front neon and
+glowing rooftop trims; wet asphalt and water that reflect the sky; coloured street lamps with
+pools of light; palm trees; glowing car lights, headlight beams and neon underglow; and a pink/cyan
+HUD with a dark neon map.
+
+## Limitations
+
+* The terrain is flat. Real Koszalin is hilly (Góra Chełmska is 137 m high), so the observation tower stands on level ground.
+  Adding elevation would need a DEM data source.
+* Landmark shapes follow published descriptions and photos, not measured drawings, so proportions and roof colours are approximate.
+* The Politechnika Koszalińska campus has no individual landmark model; its buildings use the generic styles
+  (glass/modernist for university buildings).
+* Bridges and tunnels are drawn at ground level.
+* There are no pedestrians, police or missions; this version is purely about driving and exploring.
+
+## Code layout
+
+| File | Purpose |
+|---|---|
+| `src/osm.rs` | loads Overpass JSON, projects lat/lon to local metres, assembles multipolygons |
+| `src/geom.rs` | 2D geometry: triangulation (earcut), OBB, spatial hash grid |
+| `src/world.rs` | builds the city: road ribbons, pavements, land use, trees, the sea, collision walls, road graph |
+| `src/buildings.rs` | generic buildings: style selection, facade styles, roofs, balconies, awnings, rooftop details |
+| `src/landmarks.rs` | hand-modelled landmarks (cathedral, town hall, chapel, amphitheatre, observation tower, churches) |
+| `src/props.rs` | street furniture, walls, piers, masts, boats, beach umbrellas, sea polygon from the coastline |
+| `src/render.rs` | miniquad renderer: sky shader, static GPU chunks, frustum culling, sky-coloured fog, colour grading, procedural windows and neon, reflective materials, additive glow pass |
+| `src/vehicle.rs` | car models, arcade driving physics, AI traffic |
+| `src/hud.rs` | map overview texture plus vector map for close zoom, minimap, full map with street labels, text |
+| `src/main.rs` | game loop, input, camera, traffic spawning |
+| `tools/pbf2json` | separate tool: converts an `.osm.pbf` extract into the game's Overpass-style JSON |
+
+Debug flags for automated screenshots:
+`--screenshot out.png --frames 120 --at 3 --cam far --yaw 90 --zoom 4 --pitch 20 --throttle 1 --steer 0.3 --map --map-zoom 4`.
+`--at` uses the same numbers as the teleport keys (1–9, 0). `--pos 54.2628,16.0560` starts at the road nearest to a
+latitude and longitude.
+
+## Licence of the data
+
+Map data © OpenStreetMap contributors, available under the Open Database License (ODbL).

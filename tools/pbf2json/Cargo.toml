@@ -1,0 +1,12 @@
+[package]
+name = "pbf2json"
+version = "0.1.0"
+edition = "2024"
+description = "Converts an OpenStreetMap .osm.pbf extract into the Overpass-style JSON the game loads"
+
+[dependencies]
+osmpbf = "0.3"
+serde_json = "1"
+
+[profile.release]
+debug = false

@@ -1,0 +1,899 @@
+//! GTA Pomerania — an open-world driving game set in Koszalin, Poland,
+//! built from real OpenStreetMap data.
+
+mod buildings;
+mod geom;
+mod hud;
+mod landmarks;
+mod osm;
+mod props;
+mod render;
+mod vehicle;
+mod world;
+
+use macroquad::prelude::*;
+use render::{GpuMesh, Renderer};
+use vehicle::{forward, lerp_angle, Ai, Input, Kind, Vehicle, KINDS};
+use world::World;
+
+const LANDMARKS: [(&str, f64, f64); 10] = [
+    ("Rynek Staromiejski", 54.19086, 16.18165),
+    ("Dworzec PKP Koszalin", 54.19068, 16.16972),
+    ("Amfiteatr im. I. J. Paderewskiego", 54.19362, 16.18816),
+    ("Politechnika Koszalińska", 54.20546, 16.17790),
+    ("Góra Chełmska", 54.20390, 16.22700),
+    ("Bałtycki Teatr Dramatyczny", 54.18642, 16.18502),
+    ("Osiedle Unii Europejskiej", 54.21946, 16.17378),
+    ("Katedra", 54.18961, 16.18016),
+    ("Jamno", 54.24527, 16.16695),
+    ("Mielno, Jezioro Jamno", 54.25608, 16.05206),
+];
+
+const TRAFFIC_TARGET: usize = 42;
+const SPAWN_MIN: f32 = 140.0;
+const SPAWN_MAX: f32 = 380.0;
+const DESPAWN: f32 = 520.0;
+
+fn window_conf() -> Conf {
+    Conf {
+        window_title: "GTA Pomerania — Koszalin".to_owned(),
+        window_width: 1600,
+        window_height: 900,
+        sample_count: 4,
+        ..Default::default()
+    }
+}
+
+struct Foot {
+    pos: Vec2,
+    heading: f32,
+    phase: f32,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum CamMode {
+    Chase,
+    Far,
+    Hood,
+    Top,
+}
+
+struct Cam {
+    yaw: f32,
+    orbit: f32,
+    pitch: f32,
+    mode: CamMode,
+    eye: Vec3,
+    zoom: f32,
+}
+
+struct Args {
+    screenshot: Option<String>,
+    frames: u32,
+    at: Option<usize>,
+    map: bool,
+    map_zoom: f32,
+    cam: Option<CamMode>,
+    yaw: Option<f32>,
+    throttle: f32,
+    steer: f32,
+    zoom: f32,
+    pitch: Option<f32>,
+    /// start at the road nearest to this latitude, longitude
+    pos: Option<(f64, f64)>,
+}
+
+fn parse_args() -> Args {
+    let mut a = Args { screenshot: None, frames: 90, at: None, map: false, map_zoom: 1.0, cam: None, yaw: None, throttle: 0.0, steer: 0.0, zoom: 1.0, pitch: None, pos: None };
+    let v: Vec<String> = std::env::args().collect();
+    let mut i = 1;
+    while i < v.len() {
+        let next = v.get(i + 1).cloned();
+        match v[i].as_str() {
+            "--screenshot" => { a.screenshot = next; i += 1; }
+            "--frames" => { a.frames = next.and_then(|s| s.parse().ok()).unwrap_or(90); i += 1; }
+            // same numbering as the keys: 1-9, then 0 for the tenth place
+            "--at" => { a.at = next.and_then(|s| s.parse::<usize>().ok()).map(|n| if n == 0 { 9 } else { n - 1 }); i += 1; }
+            "--yaw" => { a.yaw = next.and_then(|s| s.parse::<f32>().ok()).map(|d| d.to_radians()); i += 1; }
+            "--map" => a.map = true,
+            "--map-zoom" => { a.map_zoom = next.and_then(|s| s.parse().ok()).unwrap_or(1.0); i += 1; }
+            "--throttle" => { a.throttle = next.and_then(|s| s.parse().ok()).unwrap_or(1.0); i += 1; }
+            "--steer" => { a.steer = next.and_then(|s| s.parse().ok()).unwrap_or(0.0); i += 1; }
+            "--pos" => {
+                a.pos = next.as_ref().and_then(|s| {
+                    let (la, lo) = s.split_once(',')?;
+                    Some((la.trim().parse().ok()?, lo.trim().parse().ok()?))
+                });
+                i += 1;
+            }
+            "--zoom" => { a.zoom = next.and_then(|s| s.parse().ok()).unwrap_or(1.0); i += 1; }
+            "--pitch" => { a.pitch = next.and_then(|s| s.parse::<f32>().ok()).map(|d| d.to_radians()); i += 1; }
+            "--cam" => {
+                a.cam = match next.as_deref() { Some("far") => Some(CamMode::Far), Some("hood") => Some(CamMode::Hood), Some("top") => Some(CamMode::Top), _ => Some(CamMode::Chase) };
+                i += 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    a
+}
+
+fn find_map_file() -> Option<String> {
+    let mut c = vec!["assets/koszalin.json".to_string()];
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(d) = exe.parent() {
+            c.push(d.join("assets/koszalin.json").to_string_lossy().into_owned());
+            c.push(d.join("../../assets/koszalin.json").to_string_lossy().into_owned());
+        }
+    }
+    c.into_iter().find(|p| std::path::Path::new(p).exists())
+}
+
+async fn show_message(lines: &[&str]) {
+    clear_background(BLACK);
+    hud::sunset_backdrop();
+    let mut y = screen_height() * 0.22;
+    for (i, l) in lines.iter().enumerate() {
+        let size = if i == 0 { 72.0 } else { 26.0 };
+        let l = hud::ascii(l);
+        let w = measure_text(&l, None, size as u16, 1.0).width;
+        hud::glow_text(&l, (screen_width() - w) * 0.5, y, size, if i == 0 { hud::PINK } else { hud::CYAN }, None);
+        y += size * 1.3;
+    }
+    next_frame().await;
+}
+
+struct Game {
+    world: World,
+    hud: hud::Hud,
+    renderer: Renderer,
+    models: Vec<GpuMesh>,
+    /// additive light per vehicle kind (beams, tail glow, underglow)
+    glow_models: Vec<GpuMesh>,
+    person: GpuMesh,
+    vehicles: Vec<Vehicle>,
+    foot: Option<Foot>,
+    cam: Cam,
+    show_map: bool,
+    map_zoom: f32,
+    map_pan: Vec2,
+    show_help: bool,
+    msg: Option<(String, f32)>,
+    last_mouse: Vec2,
+    fps: f32,
+    /// test/demo inputs from the command line
+    auto: (f32, f32),
+}
+
+impl Game {
+    fn player_idx(&self) -> Option<usize> {
+        self.vehicles.iter().position(|v| v.is_player)
+    }
+
+    fn player_pos(&self) -> (Vec2, f32) {
+        if let Some(f) = &self.foot {
+            return (f.pos, f.heading);
+        }
+        match self.player_idx() {
+            Some(i) => (self.vehicles[i].pos, self.vehicles[i].heading),
+            None => (Vec2::ZERO, 0.0),
+        }
+    }
+
+    fn message(&mut self, s: impl Into<String>) {
+        self.msg = Some((s.into(), 3.0));
+    }
+
+    fn teleport(&mut self, k: usize) {
+        let (name, lat, lon) = LANDMARKS[k];
+        self.teleport_to(name, osm::project(lat, lon));
+    }
+
+    /// Moves the player to the road node nearest to `p`.
+    fn teleport_to(&mut self, name: &str, p: Vec2) {
+        let Some(n) = self.world.nearest_node(p) else { return };
+        let node = &self.world.nodes[n as usize];
+        let pos = node.pos;
+        let heading = node.edges.first().map(|e| {
+            let d = self.world.nodes[e.to as usize].pos - pos;
+            d.y.atan2(d.x)
+        }).unwrap_or(0.0);
+        let lane = node.edges.first().map(|e| e.lane).unwrap_or(0.0);
+        let right = Vec2::new(-heading.sin(), heading.cos());
+        // clear traffic near the destination
+        self.vehicles.retain(|v| v.is_player || v.pos.distance(pos) > 15.0);
+        if let Some(f) = self.foot.as_mut() {
+            f.pos = pos + right * lane;
+            f.heading = heading;
+        } else if let Some(i) = self.player_idx() {
+            let v = &mut self.vehicles[i];
+            v.pos = pos + right * lane;
+            v.heading = heading;
+            v.vel = Vec2::ZERO;
+            v.steer = 0.0;
+        }
+        self.cam.yaw = heading;
+        self.message(format!("Teleport: {name}"));
+    }
+
+    fn toggle_vehicle(&mut self) {
+        if let Some(f) = self.foot.take() {
+            // enter nearest vehicle
+            let best = self
+                .vehicles
+                .iter()
+                .enumerate()
+                .map(|(i, v)| (i, v.pos.distance(f.pos) - v.kind.spec().length * 0.5))
+                .filter(|(_, d)| *d < 3.5)
+                .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
+            match best {
+                Some((i, _)) => {
+                    let v = &mut self.vehicles[i];
+                    let stolen = v.ai.is_some();
+                    v.ai = None;
+                    v.is_player = true;
+                    v.steer = 0.0;
+                    let name = v.kind.spec().name;
+                    self.cam.yaw = v.heading;
+                    self.message(if stolen { format!("You took a {name}") } else { format!("Entered: {name}") });
+                }
+                None => {
+                    self.foot = Some(f);
+                    self.message("No vehicle nearby");
+                }
+            }
+        } else if let Some(i) = self.player_idx() {
+            let v = &mut self.vehicles[i];
+            if v.speed().abs() > 6.0 {
+                self.message("Slow down to get out!");
+                return;
+            }
+            v.is_player = false;
+            v.parked_time = 0.0;
+            let fwd = forward(v.heading);
+            let right = Vec2::new(-fwd.y, fwd.x);
+            let mut pos = v.pos - right * (v.kind.spec().width * 0.5 + 0.7);
+            self.world.collide_circle(&mut pos, 0.35);
+            self.foot = Some(Foot { pos, heading: v.heading, phase: 0.0 });
+        }
+    }
+
+    fn update(&mut self, dt: f32) {
+        // ---------------- toggles
+        if is_key_pressed(KeyCode::M) {
+            self.show_map = !self.show_map;
+            self.map_pan = Vec2::ZERO;
+        }
+        if is_key_pressed(KeyCode::H) || is_key_pressed(KeyCode::F1) {
+            self.show_help = !self.show_help;
+        }
+        if is_key_pressed(KeyCode::V) || is_key_pressed(KeyCode::C) {
+            self.cam.mode = match self.cam.mode {
+                CamMode::Chase => CamMode::Far,
+                CamMode::Far => CamMode::Hood,
+                CamMode::Hood => CamMode::Top,
+                CamMode::Top => CamMode::Chase,
+            };
+        }
+        if is_key_pressed(KeyCode::F) || is_key_pressed(KeyCode::Enter) {
+            self.toggle_vehicle();
+        }
+        let keys = [KeyCode::Key1, KeyCode::Key2, KeyCode::Key3, KeyCode::Key4, KeyCode::Key5, KeyCode::Key6, KeyCode::Key7, KeyCode::Key8, KeyCode::Key9, KeyCode::Key0];
+        for (k, key) in keys.iter().enumerate() {
+            if is_key_pressed(*key) {
+                self.teleport(k);
+            }
+        }
+        if is_key_pressed(KeyCode::R) {
+            if let Some(i) = self.player_idx() {
+                let p = self.vehicles[i].pos;
+                if let Some(n) = self.world.nearest_node(p) {
+                    let node = &self.world.nodes[n as usize];
+                    let v = &mut self.vehicles[i];
+                    v.pos = node.pos;
+                    v.vel = Vec2::ZERO;
+                    if let Some(e) = node.edges.first() {
+                        let d = self.world.nodes[e.to as usize].pos - node.pos;
+                        v.heading = d.y.atan2(d.x);
+                    }
+                    self.message("Vehicle reset to the nearest road");
+                }
+            }
+        }
+        if is_key_pressed(KeyCode::N) {
+            // spawn a fresh car next to the player
+            let (p, h) = self.player_pos();
+            let kind = KINDS[macroquad::rand::gen_range(0, 3)];
+            let fwd = forward(h);
+            self.vehicles.push(Vehicle {
+                kind,
+                pos: p + fwd * 7.0,
+                heading: h,
+                vel: Vec2::ZERO,
+                steer: 0.0,
+                color: vehicle::random_color(kind),
+                glow: vehicle::random_glow(),
+                ai: None,
+                is_player: false,
+                parked_time: 0.0,
+            });
+            self.message("A car appeared in front of you (F to get in)");
+        }
+
+        // ---------------- mouse: camera orbit / map pan / zoom
+        let mouse = Vec2::from(mouse_position());
+        let md = mouse - self.last_mouse;
+        self.last_mouse = mouse;
+        let wheel = mouse_wheel().1;
+        if self.show_map {
+            if wheel != 0.0 {
+                self.map_zoom = (self.map_zoom * if wheel > 0.0 { 1.2 } else { 1.0 / 1.2 }).clamp(0.8, 48.0);
+            }
+            if is_mouse_button_down(MouseButton::Left) {
+                let base = screen_height().min(screen_width()) * 0.95;
+                let px_per_m = base / self.hud.map_size * self.map_zoom;
+                self.map_pan -= md / px_per_m;
+            }
+        } else {
+            if wheel != 0.0 {
+                self.cam.zoom = (self.cam.zoom * if wheel > 0.0 { 0.88 } else { 1.0 / 0.88 }).clamp(0.4, 4.0);
+            }
+            if is_mouse_button_down(MouseButton::Right) || is_mouse_button_down(MouseButton::Left) {
+                self.cam.orbit += md.x * 0.006;
+                self.cam.pitch = (self.cam.pitch + md.y * 0.004).clamp(-0.25, 1.2);
+            } else {
+                self.cam.orbit = lerp_angle(self.cam.orbit, 0.0, (1.5 * dt).min(1.0));
+            }
+        }
+
+        // ---------------- player
+        let up = is_key_down(KeyCode::W) || is_key_down(KeyCode::Up);
+        let down = is_key_down(KeyCode::S) || is_key_down(KeyCode::Down);
+        let left = is_key_down(KeyCode::A) || is_key_down(KeyCode::Left);
+        let right = is_key_down(KeyCode::D) || is_key_down(KeyCode::Right);
+        if let Some(f) = self.foot.as_mut() {
+            let speed = if is_key_down(KeyCode::LeftShift) { 8.0 } else { 4.2 };
+            let turn = (right as i32 - left as i32) as f32;
+            f.heading += turn * 2.8 * dt;
+            let mv = (up as i32 - down as i32) as f32;
+            f.pos += forward(f.heading) * mv * speed * dt * if mv < 0.0 { 0.6 } else { 1.0 };
+            if mv != 0.0 {
+                f.phase += dt * speed * 2.2;
+            }
+            self.world.collide_circle(&mut f.pos, 0.35);
+            // push away from vehicles
+            for v in &self.vehicles {
+                for c in v.circles() {
+                    let d = f.pos - c;
+                    let r = v.radius() + 0.35;
+                    if d.length_squared() < r * r && d.length_squared() > 1e-6 {
+                        f.pos = c + d.normalize() * r;
+                    }
+                }
+            }
+        }
+        let inp = Input {
+            throttle: (up as i32 as f32).max(self.auto.0),
+            brake: down as i32 as f32,
+            steer: ((right as i32 - left as i32) as f32 + self.auto.1).clamp(-1.0, 1.0),
+            handbrake: is_key_down(KeyCode::Space),
+        };
+        let idle = Input { throttle: 0.0, brake: 0.0, steer: 0.0, handbrake: false };
+
+        // ---------------- vehicles physics (player and free/parked cars)
+        for v in self.vehicles.iter_mut().filter(|v| v.ai.is_none()) {
+            let i = if v.is_player { &inp } else { &idle };
+            let steps = ((v.vel.length() * dt / 0.25).ceil() as usize).clamp(1, 10);
+            for _ in 0..steps {
+                v.physics(i, dt / steps as f32, &self.world);
+            }
+            if !v.is_player {
+                v.parked_time += dt;
+            }
+        }
+
+        // ---------------- AI traffic
+        let snapshot: Vec<(Vec2, Vec2, bool)> = self.vehicles.iter().map(|v| (v.pos, forward(v.heading), v.ai.is_some())).collect();
+        let foot_pos = self.foot.as_ref().map(|f| f.pos);
+        for i in 0..self.vehicles.len() {
+            if self.vehicles[i].ai.is_none() {
+                continue;
+            }
+            let v = &self.vehicles[i];
+            let fwd = forward(v.heading);
+            let right = Vec2::new(-fwd.y, fwd.x);
+            let spd = v.ai.as_ref().map(|a| a.speed).unwrap_or(0.0);
+            let look = 6.0 + v.kind.spec().length * 0.5 + spd * 1.1;
+            let mut blocked = false;
+            let mut check = |p: Vec2, other_fwd: Option<Vec2>| {
+                let rel = p - v.pos;
+                let along = rel.dot(fwd);
+                let lat = rel.dot(right).abs();
+                if along > 0.5 && along < look && lat < 2.3 {
+                    // ignore oncoming traffic that is already beside us
+                    if let Some(of) = other_fwd {
+                        if of.dot(fwd) < -0.5 && lat > 1.6 {
+                            return;
+                        }
+                    }
+                    blocked = true;
+                }
+            };
+            for (j, (p, f, _)) in snapshot.iter().enumerate() {
+                if j != i {
+                    check(*p, Some(*f));
+                }
+            }
+            if let Some(fp) = foot_pos {
+                check(fp, None);
+            }
+            self.vehicles[i].ai_step(dt, &self.world, blocked);
+        }
+
+        // ---------------- vehicle-vehicle collisions
+        let n = self.vehicles.len();
+        for i in 0..n {
+            for j in (i + 1)..n {
+                let (a_ai, b_ai) = (self.vehicles[i].ai.is_some(), self.vehicles[j].ai.is_some());
+                if a_ai && b_ai {
+                    continue;
+                }
+                if self.vehicles[i].pos.distance_squared(self.vehicles[j].pos) > 225.0 {
+                    continue;
+                }
+                let (ci, cj) = (self.vehicles[i].circles(), self.vehicles[j].circles());
+                let r = self.vehicles[i].radius() + self.vehicles[j].radius();
+                let mut push = Vec2::ZERO;
+                for a in ci {
+                    for b in cj {
+                        let d = a - b;
+                        let l = d.length();
+                        if l < r && l > 1e-4 {
+                            push += d / l * (r - l);
+                        }
+                    }
+                }
+                if push == Vec2::ZERO {
+                    continue;
+                }
+                let nrm = push.normalize();
+                let rel_v = self.vehicles[i].vel - self.vehicles[j].vel;
+                let impact = -rel_v.dot(nrm);
+                // a hard hit knocks AI cars out of traffic
+                for k in [i, j] {
+                    if self.vehicles[k].ai.is_some() && impact > 6.0 {
+                        let v = &mut self.vehicles[k];
+                        v.ai = None;
+                        v.parked_time = 0.0;
+                    }
+                }
+                let (mi, mj) = (
+                    if self.vehicles[i].ai.is_some() { 0.0 } else { 1.0 / mass(self.vehicles[i].kind) },
+                    if self.vehicles[j].ai.is_some() { 0.0 } else { 1.0 / mass(self.vehicles[j].kind) },
+                );
+                let tot = mi + mj;
+                if tot == 0.0 {
+                    continue;
+                }
+                let sep = push.length().min(1.0);
+                self.vehicles[i].pos += nrm * sep * (mi / tot);
+                self.vehicles[j].pos -= nrm * sep * (mj / tot);
+                if impact > 0.0 {
+                    let jimp = impact * 1.25 / tot;
+                    self.vehicles[i].vel += nrm * jimp * mi;
+                    self.vehicles[j].vel -= nrm * jimp * mj;
+                }
+            }
+        }
+
+        // ---------------- traffic spawn / despawn
+        let (pp, _) = self.player_pos();
+        self.vehicles.retain(|v| {
+            if v.is_player {
+                return true;
+            }
+            let d = v.pos.distance(pp);
+            if v.ai.is_some() { d < DESPAWN } else { d < 700.0 && v.parked_time < 600.0 }
+        });
+        let ai_count = self.vehicles.iter().filter(|v| v.ai.is_some()).count();
+        if ai_count < TRAFFIC_TARGET {
+            let initial = ai_count < TRAFFIC_TARGET / 3;
+            for _ in 0..if initial { 8 } else { 1 } {
+                self.spawn_traffic(pp, if initial { 25.0 } else { SPAWN_MIN });
+            }
+        }
+
+        if let Some((_, t)) = self.msg.as_mut() {
+            *t -= dt;
+            if *t <= 0.0 {
+                self.msg = None;
+            }
+        }
+    }
+
+    fn spawn_traffic(&mut self, around: Vec2, min_d: f32) {
+        let w = &self.world;
+        let mut cands = Vec::new();
+        w.dedge_grid.query(around - Vec2::splat(SPAWN_MAX), around + Vec2::splat(SPAWN_MAX), |i| {
+            let (from, e) = w.dedges[i as usize];
+            let a = w.nodes[from as usize].pos;
+            let d = a.distance(around);
+            if d > min_d && d < SPAWN_MAX {
+                cands.push((from, e));
+            }
+        });
+        if cands.is_empty() {
+            return;
+        }
+        let (from, e) = cands[macroquad::rand::gen_range(0, cands.len())];
+        let a = w.nodes[from as usize].pos;
+        let edge = &w.nodes[from as usize].edges[e as usize];
+        let b = w.nodes[edge.to as usize].pos;
+        let d = (b - a).normalize_or_zero();
+        let pos = a + Vec2::new(-d.y, d.x) * edge.lane;
+        if self.vehicles.iter().any(|v| v.pos.distance(pos) < 14.0) {
+            return;
+        }
+        let kind = vehicle::random_kind();
+        let speed = edge.speed * 0.6;
+        self.vehicles.push(Vehicle {
+            kind,
+            pos,
+            heading: d.y.atan2(d.x),
+            vel: Vec2::ZERO,
+            steer: 0.0,
+            color: vehicle::random_color(kind),
+            glow: vehicle::random_glow(),
+            ai: Some(Ai { from, edge: e, next: None, s: 0.0, speed, stuck: 0.0 }),
+            is_player: false,
+            parked_time: 0.0,
+        });
+    }
+
+    fn update_camera(&mut self, dt: f32) -> (Vec3, Vec3) {
+        let (p, h, len, speed) = if let Some(f) = &self.foot {
+            (f.pos, f.heading, 1.0, 0.0)
+        } else if let Some(i) = self.player_idx() {
+            let v = &self.vehicles[i];
+            (v.pos, v.heading, v.kind.spec().length, v.speed())
+        } else {
+            (Vec2::ZERO, 0.0, 4.0, 0.0)
+        };
+        // follow heading (reverse: keep looking forward)
+        let follow = if self.foot.is_some() { 5.0 } else if speed.abs() > 0.5 { 3.5 } else { 1.0 };
+        self.cam.yaw = lerp_angle(self.cam.yaw, h, (follow * dt).min(1.0));
+        let yaw = self.cam.yaw + self.cam.orbit;
+        let f3 = Vec3::new(yaw.cos(), 0.0, yaw.sin());
+        let base = Vec3::new(p.x, 0.0, p.y);
+        let z = self.cam.zoom;
+        let (eye, target) = match self.cam.mode {
+            CamMode::Chase | CamMode::Far => {
+                let (dist, height) = if self.foot.is_some() {
+                    (4.5, 1.6)
+                } else if self.cam.mode == CamMode::Chase {
+                    (3.8 + len * 1.15, 1.9 + len * 0.18)
+                } else {
+                    (9.0 + len * 1.6, 4.5 + len * 0.3)
+                };
+                let dist = dist * z;
+                let pitch = self.cam.pitch;
+                let eye = base - f3 * dist * pitch.cos() + Vec3::Y * (height + dist * pitch.sin().max(0.0) * 0.9);
+                let tgt = base + Vec3::Y * (if self.foot.is_some() { 1.6 } else { 1.3 }) + f3 * 2.0;
+                (eye, tgt)
+            }
+            CamMode::Hood => {
+                let ff = Vec3::new(h.cos(), 0.0, h.sin());
+                let eye = base + ff * (len * 0.1) + Vec3::Y * if self.foot.is_some() { 1.7 } else { 1.35 };
+                (eye, eye + Vec3::new(yaw.cos(), -0.05, yaw.sin()) * 10.0)
+            }
+            CamMode::Top => {
+                let eye = base + Vec3::Y * 140.0 * z - f3 * 40.0 * z;
+                (eye, base)
+            }
+        };
+        // smooth eye a little (not in hood mode)
+        let eye = if self.cam.mode == CamMode::Hood { eye } else { self.cam.eye.lerp(eye, (12.0 * dt).min(1.0)) };
+        let eye = if eye.y < 0.6 { Vec3::new(eye.x, 0.6, eye.z) } else { eye };
+        // keep the camera out of buildings
+        // (the check is 2D, so skip it when the camera is high above most roofs)
+        let eye = if matches!(self.cam.mode, CamMode::Chase | CamMode::Far) && eye.y < 14.0 {
+            let t2 = Vec2::new(target.x, target.z);
+            let e2 = Vec2::new(eye.x, eye.z);
+            let dir = e2 - t2;
+            let len = dir.length();
+            if len > 0.5 {
+                let probe = t2 + dir / len * (len + 0.6);
+                let f = self.world.raycast(t2, probe);
+                if f < 1.0 {
+                    let d = ((len + 0.6) * f - 0.6).max(0.3);
+                    let p = t2 + dir / len * d;
+                    Vec3::new(p.x, eye.y, p.y)
+                } else {
+                    eye
+                }
+            } else {
+                eye
+            }
+        } else {
+            eye
+        };
+        self.cam.eye = eye;
+        (eye, target)
+    }
+
+    fn draw_world(&mut self, eye: Vec3, target: Vec3) {
+        let r = &mut self.renderer;
+        clear_background(Color::new(r.fog_color[0], r.fog_color[1], r.fog_color[2], 1.0));
+        let aspect = screen_width() / screen_height().max(1.0);
+        let proj = Mat4::perspective_rh_gl(62f32.to_radians(), aspect, 0.8, 3000.0);
+        let view = Mat4::look_at_rh(eye, target, Vec3::Y);
+        r.view_proj = proj * view;
+        r.cam_pos = eye;
+        r.time = get_time() as f32;
+        let r = &self.renderer;
+        r.begin();
+        r.draw(&self.world.ground, Mat4::IDENTITY, [1.0; 3]);
+        if let Some(sea) = &self.world.sea {
+            r.draw(sea, Mat4::IDENTITY, [1.0; 3]);
+        }
+        for c in &self.world.chunks {
+            if r.visible(c.min, c.max) {
+                r.draw(c, Mat4::IDENTITY, [1.0; 3]);
+            }
+        }
+        for v in &self.vehicles {
+            if v.pos.distance(Vec2::new(eye.x, eye.z)) > r.fog_end {
+                continue;
+            }
+            let m = Mat4::from_rotation_translation(Quat::from_rotation_y(-v.heading), Vec3::new(v.pos.x, 0.36, v.pos.y));
+            r.draw(&self.models[v.kind.index()], m, v.color);
+        }
+        if let Some(f) = &self.foot {
+            let bob = (f.phase).sin().abs() * 0.06;
+            let m = Mat4::from_rotation_translation(Quat::from_rotation_y(-f.heading), Vec3::new(f.pos.x, 0.3 + bob, f.pos.y));
+            r.draw(&self.person, m, [1.0, 0.35, 0.62]);
+        }
+        // additive lights: lamp pools and halos, headlights, underglow
+        r.begin_glow();
+        for c in &self.world.glow {
+            if r.visible(c.min, c.max) {
+                r.draw(c, Mat4::IDENTITY, [1.0; 3]);
+            }
+        }
+        for v in &self.vehicles {
+            if v.pos.distance(Vec2::new(eye.x, eye.z)) > r.fog_end {
+                continue;
+            }
+            let m = Mat4::from_rotation_translation(Quat::from_rotation_y(-v.heading), Vec3::new(v.pos.x, 0.36, v.pos.y));
+            r.draw(&self.glow_models[v.kind.index()], m, v.glow);
+        }
+        r.end();
+    }
+
+    fn draw_hud(&mut self) {
+        let (sw, sh) = (screen_width(), screen_height());
+        let (pp, ph) = self.player_pos();
+        let others: Vec<(Vec2, Color)> = self
+            .vehicles
+            .iter()
+            .filter(|v| !v.is_player)
+            .map(|v| (v.pos, if v.ai.is_some() { Color::from_rgba(250, 250, 250, 255) } else { Color::from_rgba(90, 255, 170, 255) }))
+            .collect();
+
+        if self.show_map {
+            self.hud.full_map(&self.renderer, &self.world, pp, ph, self.map_zoom, self.map_pan, &others);
+            return;
+        }
+
+        // minimap bottom-left
+        let ms = (sh * 0.27).clamp(160.0, 300.0);
+        self.hud.minimap(&self.renderer, 24.0, sh - ms - 24.0, ms, pp, ph, 260.0, &others);
+
+        hud::vignette();
+
+        // title
+        self.hud.neon("GTA", 26.0, 40.0, 26.0, hud::CYAN);
+        self.hud.neon_title("Pomerania", 22.0, 92.0, 54.0, hud::PINK);
+        self.hud.neon(&format!("Koszalin  ·  {:.0} FPS", self.fps), 26.0, 124.0, 16.0, hud::LAVENDER);
+        let hint = "H: help   M: map";
+        let w = self.hud.measure(hint, 18.0);
+        self.hud.neon(hint, sw - w - 22.0, 34.0, 18.0, hud::CYAN);
+
+        // location (bottom right)
+        let street = self.world.street_at(pp).unwrap_or("").to_string();
+        let district = match self.world.district_at(pp) {
+            Some((d, true)) => format!("{d}, Koszalin"),
+            Some((d, false)) => d.to_string(),
+            None => "Koszalin".to_string(),
+        };
+        let mut y = sh - 28.0;
+        let dw = self.hud.measure(&district, 22.0);
+        self.hud.neon(&district, sw - dw - 26.0, y, 22.0, hud::CYAN);
+        y -= 36.0;
+        if !street.is_empty() {
+            let sw2 = self.hud.measure(&street, 34.0);
+            self.hud.neon(&street, sw - sw2 - 26.0, y, 34.0, hud::PINK);
+            y -= 46.0;
+        }
+        // speedometer
+        if let Some(i) = self.player_idx() {
+            let v = &self.vehicles[i];
+            let kmh = (v.speed() * 3.6).abs();
+            let s = format!("{kmh:.0}");
+            let w = self.hud.measure(&s, 68.0);
+            self.hud.neon(&s, sw - w - 96.0, y, 68.0, hud::CYAN);
+            self.hud.neon("km/h", sw - 84.0, y, 24.0, hud::PINK);
+            let name = v.kind.spec().name;
+            let w = self.hud.measure(name, 18.0);
+            self.hud.neon(name, sw - w - 26.0, y - 68.0, 18.0, hud::LAVENDER);
+        } else {
+            let s = "on foot - press F near a car to get in";
+            let w = self.hud.measure(s, 20.0);
+            self.hud.neon(s, sw - w - 26.0, y, 20.0, hud::LAVENDER);
+        }
+
+        if let Some((m, t)) = &self.msg {
+            let a = t.min(1.0);
+            let w = self.hud.measure(m, 28.0);
+            self.hud.neon(m, (sw - w) * 0.5, sh * 0.18, 28.0, Color::new(hud::SUNSET.r, hud::SUNSET.g, hud::SUNSET.b, a));
+        }
+
+        if self.show_help {
+            let lines = [
+                "CONTROLS",
+                "W / S, arrows   accelerate / brake, reverse",
+                "A / D           steer",
+                "Space           handbrake",
+                "F / Enter       get in / out of a car (take any car)",
+                "Shift           sprint (on foot)",
+                "V / C           camera mode     mouse drag: look around",
+                "Mouse wheel     camera distance",
+                "M               map of Koszalin",
+                "N               spawn a car in front of you",
+                "R               reset car to the nearest road",
+                "1-0             teleport: Rynek, Dworzec PKP, Amfiteatr, Politechnika,",
+                "                Góra Chełmska, Teatr, Os. Unii Eur., Katedra, Jamno, Mielno",
+                "Esc             quit",
+            ];
+            let bw = 640.0;
+            let bh = lines.len() as f32 * 26.0 + 30.0;
+            let (bx, by) = ((sw - bw) * 0.5, (sh - bh) * 0.5);
+            draw_rectangle(bx, by, bw, bh, Color::from_rgba(18, 6, 36, 225));
+            hud::neon_rect(bx, by, bw, bh, hud::PINK);
+            for (i, l) in lines.iter().enumerate() {
+                if i == 0 {
+                    self.hud.neon(l, bx + 24.0, by + 36.0, 21.0, hud::CYAN);
+                } else {
+                    self.hud.text(l, bx + 24.0, by + 36.0 + i as f32 * 26.0, 19.0, Color::from_rgba(245, 235, 255, 255));
+                }
+            }
+        }
+        self.hud.text("© OpenStreetMap contributors", 24.0 + ms + 14.0, sh - 26.0, 14.0, Color::from_rgba(220, 200, 240, 170));
+    }
+}
+
+fn mass(k: Kind) -> f32 {
+    match k {
+        Kind::Bus => 12.0,
+        Kind::Van => 2.2,
+        _ => 1.3,
+    }
+}
+
+#[macroquad::main(window_conf)]
+async fn main() {
+    let args = parse_args();
+    show_message(&["GTA POMERANIA", "Loading Koszalin from OpenStreetMap data..."]).await;
+    show_message(&["GTA POMERANIA", "Loading Koszalin from OpenStreetMap data..."]).await;
+
+    let Some(path) = find_map_file() else {
+        loop {
+            show_message(&[
+                "GTA POMERANIA",
+                "Map data not found: assets/koszalin.json",
+                "Run scripts/fetch_map.ps1 (Windows) or scripts/fetch_map.sh to download it.",
+                "Press Esc to quit.",
+            ])
+            .await;
+            if is_key_pressed(KeyCode::Escape) {
+                return;
+            }
+        }
+    };
+    let t0 = std::time::Instant::now();
+    let data = match osm::load(&path) {
+        Ok(d) => d,
+        Err(e) => {
+            loop {
+                show_message(&["GTA POMERANIA", "Failed to load map data:", &e, "Press Esc to quit."]).await;
+                if is_key_pressed(KeyCode::Escape) {
+                    return;
+                }
+            }
+        }
+    };
+    let t_load = t0.elapsed().as_secs_f32();
+    show_message(&["GTA POMERANIA", "Building the city..."]).await;
+    let renderer = Renderer::new();
+    let world = world::build(&data, &renderer);
+    drop(data);
+    println!("Loaded in {:.2}s, built in {:.2}s: {}", t_load, t0.elapsed().as_secs_f32() - t_load, world.stats);
+    let hud = hud::Hud::new(&world, &renderer);
+    let models = KINDS.iter().map(|k| vehicle::build_model(*k, &renderer)).collect();
+    let glow_models = KINDS.iter().map(|k| vehicle::build_glow(*k, &renderer)).collect();
+    let person = vehicle::build_person(&renderer);
+
+    let mut game = Game {
+        world,
+        hud,
+        renderer,
+        models,
+        glow_models,
+        person,
+        vehicles: Vec::new(),
+        foot: None,
+        cam: Cam { yaw: 0.0, orbit: 0.0, pitch: args.pitch.unwrap_or(0.12), mode: args.cam.unwrap_or(CamMode::Chase), eye: Vec3::ZERO, zoom: args.zoom },
+        show_map: args.map,
+        map_zoom: args.map_zoom,
+        map_pan: Vec2::ZERO,
+        show_help: false,
+        msg: None,
+        last_mouse: Vec2::from(mouse_position()),
+        fps: 60.0,
+        auto: (args.throttle, args.steer),
+    };
+    game.vehicles.push(Vehicle {
+        kind: Kind::Hatchback,
+        pos: Vec2::ZERO,
+        heading: 0.0,
+        vel: Vec2::ZERO,
+        steer: 0.0,
+        color: [1.0, 0.36, 0.66],
+        glow: [0.1, 0.9, 1.0],
+        ai: None,
+        is_player: true,
+        parked_time: 0.0,
+    });
+    game.teleport(args.at.unwrap_or(0).min(LANDMARKS.len() - 1));
+    if let Some((lat, lon)) = args.pos {
+        game.teleport_to("position", osm::project(lat, lon));
+    }
+    if let Some(y) = args.yaw {
+        if let Some(i) = game.player_idx() {
+            game.vehicles[i].heading = y;
+        }
+        game.cam.yaw = y;
+    }
+    game.message("Welcome to Koszalin! Press H for controls.");
+    let (eye, _) = game.update_camera(1.0);
+    game.cam.eye = eye;
+
+    let mut frame = 0u32;
+    loop {
+        let dt = get_frame_time().min(1.0 / 20.0);
+        game.fps = game.fps * 0.95 + (1.0 / get_frame_time().max(1e-4)) * 0.05;
+        if is_key_pressed(KeyCode::Escape) {
+            break;
+        }
+        game.update(dt);
+        let (eye, target) = game.update_camera(dt);
+        game.draw_world(eye, target);
+        game.draw_hud();
+
+        frame += 1;
+        if let Some(path) = &args.screenshot {
+            if frame == args.frames {
+                let img = get_screen_data();
+                let mut flipped = img.clone();
+                for px in flipped.bytes.chunks_mut(4) {
+                    px[3] = 255;
+                }
+                flipped.export_png(path);
+                println!("Screenshot saved to {path}");
+                break;
+            }
+        }
+        next_frame().await;
+    }
+}

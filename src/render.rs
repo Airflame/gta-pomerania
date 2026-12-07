@@ -1,0 +1,879 @@
+//! Low-level rendering on top of raw miniquad: static GPU buffers for the city,
+//! a single shader with baked lighting, neon-dusk colour grading, sky-coloured fog,
+//! procedural lit windows and shop neon, reflective wet asphalt and water,
+//! plus an additive pass for light pools, halos, headlight beams and underglow.
+
+use macroquad::miniquad::*;
+use macroquad::prelude::{get_internal_gl, Mat4, Vec2, Vec3};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Vtx {
+    pub pos: [f32; 3],
+    /// rgb + material code in alpha (see `MAT_*`)
+    pub col: [u8; 4],
+    /// uv.x = distance along facade, uv.y = height above ground; uv.y < 0 => no windows
+    pub uv: [f32; 2],
+}
+
+/// Light direction used for baked shading (low evening sun from the west).
+pub const SUN: Vec3 = Vec3::new(-0.78, 0.52, -0.34);
+/// Direction of the sun disc in the sky (just above the horizon, same azimuth).
+pub const SUN_SKY: Vec3 = Vec3::new(-0.90, 0.075, -0.39);
+
+/// Facade styles: the facade uv.x is `style * FACADE_STRIDE + distance along the facade`.
+/// Adding `FACADE_SHOP` marks a street-facing facade with shop-front neon.
+pub const FACADE_STRIDE: f32 = 4000.0;
+pub const FACADE_SHOP: f32 = 10.0;
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Facade {
+    House = 0,
+    Tenement = 1,
+    Prefab = 2,
+    Glass = 3,
+    Industrial = 4,
+    Gothic = 5,
+    Brick = 6,
+    Storefront = 7,
+    Timber = 8,
+    Modernist = 9,
+}
+
+impl Facade {
+    /// Window cell width (must match the shader).
+    pub fn cell(self) -> f32 {
+        match self {
+            Facade::House => 3.6,
+            Facade::Tenement | Facade::Timber => 2.8,
+            Facade::Prefab | Facade::Brick => 3.0,
+            Facade::Glass => 1.6,
+            Facade::Industrial => 6.0,
+            Facade::Gothic => 4.2,
+            Facade::Storefront => 3.3,
+            Facade::Modernist => 1.8,
+        }
+    }
+    pub fn offset(self, shop: bool) -> f32 {
+        (self as i32 as f32 + if shop { FACADE_SHOP } else { 0.0 }) * FACADE_STRIDE
+    }
+}
+
+// Material codes, stored in the vertex colour alpha.
+/// plain, lit by the baked light and graded
+pub const MAT_PLAIN: u8 = 0;
+/// as plain, but multiplied by the per-draw tint (car paint)
+pub const MAT_TINT: u8 = 255;
+/// self-lit neon: not graded, barely fogged
+pub const MAT_GLOW: u8 = 128;
+/// wet asphalt: reflects the sky at grazing angles
+pub const MAT_WET: u8 = 64;
+/// water: rippled sky reflection
+pub const MAT_WATER: u8 = 32;
+/// additive light (drawn in the glow pass only)
+pub const MAT_ADD: u8 = 96;
+/// additive light multiplied by the per-draw tint
+pub const MAT_ADD_TINT: u8 = 192;
+
+pub fn shade(col: [u8; 3], normal: Vec3) -> [u8; 3] {
+    let n = normal.normalize_or_zero();
+    let diffuse = n.dot(SUN.normalize()).max(0.0);
+    let s = 0.52 + 0.55 * diffuse;
+    [
+        (col[0] as f32 * s).min(255.0) as u8,
+        (col[1] as f32 * s).min(255.0) as u8,
+        (col[2] as f32 * s).min(255.0) as u8,
+    ]
+}
+
+#[derive(Default)]
+pub struct MeshBuilder {
+    pub v: Vec<Vtx>,
+    pub i: Vec<u32>,
+    pub min: Vec3,
+    pub max: Vec3,
+}
+
+impl MeshBuilder {
+    pub fn new() -> Self {
+        MeshBuilder { v: Vec::new(), i: Vec::new(), min: Vec3::splat(f32::MAX), max: Vec3::splat(f32::MIN) }
+    }
+
+    pub fn vert(&mut self, p: Vec3, col: [u8; 3], tint: bool, uv: [f32; 2]) -> u32 {
+        self.vert_m(p, col, if tint { MAT_TINT } else { MAT_PLAIN }, uv)
+    }
+
+    /// Vertex with an explicit material code.
+    pub fn vert_m(&mut self, p: Vec3, col: [u8; 3], mat: u8, uv: [f32; 2]) -> u32 {
+        self.min = self.min.min(p);
+        self.max = self.max.max(p);
+        self.v.push(Vtx { pos: p.to_array(), col: [col[0], col[1], col[2], mat], uv });
+        (self.v.len() - 1) as u32
+    }
+
+    /// Triangle with a material code.
+    pub fn tri_m(&mut self, a: Vec3, b: Vec3, c: Vec3, col: [u8; 3], mat: u8) {
+        let i0 = self.vert_m(a, col, mat, [0.0, -1.0]);
+        let i1 = self.vert_m(b, col, mat, [0.0, -1.0]);
+        let i2 = self.vert_m(c, col, mat, [0.0, -1.0]);
+        self.i.extend_from_slice(&[i0, i1, i2]);
+    }
+
+    /// Quad with per-corner colours and a material code.
+    pub fn quad_m(&mut self, p: [Vec3; 4], cols: [[u8; 3]; 4], mat: u8) {
+        let base = self.v.len() as u32;
+        for k in 0..4 {
+            self.vert_m(p[k], cols[k], mat, [0.0, -1.0]);
+        }
+        self.i.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+
+    /// Flat horizontal quad with a material code.
+    pub fn flat_quad_m(&mut self, a: Vec2, b: Vec2, c: Vec2, d: Vec2, y: f32, col: [u8; 3], mat: u8) {
+        self.quad_m([v3(a, y), v3(b, y), v3(c, y), v3(d, y)], [col; 4], mat);
+    }
+
+    /// Radial light: a fan from a bright centre to a dark rim (for the additive pass).
+    /// `ax`/`ay` span the ellipse plane.
+    pub fn glow_fan(&mut self, c: Vec3, ax: Vec3, ay: Vec3, col: [u8; 3], mat: u8) {
+        let n = 12u32;
+        let base = self.vert_m(c, col, mat, [0.0, -1.0]);
+        for k in 0..n {
+            let a = k as f32 / n as f32 * std::f32::consts::TAU;
+            self.vert_m(c + ax * a.cos() + ay * a.sin(), [0, 0, 0], mat, [0.0, -1.0]);
+        }
+        for k in 0..n {
+            self.i.extend_from_slice(&[base, base + 1 + k, base + 1 + (k + 1) % n]);
+        }
+    }
+
+    /// Appends another mesh.
+    pub fn append(&mut self, o: &MeshBuilder) {
+        if o.i.is_empty() {
+            return;
+        }
+        let base = self.v.len() as u32;
+        self.v.extend_from_slice(&o.v);
+        self.i.extend(o.i.iter().map(|i| i + base));
+        self.min = self.min.min(o.min);
+        self.max = self.max.max(o.max);
+    }
+
+    /// Regular n-sided frustum around a vertical axis (prism if r0 == r1, pyramid if r1 == 0),
+    /// lit per face. `rot` rotates the polygon. `uv` = Some(style offset) puts the facade
+    /// pattern on the sides (window rows of 3 per metre-floor), None = plain.
+    pub fn frustum(&mut self, c: Vec2, r0: f32, r1: f32, y0: f32, y1: f32, n: usize, rot: f32, col: [u8; 3], uv: Option<f32>) {
+        let pt = |k: usize, r: f32, y: f32| {
+            let a = rot + k as f32 / n as f32 * std::f32::consts::TAU;
+            Vec3::new(c.x + a.cos() * r, y, c.y + a.sin() * r)
+        };
+        let side = 2.0 * r0 * (std::f32::consts::PI / n as f32).sin();
+        for k in 0..n {
+            let (a0, a1, b1, b0) = (pt(k, r0, y0), pt(k + 1, r0, y0), pt(k + 1, r1, y1), pt(k, r1, y1));
+            let nrm = (a1 - a0).cross(b0 - a0).normalize_or_zero();
+            let nrm = if nrm.dot(Vec3::new(a0.x - c.x, 0.0, a0.z - c.y)) < 0.0 { -nrm } else { nrm };
+            let colk = shade(col, nrm);
+            match uv {
+                Some(off) => {
+                    let u0 = off + 13.2 + k as f32 * side;
+                    let v1 = (y1 - y0).max(0.0);
+                    self.quad_uv([a0, a1, b1, b0], colk, true, [[u0, 0.0], [u0 + side, 0.0], [u0 + side, v1], [u0, v1]]);
+                }
+                None if r1 <= 1e-4 => {
+                    let (i0, i1, i2) = (self.vert(a0, colk, true, [0.0, -1.0]), self.vert(a1, colk, true, [0.0, -1.0]), self.vert(b0, colk, true, [0.0, -1.0]));
+                    self.i.extend_from_slice(&[i0, i1, i2]);
+                }
+                None => self.quad([a0, a1, b1, b0], colk),
+            }
+        }
+    }
+
+    /// Thin square beam between two points (lattice members, posts, braces).
+    pub fn beam(&mut self, a: Vec3, b: Vec3, r: f32, col: [u8; 3]) {
+        let d = (b - a).normalize_or_zero();
+        if d == Vec3::ZERO {
+            return;
+        }
+        let up = if d.y.abs() > 0.9 { Vec3::X } else { Vec3::Y };
+        let s1 = d.cross(up).normalize() * r;
+        let s2 = d.cross(s1).normalize() * r;
+        let corners = [s1 + s2, s1 - s2, -s1 - s2, -s1 + s2];
+        for k in 0..4 {
+            let (p, q) = (corners[k], corners[(k + 1) % 4]);
+            let nrm = (p + q).normalize_or_zero();
+            self.quad([a + p, a + q, b + q, b + p], shade(col, nrm));
+        }
+    }
+
+    /// Axis-aligned self-lit box (no baked shading).
+    pub fn glow_box(&mut self, min: Vec3, max: Vec3, col: [u8; 3]) {
+        let s = self.v.len();
+        self.cuboid(min, max, col, false);
+        for v in &mut self.v[s..] {
+            v.col = [col[0], col[1], col[2], MAT_GLOW];
+        }
+    }
+
+    pub fn tri(&mut self, a: Vec3, b: Vec3, c: Vec3, col: [u8; 3]) {
+        let i0 = self.vert(a, col, true, [0.0, -1.0]);
+        let i1 = self.vert(b, col, true, [0.0, -1.0]);
+        let i2 = self.vert(c, col, true, [0.0, -1.0]);
+        self.i.extend_from_slice(&[i0, i1, i2]);
+    }
+
+    /// Quad a-b-c-d (in order around the perimeter).
+    pub fn quad_uv(&mut self, p: [Vec3; 4], col: [u8; 3], tint: bool, uv: [[f32; 2]; 4]) {
+        let base = self.v.len() as u32;
+        for k in 0..4 {
+            self.vert(p[k], col, tint, uv[k]);
+        }
+        self.i.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+
+    pub fn quad(&mut self, p: [Vec3; 4], col: [u8; 3]) {
+        self.quad_uv(p, col, true, [[0.0, -1.0]; 4]);
+    }
+
+    /// Flat horizontal quad strip from a 2D quad at height y.
+    pub fn flat_quad(&mut self, a: Vec2, b: Vec2, c: Vec2, d: Vec2, y: f32, col: [u8; 3]) {
+        self.quad([v3(a, y), v3(b, y), v3(c, y), v3(d, y)], col);
+    }
+
+    /// Axis-aligned box in local space, with lighting baked by face normal.
+    pub fn cuboid(&mut self, min: Vec3, max: Vec3, col: [u8; 3], tint: bool) {
+        let (a, b) = (min, max);
+        let faces: [([Vec3; 4], Vec3); 6] = [
+            ([Vec3::new(a.x, b.y, a.z), Vec3::new(b.x, b.y, a.z), Vec3::new(b.x, b.y, b.z), Vec3::new(a.x, b.y, b.z)], Vec3::Y),
+            ([Vec3::new(a.x, a.y, a.z), Vec3::new(b.x, a.y, a.z), Vec3::new(b.x, a.y, b.z), Vec3::new(a.x, a.y, b.z)], -Vec3::Y),
+            ([Vec3::new(b.x, a.y, a.z), Vec3::new(b.x, b.y, a.z), Vec3::new(b.x, b.y, b.z), Vec3::new(b.x, a.y, b.z)], Vec3::X),
+            ([Vec3::new(a.x, a.y, a.z), Vec3::new(a.x, b.y, a.z), Vec3::new(a.x, b.y, b.z), Vec3::new(a.x, a.y, b.z)], -Vec3::X),
+            ([Vec3::new(a.x, a.y, b.z), Vec3::new(b.x, a.y, b.z), Vec3::new(b.x, b.y, b.z), Vec3::new(a.x, b.y, b.z)], Vec3::Z),
+            ([Vec3::new(a.x, a.y, a.z), Vec3::new(b.x, a.y, a.z), Vec3::new(b.x, b.y, a.z), Vec3::new(a.x, b.y, a.z)], -Vec3::Z),
+        ];
+        for (p, n) in faces {
+            self.quad_uv(p, shade(col, n), tint, [[0.0, -1.0]; 4]);
+        }
+    }
+}
+
+fn framebuffer_size() -> (i32, i32) {
+    let s = macroquad::prelude::screen_dpi_scale();
+    ((macroquad::prelude::screen_width() * s) as i32, (macroquad::prelude::screen_height() * s) as i32)
+}
+
+pub fn v3(p: Vec2, y: f32) -> Vec3 {
+    Vec3::new(p.x, y, p.y)
+}
+
+pub struct GpuMesh {
+    pub bindings: Bindings,
+    pub count: i32,
+    pub min: Vec3,
+    pub max: Vec3,
+}
+
+#[repr(C)]
+struct Uniforms {
+    mvp: Mat4,
+    model: Mat4,
+    cam: [f32; 4],
+    fog: [f32; 4],
+    tint: [f32; 4],
+    sun: [f32; 4],
+}
+
+#[repr(C)]
+struct SkyUniforms {
+    inv_vp: Mat4,
+    cam: [f32; 4],
+    sun: [f32; 4],
+}
+
+pub struct Renderer {
+    pipeline: Pipeline,
+    /// same shader, no depth test: for flat 2D map layers drawn in order
+    flat_pipeline: Pipeline,
+    /// same shader, additive blending, no depth write: light pools, halos, beams
+    glow_pipeline: Pipeline,
+    sky_pipeline: Pipeline,
+    sky_quad: Bindings,
+    pub view_proj: Mat4,
+    pub time: f32,
+    pub cam_pos: Vec3,
+    pub fog_color: [f32; 3],
+    pub fog_start: f32,
+    pub fog_end: f32,
+}
+
+/// Sky colour for a view direction; shared by the sky pass and the fog.
+const SKY_FN: &str = r#"
+vec3 sky_col(vec3 d, vec3 sun) {
+    float h = d.y;
+    vec3 horizon = vec3(1.00, 0.40, 0.42);
+    vec3 low = vec3(0.86, 0.20, 0.52);
+    vec3 mid = vec3(0.42, 0.10, 0.46);
+    vec3 zenith = vec3(0.07, 0.04, 0.20);
+    vec3 c = mix(horizon, low, smoothstep(0.0, 0.07, h));
+    c = mix(c, mid, smoothstep(0.05, 0.22, h));
+    c = mix(c, zenith, smoothstep(0.18, 0.75, h));
+    // warm glow around the setting sun, hugging the horizon
+    vec2 dh = normalize(d.xz + vec2(1e-5));
+    vec2 sh = normalize(sun.xz);
+    float az = max(dot(dh, sh), 0.0);
+    float s = max(dot(d, sun), 0.0);
+    c += vec3(1.0, 0.45, 0.12) * pow(az, 6.0) * (1.0 - smoothstep(0.0, 0.35, h)) * 0.55;
+    c += vec3(1.0, 0.55, 0.30) * pow(s, 40.0) * 0.5;
+    return c;
+}
+"#;
+
+const VERTEX: &str = r#"#version 100
+attribute vec3 in_pos;
+attribute vec4 in_col;
+attribute vec2 in_uv;
+uniform mat4 mvp;
+uniform mat4 model;
+uniform vec4 cam;
+uniform vec4 fog;
+uniform vec4 tint;
+uniform vec4 sun;
+varying lowp vec3 v_col;
+varying highp vec2 v_uv;
+varying highp vec3 v_world;
+varying highp float v_mat;
+void main() {
+    vec4 wp = model * vec4(in_pos, 1.0);
+    gl_Position = mvp * wp;
+    vec3 c = in_col.rgb / 255.0;
+    float m = in_col.a;
+    float tinted = (m > 250.0 || abs(m - 192.0) < 8.0) ? 1.0 : 0.0;
+    v_col = mix(c, c * tint.rgb, tinted);
+    v_mat = m;
+    v_uv = in_uv;
+    v_world = wp.xyz;
+}
+"#;
+
+const FRAGMENT_MAIN: &str = r#"
+varying lowp vec3 v_col;
+varying highp vec2 v_uv;
+varying highp vec3 v_world;
+varying highp float v_mat;
+uniform highp vec4 fog;
+uniform highp vec4 cam;
+uniform highp vec4 sun;
+
+float hash(vec2 p) {
+    return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
+}
+
+float ndist_ground(float d) {
+    return 1.0 - smoothstep(40.0, 160.0, d);
+}
+
+vec3 neon(float k) {
+    if (k < 0.25) return vec3(1.0, 0.18, 0.62);   // hot pink
+    if (k < 0.50) return vec3(0.15, 0.92, 1.0);   // cyan
+    if (k < 0.70) return vec3(0.66, 0.30, 1.0);   // violet
+    if (k < 0.85) return vec3(1.0, 0.55, 0.12);   // sunset orange
+    return vec3(0.35, 1.0, 0.55);                 // mint
+}
+
+void main() {
+    vec3 sund = sun.xyz;
+    vec3 V = v_world - cam.xyz;
+    float dist = length(V);
+    vec3 vd = V / max(dist, 1e-4);
+    float m = v_mat;
+    bool glow = abs(m - 128.0) < 8.0;
+    bool add = abs(m - 96.0) < 8.0 || abs(m - 192.0) < 8.0;
+    float fogk = clamp((dist - fog.w) / (cam.w - fog.w), 0.0, 1.0);
+    vec3 fogc = sky_col(normalize(vec3(vd.x, 0.02, vd.z)), sund);
+
+    if (add) {
+        // fade light pools out early: at grazing angles far away they turn into streaks
+        gl_FragColor = vec4(v_col * (1.0 - smoothstep(90.0, 380.0, dist)), 1.0);
+        return;
+    }
+
+    vec3 c = v_col;
+    if (!glow) {
+        // dusk grade: purple shadows, warm pink light, a little extra saturation
+        float l = dot(c, vec3(0.299, 0.587, 0.114));
+        vec3 shadow_t = vec3(0.40, 0.30, 0.66);
+        vec3 light_t = vec3(1.06, 0.70, 0.80);
+        c *= mix(shadow_t, light_t, smoothstep(0.12, 0.85, l));
+        float l2 = dot(c, vec3(0.299, 0.587, 0.114));
+        c = max(mix(vec3(l2), c, 1.3), 0.0);
+    }
+
+    if (v_uv.y >= 0.0) {
+        // facade: uv.x = style * 4000 + distance along the facade, uv.y = height (3 units per floor)
+        float st = floor(v_uv.x / 4000.0);
+        float u = v_uv.x - st * 4000.0;
+        bool shop = st > 9.5;
+        if (shop) st -= 10.0;
+        float v = v_uv.y;
+        float bseed = hash(floor(v_world.xz / 37.0));
+        // window cell width and window rectangle (fractions of the cell)
+        float cw = 3.3; vec4 win = vec4(0.27, 0.73, 0.30, 0.78);
+        float cellh = 3.0;
+        if (st < 0.5)      { cw = 3.6; win = vec4(0.30, 0.70, 0.32, 0.74); }           // house
+        else if (st < 1.5) { cw = 2.8; win = vec4(0.31, 0.69, 0.20, 0.80); }           // tenement
+        else if (st < 2.5) { cw = 3.0; win = vec4(0.15, 0.85, 0.34, 0.76); }           // prefab block
+        else if (st < 3.5) { cw = 1.6; win = vec4(0.05, 0.95, 0.10, 0.94); }           // glass office
+        else if (st < 4.5) { cw = 6.0; win = vec4(0.06, 0.94, 0.62, 0.86); }           // industrial
+        else if (st < 5.5) { cw = 4.2; win = vec4(0.37, 0.63, 0.12, 0.86); cellh = 9.0; } // gothic
+        else if (st < 6.5) { cw = 3.0; win = vec4(0.30, 0.70, 0.28, 0.76); }           // brick
+        else if (st < 7.5) { cw = 3.3; win = vec4(0.04, 0.96, 0.08, 0.80); }           // storefront
+        else if (st < 8.5) { cw = 2.8; win = vec4(0.33, 0.67, 0.32, 0.70); }           // half-timbered
+        else               { cw = 1.8; win = vec4(0.04, 0.96, 0.30, 0.80); }           // modernist ribbon
+        float fx = fract(u / cw);
+        float fy = fract(v / cellh);
+        vec2 cell = vec2(floor(u / cw), floor(v / cellh));
+        float floor_i = floor(v / 3.0);
+        float ffy = fract(v / 3.0);
+        bool inwin = fx > win.x && fx < win.y && fy > win.z && fy < win.w;
+        float ndist = 1.0 - smoothstep(25.0, 70.0, dist);
+
+        // wall texture per style
+        if (st > 4.5 && st < 6.5) {
+            // brick: courses with offset joints and per-brick tone
+            float bv = v / 0.09;
+            float bu = u / 0.26 + 0.5 * mod(floor(bv), 2.0);
+            float tone = 0.88 + 0.24 * hash(vec2(floor(bu), floor(bv)));
+            bool mortar = fract(bu) < 0.07 || fract(bv) < 0.14;
+            c *= mix(1.0, mortar ? 1.3 : tone, ndist);
+        } else if (st > 3.5 && st < 4.5) {
+            c *= 0.9 + 0.1 * step(0.5, fract(u / 0.45));                     // corrugated metal
+        } else if (st > 1.5 && st < 2.5) {
+            if (fract(u / 6.0) < 0.01 || ffy < 0.02) c *= 0.8;                // panel joints
+            if (ffy < 0.3) c *= 1.06;                                          // spandrel band
+        } else if (st > 0.5 && st < 1.5) {
+            if (ffy > 0.93) c *= 0.78;                                         // string course
+            if (floor_i < 0.5 && ffy < 0.06) c *= 0.7;                         // plinth
+        } else if (st > 7.5 && st < 8.5) {
+            // timber frame on white plaster
+            float bx = fract(u / 1.4);
+            float bay = floor(u / 1.4);
+            bool beam = bx < 0.07 || ffy < 0.05 || ffy > 0.95 || abs(ffy - 0.5) < 0.025;
+            if (mod(bay, 3.0) < 0.5 && abs(bx - ffy) < 0.05) beam = true;
+            if (beam && !inwin) c = vec3(0.20, 0.12, 0.10);
+        } else if (st > 6.5 && st < 7.5) {
+            if (floor_i > 0.5 && fract(v / 1.5) < 0.1) c *= 0.82;              // horizontal cladding
+        } else if (st > 8.5) {
+            if (ffy < 0.3 || ffy > 0.8) c *= 1.04;
+            if (fx < 0.04 || fx > 0.96) c *= 0.75;                             // mullions
+        }
+
+        // which cells have windows
+        if (st > 3.5 && st < 4.5 && floor_i > 0.5) inwin = false;              // industrial: one high band
+        if (st > 6.5 && st < 7.5 && floor_i > 0.5) inwin = false;              // storefront: ground floor only
+        if (st > 4.5 && st < 5.5) {
+            // lancet: narrow pointed top
+            float top = win.w - 0.14;
+            if (fy > top) {
+                float k = (win.w - fy) / 0.14;
+                float hwid = (win.y - win.x) * 0.5 * k;
+                inwin = abs(fx - 0.5) < hwid;
+            }
+        }
+
+        if (inwin) {
+            float f = hash(cell + bseed * 17.0);
+            float g = hash(cell.yx * 1.7 + 3.1 + bseed);
+            if (st > 2.5 && st < 3.5) {
+                // office glass: whole floors lit or dark, reflective
+                float fl = hash(vec2(floor_i, bseed * 7.0));
+                vec3 r = vec3(vd.x, abs(vd.y) + 0.05, vd.z);
+                c = vec3(0.04, 0.07, 0.16) + sky_col(normalize(r), sund) * 0.42;
+                if (fl > 0.45 && f > 0.15) { c = mix(vec3(0.75, 0.88, 1.0), vec3(1.0, 0.8, 0.95), g) * (0.55 + 0.3 * f); glow = true; }
+                if (fx < 0.07 || fx > 0.93) c *= 0.4;
+            } else if (st > 4.5 && st < 5.5) {
+                // stained glass
+                float t = hash(floor(vec2(u / 0.35, v / 0.35)));
+                vec3 sg = t < 0.3 ? vec3(0.25, 0.35, 1.0) : (t < 0.55 ? vec3(1.0, 0.25, 0.3) : (t < 0.8 ? vec3(1.0, 0.75, 0.3) : vec3(0.4, 0.9, 0.6)));
+                c = sg * 0.55;
+                if (fract(u / 0.35) < 0.08 || fract(v / 0.35) < 0.08) c *= 0.3;
+                glow = true;
+            } else if (st > 6.5 && st < 7.5) {
+                c = mix(vec3(1.0, 0.85, 0.6), vec3(1.0, 0.6, 0.85), g) * (0.7 + 0.3 * f);  // shop window
+                if (fx < 0.06 || fx > 0.94) c *= 0.35;
+                glow = true;
+            } else if (f > (st < 0.5 ? 0.6 : 0.5)) {
+                // lit window: mostly warm, some neon-coloured
+                vec3 w = g < 0.55 ? vec3(1.0, 0.74, 0.42) : (g < 0.72 ? vec3(1.0, 0.36, 0.78) : (g < 0.88 ? vec3(0.35, 0.90, 1.0) : vec3(0.72, 0.50, 1.0)));
+                c = w * (0.65 + 0.45 * f);
+                if (st > 8.5 && fract(u / 0.9) < 0.08) c *= 0.5;                 // ribbon mullions
+                glow = true;
+            } else {
+                // dark glass reflecting the sky
+                vec3 r = vec3(vd.x, abs(vd.y) + 0.05, vd.z);
+                c = vec3(0.05, 0.04, 0.12) + sky_col(normalize(r), sund) * 0.22 * (0.6 + f);
+            }
+        } else if (st < 2.5 && fy > win.z - 0.04 && fy < win.z && fx > win.x - 0.02 && fx < win.y + 0.02) {
+            c = c * 0.7;                                                           // sills
+        } else if (st > 5.5 && st < 6.5 && fy > win.w && fy < win.w + 0.05 && fx > win.x - 0.03 && fx < win.y + 0.03) {
+            c = vec3(0.85, 0.82, 0.78) * 0.7;                                      // light lintels on brick
+        }
+
+        // shop-front neon signs above the ground floor (street-facing facades only)
+        float fs = fract(u / 9.9);
+        if (shop && floor_i < 0.5 && ffy > 0.80 && ffy < 0.93 && fs > 0.12 && fs < 0.88) {
+            float seg = floor(u / 9.9);
+            float k = hash(vec2(seg, bseed * 31.0));
+            if (k > 0.45) {
+                c = neon(hash(vec2(seg * 1.3, bseed)));
+                glow = true;
+            }
+        }
+    }
+
+    // flat ground: large-scale tone variation, crop rows and mowing stripes
+    if (v_uv.y < -0.5 && v_world.y < 0.45 && !glow && abs(m - 64.0) > 8.0 && abs(m - 32.0) > 8.0) {
+        vec2 q = v_world.xz;
+        float nz = hash(floor(q / 23.0)) * 0.5 + hash(floor(q / 61.0) + 7.0) * 0.5;
+        c *= 0.9 + 0.2 * nz;
+        if (v_uv.y < -1.5) {
+            vec2 dir = vec2(cos(v_uv.x), sin(v_uv.x));
+            float s = dot(q, dir);
+            if (v_uv.y < -2.5) c *= 0.93 + 0.07 * step(0.5, fract(s / 6.0));              // mowing
+            else c *= mix(1.0, 0.86 + 0.14 * step(0.45, fract(s / 1.6)), ndist_ground(dist)); // crop rows
+        }
+    }
+
+    if (abs(m - 64.0) < 8.0 || abs(m - 32.0) < 8.0) {
+        bool water = m < 48.0;
+        vec3 r = vec3(vd.x, -vd.y, vd.z);
+        if (water) {
+            float t = sun.w;
+            r.x += 0.025 * sin(v_world.z * 0.9 + t * 1.7) + 0.015 * sin(v_world.x * 1.7 - t * 2.3);
+            r.z += 0.025 * sin(v_world.x * 0.8 + t * 1.3);
+        }
+        r.y = max(r.y, 0.005);
+        float ndv = clamp(-vd.y, 0.0, 1.0);
+        float fres = 0.04 + 0.96 * pow(1.0 - ndv, 5.0);
+        vec3 refl = sky_col(normalize(r), sund);
+        if (water) {
+            c = mix(vec3(0.03, 0.06, 0.16), refl, 0.25 + 0.7 * fres);
+        } else {
+            c = mix(c, refl * 0.85, fres * 0.75);
+        }
+    }
+
+    gl_FragColor = vec4(mix(c, fogc, glow ? fogk * 0.85 : fogk), 1.0);
+}
+"#;
+
+const SKY_VERTEX: &str = r#"#version 100
+attribute vec3 in_pos;
+attribute vec4 in_col;
+attribute vec2 in_uv;
+varying highp vec2 v_ndc;
+void main() {
+    gl_Position = vec4(in_pos.xy, 0.0, 1.0);
+    v_ndc = in_pos.xy;
+}
+"#;
+
+const SKY_FRAGMENT: &str = r#"
+varying highp vec2 v_ndc;
+uniform highp mat4 inv_vp;
+uniform highp vec4 cam;
+uniform highp vec4 sun;
+
+float hash(vec2 p) {
+    return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
+}
+
+void main() {
+    vec4 p = inv_vp * vec4(v_ndc, 1.0, 1.0);
+    vec3 d = normalize(p.xyz / p.w - cam.xyz);
+    vec3 sund = normalize(sun.xyz);
+    float t = sun.w;
+    vec3 c = sky_col(vec3(d.x, max(d.y, 0.0), d.z), sund);
+
+    // stars in the upper sky
+    if (d.y > 0.12) {
+        vec2 g = d.xz / (d.y + 0.25) * 260.0;
+        vec2 id = floor(g);
+        float h = hash(id);
+        if (h > 0.985) {
+            vec2 f = fract(g) - 0.5;
+            float tw = 0.6 + 0.4 * sin(t * (1.5 + h * 3.0) + h * 40.0);
+            float a = smoothstep(0.18, 0.0, length(f)) * tw * smoothstep(0.12, 0.45, d.y);
+            c += vec3(0.85, 0.80, 1.0) * a;
+        }
+    }
+
+    // long pink/orange cloud streaks above the horizon
+    if (d.y > 0.0) {
+        float band = sin(d.y * 140.0 + sin(atan(d.z, d.x) * 7.0 + t * 0.02) * 2.2);
+        float cl = smoothstep(0.55, 1.0, band) * smoothstep(0.02, 0.06, d.y) * (1.0 - smoothstep(0.08, 0.20, d.y));
+        vec2 dh = normalize(d.xz + vec2(1e-5));
+        float az = max(dot(dh, normalize(sund.xz)), 0.0);
+        c = mix(c, mix(vec3(0.55, 0.12, 0.45), vec3(1.0, 0.62, 0.40), pow(az, 3.0)), cl * 0.55);
+    }
+
+    // big retro sun with horizontal cut-outs in its lower half
+    float sd = acos(clamp(dot(d, sund), -1.0, 1.0));
+    float rad = 0.11;
+    if (sd < rad) {
+        float y = (d.y - sund.y) / rad;   // -1 bottom .. 1 top
+        vec3 sc = mix(vec3(1.0, 0.25, 0.55), vec3(1.0, 0.88, 0.35), clamp(y * 0.5 + 0.6, 0.0, 1.0));
+        float cut = 1.0;
+        if (y < 0.15) {
+            float k = (0.15 - y) / 1.15;
+            float stripe = fract(y * 7.0);
+            cut = step(k * 0.55, stripe);
+        }
+        float edge = smoothstep(rad, rad - 0.004, sd);
+        c = mix(c, sc, edge * cut);
+    }
+    c += vec3(1.0, 0.35, 0.45) * exp(-sd * 9.0) * 0.35;
+
+    // below the horizon: city haze
+    if (d.y < 0.0) {
+        c = sky_col(normalize(vec3(d.x, 0.02, d.z)), sund);
+    }
+    gl_FragColor = vec4(c, 1.0);
+}
+"#;
+
+fn fragment(body: &str) -> String {
+    format!("#version 100\nprecision highp float;\n{SKY_FN}\n{body}")
+}
+
+impl Renderer {
+    pub fn new() -> Renderer {
+        let gl = unsafe { get_internal_gl() };
+        let ctx = gl.quad_context;
+        let frag = fragment(FRAGMENT_MAIN);
+        let shader = ctx
+            .new_shader(
+                ShaderSource::Glsl { vertex: VERTEX, fragment: &frag },
+                ShaderMeta {
+                    images: vec![],
+                    uniforms: UniformBlockLayout {
+                        uniforms: vec![
+                            UniformDesc::new("mvp", UniformType::Mat4),
+                            UniformDesc::new("model", UniformType::Mat4),
+                            UniformDesc::new("cam", UniformType::Float4),
+                            UniformDesc::new("fog", UniformType::Float4),
+                            UniformDesc::new("tint", UniformType::Float4),
+                            UniformDesc::new("sun", UniformType::Float4),
+                        ],
+                    },
+                },
+            )
+            .unwrap_or_else(|e| panic!("shader error: {e:?}"));
+        let attrs = [
+            VertexAttribute::new("in_pos", VertexFormat::Float3),
+            VertexAttribute::new("in_col", VertexFormat::Byte4),
+            VertexAttribute::new("in_uv", VertexFormat::Float2),
+        ];
+        let pipeline = ctx.new_pipeline(
+            &[BufferLayout::default()],
+            &attrs,
+            shader,
+            PipelineParams {
+                depth_test: Comparison::LessOrEqual,
+                depth_write: true,
+                cull_face: CullFace::Nothing,
+                ..Default::default()
+            },
+        );
+        let flat_pipeline = ctx.new_pipeline(
+            &[BufferLayout::default()],
+            &attrs,
+            shader,
+            PipelineParams { depth_test: Comparison::Always, depth_write: false, cull_face: CullFace::Nothing, ..Default::default() },
+        );
+        let glow_pipeline = ctx.new_pipeline(
+            &[BufferLayout::default()],
+            &attrs,
+            shader,
+            PipelineParams {
+                depth_test: Comparison::LessOrEqual,
+                depth_write: false,
+                cull_face: CullFace::Nothing,
+                color_blend: Some(BlendState::new(Equation::Add, BlendFactor::One, BlendFactor::One)),
+                ..Default::default()
+            },
+        );
+        let sky_frag = fragment(SKY_FRAGMENT);
+        let sky_shader = ctx
+            .new_shader(
+                ShaderSource::Glsl { vertex: SKY_VERTEX, fragment: &sky_frag },
+                ShaderMeta {
+                    images: vec![],
+                    uniforms: UniformBlockLayout {
+                        uniforms: vec![
+                            UniformDesc::new("inv_vp", UniformType::Mat4),
+                            UniformDesc::new("cam", UniformType::Float4),
+                            UniformDesc::new("sun", UniformType::Float4),
+                        ],
+                    },
+                },
+            )
+            .unwrap_or_else(|e| panic!("sky shader error: {e:?}"));
+        let sky_pipeline = ctx.new_pipeline(
+            &[BufferLayout::default()],
+            &attrs,
+            sky_shader,
+            PipelineParams { depth_test: Comparison::Always, depth_write: false, cull_face: CullFace::Nothing, ..Default::default() },
+        );
+        let quad: [Vtx; 4] = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]]
+            .map(|p| Vtx { pos: [p[0], p[1], 0.0], col: [0; 4], uv: [0.0; 2] });
+        let vb = ctx.new_buffer(BufferType::VertexBuffer, BufferUsage::Immutable, BufferSource::slice(&quad));
+        let ib = ctx.new_buffer(BufferType::IndexBuffer, BufferUsage::Immutable, BufferSource::slice(&[0u16, 1, 2, 0, 2, 3]));
+        let sky_quad = Bindings { vertex_buffers: vec![vb], index_buffer: ib, images: vec![] };
+        Renderer {
+            pipeline,
+            flat_pipeline,
+            glow_pipeline,
+            sky_pipeline,
+            sky_quad,
+            view_proj: Mat4::IDENTITY,
+            time: 0.0,
+            cam_pos: Vec3::ZERO,
+            fog_color: [1.0, 0.40, 0.42],
+            fog_start: 220.0,
+            fog_end: 1100.0,
+        }
+    }
+
+    pub fn upload(&self, mb: &MeshBuilder) -> Option<GpuMesh> {
+        if mb.i.is_empty() {
+            return None;
+        }
+        let gl = unsafe { get_internal_gl() };
+        let ctx = gl.quad_context;
+        let vb = ctx.new_buffer(BufferType::VertexBuffer, BufferUsage::Immutable, BufferSource::slice(&mb.v));
+        let ib = ctx.new_buffer(BufferType::IndexBuffer, BufferUsage::Immutable, BufferSource::slice(&mb.i));
+        Some(GpuMesh {
+            bindings: Bindings { vertex_buffers: vec![vb], index_buffer: ib, images: vec![] },
+            count: mb.i.len() as i32,
+            min: mb.min,
+            max: mb.max,
+        })
+    }
+
+    /// Returns true if the AABB is (at least partly) within the view frustum.
+    pub fn visible(&self, min: Vec3, max: Vec3) -> bool {
+        // Distance cull
+        let c = self.cam_pos;
+        let d = Vec3::new(
+            (min.x - c.x).max(0.0).max(c.x - max.x),
+            0.0,
+            (min.z - c.z).max(0.0).max(c.z - max.z),
+        );
+        if d.length() > self.fog_end {
+            return false;
+        }
+        // Frustum cull: test all 8 corners against each clip plane.
+        let mut out = [true; 6];
+        for k in 0..8 {
+            let p = Vec3::new(
+                if k & 1 == 0 { min.x } else { max.x },
+                if k & 2 == 0 { min.y } else { max.y },
+                if k & 4 == 0 { min.z } else { max.z },
+            );
+            let q = self.view_proj * p.extend(1.0);
+            let planes = [q.x + q.w, q.w - q.x, q.y + q.w, q.w - q.y, q.z + q.w, q.w - q.z];
+            for (j, v) in planes.iter().enumerate() {
+                if *v >= 0.0 {
+                    out[j] = false;
+                }
+            }
+        }
+        !out.iter().any(|o| *o)
+    }
+
+    pub fn begin(&self) {
+        let mut gl = unsafe { get_internal_gl() };
+        gl.flush();
+        let ctx = gl.quad_context;
+        ctx.begin_default_pass(PassAction::Nothing);
+        let (w, h) = framebuffer_size();
+        ctx.apply_viewport(0, 0, w, h);
+        ctx.apply_scissor_rect(0, 0, w, h);
+        // sky
+        ctx.apply_pipeline(&self.sky_pipeline);
+        ctx.apply_bindings(&self.sky_quad);
+        let su = SkyUniforms {
+            inv_vp: self.view_proj.inverse(),
+            cam: [self.cam_pos.x, self.cam_pos.y, self.cam_pos.z, 0.0],
+            sun: self.sun_uniform(),
+        };
+        ctx.apply_uniforms(UniformsSource::table(&su));
+        ctx.draw(0, 6, 1);
+        ctx.apply_pipeline(&self.pipeline);
+    }
+
+    fn sun_uniform(&self) -> [f32; 4] {
+        let s = SUN_SKY.normalize();
+        [s.x, s.y, s.z, self.time]
+    }
+
+    /// Switches to the additive light pass (call after all opaque geometry).
+    pub fn begin_glow(&self) {
+        let gl = unsafe { get_internal_gl() };
+        gl.quad_context.apply_pipeline(&self.glow_pipeline);
+    }
+
+    /// Starts drawing flat (2D map) geometry into a screen rectangle (top-left origin, logical pixels).
+    pub fn begin_flat(&self, x: f32, y: f32, w: f32, h: f32) {
+        let mut gl = unsafe { get_internal_gl() };
+        gl.flush();
+        let ctx = gl.quad_context;
+        ctx.begin_default_pass(PassAction::Nothing);
+        let (fw, fh) = framebuffer_size();
+        let s = macroquad::prelude::screen_dpi_scale();
+        let (vx, vw, vh) = ((x * s) as i32, (w * s) as i32, (h * s) as i32);
+        let vy = fh - ((y * s) as i32 + vh);
+        let _ = fw;
+        ctx.apply_viewport(vx, vy, vw, vh);
+        ctx.apply_scissor_rect(vx, vy, vw, vh);
+        ctx.apply_pipeline(&self.flat_pipeline);
+    }
+
+    /// Draws flat geometry with an explicit clip-space matrix, no fog.
+    pub fn draw_flat(&self, mesh: &GpuMesh, mvp: Mat4) {
+        let gl = unsafe { get_internal_gl() };
+        let ctx = gl.quad_context;
+        ctx.apply_bindings(&mesh.bindings);
+        let u = Uniforms { mvp, model: Mat4::IDENTITY, cam: [0.0, 1e6, 0.0, 2e9], fog: [0.0, 0.0, 0.0, 1e9], tint: [1.0; 4], sun: [0.0, 1.0, 0.0, 0.0] };
+        ctx.apply_uniforms(UniformsSource::table(&u));
+        ctx.draw(0, mesh.count, 1);
+    }
+
+    pub fn end_flat(&self) {
+        let gl = unsafe { get_internal_gl() };
+        let ctx = gl.quad_context;
+        let (w, h) = framebuffer_size();
+        ctx.apply_viewport(0, 0, w, h);
+        ctx.apply_scissor_rect(0, 0, w, h);
+        ctx.end_render_pass();
+    }
+
+    pub fn draw(&self, mesh: &GpuMesh, model: Mat4, tint: [f32; 3]) {
+        let gl = unsafe { get_internal_gl() };
+        let ctx = gl.quad_context;
+        ctx.apply_bindings(&mesh.bindings);
+        let u = Uniforms {
+            mvp: self.view_proj,
+            model,
+            cam: [self.cam_pos.x, self.cam_pos.y, self.cam_pos.z, self.fog_end],
+            fog: [self.fog_color[0], self.fog_color[1], self.fog_color[2], self.fog_start],
+            tint: [tint[0], tint[1], tint[2], 1.0],
+            sun: self.sun_uniform(),
+        };
+        ctx.apply_uniforms(UniformsSource::table(&u));
+        ctx.draw(0, mesh.count, 1);
+    }
+
+    pub fn end(&self) {
+        let gl = unsafe { get_internal_gl() };
+        gl.quad_context.end_render_pass();
+    }
+}

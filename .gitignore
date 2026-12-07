@@ -1,0 +1,19 @@
+# Rust build output (also holds the downloaded Geofabrik extract and Overpass tile cache)
+target/
+
+# Partial download written by the map fetch scripts
+*.tmp
+
+# Raw OSM extracts, in case one is downloaded outside target/
+*.osm.pbf
+*.osm.pbf.md5
+
+# Editors and OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+
+# Local Claude Code settings
+.claude/settings.local.json

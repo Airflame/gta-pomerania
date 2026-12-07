@@ -1,0 +1,442 @@
+//! Vehicles: low-poly models, arcade driving physics and AI traffic on the road graph.
+
+use crate::render::{GpuMesh, MeshBuilder, Renderer, MAT_ADD, MAT_ADD_TINT};
+use crate::world::World;
+use macroquad::math::{Vec2, Vec3};
+use macroquad::rand::gen_range;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Hatchback,
+    Sedan,
+    Estate,
+    Van,
+    Bus,
+}
+
+pub const KINDS: [Kind; 5] = [Kind::Hatchback, Kind::Sedan, Kind::Estate, Kind::Van, Kind::Bus];
+
+pub struct Spec {
+    pub length: f32,
+    pub width: f32,
+    pub max_speed: f32,
+    pub accel: f32,
+    pub wheelbase: f32,
+    pub name: &'static str,
+}
+
+impl Kind {
+    pub fn spec(self) -> Spec {
+        match self {
+            Kind::Hatchback => Spec { length: 4.0, width: 1.75, max_speed: 48.0, accel: 7.5, wheelbase: 2.5, name: "Hatchback" },
+            Kind::Sedan => Spec { length: 4.7, width: 1.82, max_speed: 58.0, accel: 9.0, wheelbase: 2.8, name: "Sedan" },
+            Kind::Estate => Spec { length: 4.8, width: 1.82, max_speed: 54.0, accel: 8.0, wheelbase: 2.8, name: "Estate" },
+            Kind::Van => Spec { length: 5.4, width: 2.0, max_speed: 40.0, accel: 5.5, wheelbase: 3.3, name: "Van" },
+            Kind::Bus => Spec { length: 12.0, width: 2.55, max_speed: 26.0, accel: 3.0, wheelbase: 6.0, name: "City bus" },
+        }
+    }
+    pub fn index(self) -> usize {
+        KINDS.iter().position(|k| *k == self).unwrap()
+    }
+}
+
+const GLASS: [u8; 3] = [42, 52, 64];
+const TYRE: [u8; 3] = [28, 28, 30];
+const TRIM: [u8; 3] = [40, 40, 44];
+
+/// Builds a vehicle model in local space: +x forward, y up, z right.
+pub fn build_model(kind: Kind, r: &Renderer) -> GpuMesh {
+    let s = kind.spec();
+    let (l, w) = (s.length, s.width);
+    let (hl, hw) = (l * 0.5, w * 0.5);
+    let mut mb = MeshBuilder::new();
+    let white = [235, 235, 235];
+    let wheel_r = if kind == Kind::Bus { 0.5 } else { 0.33 };
+    match kind {
+        Kind::Bus => {
+            mb.cuboid(Vec3::new(-hl, 0.35, -hw), Vec3::new(hl, 1.3, hw), white, true);
+            mb.cuboid(Vec3::new(-hl + 0.1, 1.3, -hw + 0.02), Vec3::new(hl - 0.05, 2.45, hw - 0.02), GLASS, false);
+            mb.cuboid(Vec3::new(-hl, 2.45, -hw), Vec3::new(hl, 3.05, hw), white, true);
+            // pillars between windows
+            let mut x = -hl + 1.2;
+            while x < hl - 0.8 {
+                mb.cuboid(Vec3::new(x, 1.3, -hw), Vec3::new(x + 0.15, 2.45, hw), white, true);
+                x += 1.6;
+            }
+            mb.glow_box(Vec3::new(hl - 0.2, 2.5, -hw + 0.3), Vec3::new(hl + 0.03, 2.9, hw - 0.3), [255, 150, 60]);
+        }
+        Kind::Van => {
+            mb.cuboid(Vec3::new(-hl, 0.35, -hw), Vec3::new(hl - 1.0, 2.35, hw), white, true);
+            mb.cuboid(Vec3::new(hl - 1.0, 0.35, -hw), Vec3::new(hl, 1.15, hw), white, true);
+            // sloped windscreen approximated with a glass block + roof lip
+            mb.cuboid(Vec3::new(hl - 1.0, 1.15, -hw + 0.05), Vec3::new(hl - 0.35, 2.2, hw - 0.05), GLASS, false);
+            mb.cuboid(Vec3::new(hl - 1.6, 1.3, -hw - 0.01), Vec3::new(hl - 1.0, 1.95, hw + 0.01), GLASS, false);
+        }
+        _ => {
+            let (cab_back, cab_front, cab_top) = match kind {
+                Kind::Hatchback => (-hl + 0.25, hl - 1.35, 1.48),
+                Kind::Sedan => (-hl + 1.0, hl - 1.45, 1.45),
+                _ => (-hl + 0.2, hl - 1.45, 1.5),
+            };
+            mb.cuboid(Vec3::new(-hl, 0.32, -hw), Vec3::new(hl, 0.95, hw), white, true);
+            mb.cuboid(Vec3::new(cab_back, 0.95, -hw + 0.12), Vec3::new(cab_front, cab_top - 0.06, hw - 0.12), GLASS, false);
+            mb.cuboid(Vec3::new(cab_back + 0.05, cab_top - 0.08, -hw + 0.14), Vec3::new(cab_front - 0.05, cab_top, hw - 0.14), white, true);
+            // bumpers
+            mb.cuboid(Vec3::new(hl - 0.05, 0.3, -hw + 0.05), Vec3::new(hl + 0.05, 0.5, hw - 0.05), TRIM, false);
+            mb.cuboid(Vec3::new(-hl - 0.05, 0.3, -hw + 0.05), Vec3::new(-hl + 0.05, 0.5, hw - 0.05), TRIM, false);
+        }
+    }
+    // lights
+    let ly = if kind == Kind::Bus { 0.7 } else { 0.72 };
+    for side in [-1.0f32, 1.0] {
+        let z0 = side * (hw - 0.35);
+        mb.glow_box(Vec3::new(hl - 0.02, ly, z0 - 0.18), Vec3::new(hl + 0.05, ly + 0.14, z0 + 0.18), [255, 248, 220]);
+        mb.glow_box(Vec3::new(-hl - 0.05, ly, z0 - 0.2), Vec3::new(-hl + 0.02, ly + 0.14, z0 + 0.2), [255, 30, 70]);
+    }
+    // wheels
+    let wx = s.wheelbase * 0.5;
+    for x in [-wx, wx] {
+        for side in [-1.0f32, 1.0] {
+            let z = side * (hw - 0.12);
+            mb.cuboid(Vec3::new(x - wheel_r, 0.0, z - 0.13), Vec3::new(x + wheel_r, wheel_r * 2.0, z + 0.13), TYRE, false);
+        }
+    }
+    r.upload(&mb).unwrap()
+}
+
+/// Additive light around a vehicle: headlight beams, tail-light glow on the road and
+/// underglow (the underglow is multiplied by the per-draw tint, black = off).
+pub fn build_glow(kind: Kind, r: &Renderer) -> GpuMesh {
+    let s = kind.spec();
+    let (hl, hw) = (s.length * 0.5, s.width * 0.5);
+    let mut mb = MeshBuilder::new();
+    let y = 0.07;
+    // headlight beams
+    let reach = 16.0;
+    // two quads per beam: bright along the middle, fading to the sides and the far end
+    let (warm, dim, k) = ([96, 84, 64], [26, 22, 18], [0, 0, 0]);
+    let (near_w, far_w) = (hw - 0.2, hw + 3.5);
+    mb.quad_m([Vec3::new(hl, y, -near_w), Vec3::new(hl, y, 0.0), Vec3::new(hl + reach, y, 0.0), Vec3::new(hl + reach, y, -far_w)], [dim, warm, k, k], MAT_ADD);
+    mb.quad_m([Vec3::new(hl, y, 0.0), Vec3::new(hl, y, near_w), Vec3::new(hl + reach, y, far_w), Vec3::new(hl + reach, y, 0.0)], [warm, dim, k, k], MAT_ADD);
+    for side in [-1.0f32, 1.0] {
+        let z = side * (hw - 0.35);
+        mb.glow_fan(Vec3::new(hl + 0.1, 0.79, z), Vec3::Z * 0.35, Vec3::Y * 0.25, [90, 84, 70], MAT_ADD);
+        mb.glow_fan(Vec3::new(-hl - 0.08, 0.79, z), Vec3::Z * 0.32, Vec3::Y * 0.22, [90, 6, 22], MAT_ADD);
+    }
+    mb.glow_fan(Vec3::new(-hl - 0.6, y, 0.0), Vec3::X * 2.0, Vec3::Z * (hw + 0.4), [90, 8, 24], MAT_ADD);
+    // underglow
+    mb.glow_fan(Vec3::new(0.0, y, 0.0), Vec3::X * (hl + 1.4), Vec3::Z * (hw + 1.3), [200, 200, 200], MAT_ADD_TINT);
+    r.upload(&mb).unwrap()
+}
+
+/// On-foot character model.
+pub fn build_person(r: &Renderer) -> GpuMesh {
+    let mut mb = MeshBuilder::new();
+    mb.cuboid(Vec3::new(-0.12, 0.0, -0.22), Vec3::new(0.12, 0.9, -0.03), [40, 48, 70], false);
+    mb.cuboid(Vec3::new(-0.12, 0.0, 0.03), Vec3::new(0.12, 0.9, 0.22), [40, 48, 70], false);
+    mb.cuboid(Vec3::new(-0.15, 0.9, -0.25), Vec3::new(0.15, 1.5, 0.25), [235, 235, 235], true);
+    mb.cuboid(Vec3::new(-0.11, 1.52, -0.11), Vec3::new(0.11, 1.78, 0.11), [226, 186, 160], false);
+    mb.cuboid(Vec3::new(-0.12, 1.74, -0.12), Vec3::new(0.12, 1.82, 0.12), [60, 40, 30], false);
+    r.upload(&mb).unwrap()
+}
+
+pub struct Ai {
+    pub from: u32,
+    pub edge: u32,
+    pub next: Option<(u32, u32)>,
+    pub s: f32,
+    pub speed: f32,
+    pub stuck: f32,
+}
+
+pub struct Vehicle {
+    pub kind: Kind,
+    pub pos: Vec2,
+    pub heading: f32,
+    pub vel: Vec2,
+    pub steer: f32,
+    pub color: [f32; 3],
+    /// underglow colour (black = none)
+    pub glow: [f32; 3],
+    pub ai: Option<Ai>,
+    pub is_player: bool,
+    pub parked_time: f32,
+}
+
+pub fn forward(h: f32) -> Vec2 {
+    Vec2::new(h.cos(), h.sin())
+}
+
+pub const CAR_COLORS: [[f32; 3]; 12] = [
+    [1.00, 0.36, 0.66], // hot pink
+    [0.20, 0.80, 0.82], // teal
+    [0.95, 0.95, 0.93], // white
+    [0.52, 0.76, 0.98], // baby blue
+    [0.98, 0.55, 0.25], // sunset orange
+    [0.58, 0.34, 0.88], // purple
+    [0.10, 0.10, 0.14], // black
+    [0.94, 0.86, 0.36], // lemon
+    [0.86, 0.12, 0.24], // red
+    [0.56, 0.92, 0.72], // mint
+    [0.78, 0.79, 0.84], // silver
+    [0.22, 0.32, 0.70], // royal blue
+];
+
+/// Neon underglow colours.
+pub const GLOW_COLORS: [[f32; 3]; 5] = [[1.0, 0.15, 0.65], [0.1, 0.9, 1.0], [0.65, 0.25, 1.0], [0.3, 1.0, 0.5], [1.0, 0.5, 0.1]];
+
+/// Random underglow for traffic: most cars have none (black).
+pub fn random_glow() -> [f32; 3] {
+    if gen_range(0.0f32, 1.0) < 0.35 { GLOW_COLORS[gen_range(0, GLOW_COLORS.len())] } else { [0.0; 3] }
+}
+
+pub fn random_kind() -> Kind {
+    let r = gen_range(0.0f32, 1.0);
+    if r < 0.34 {
+        Kind::Hatchback
+    } else if r < 0.62 {
+        Kind::Sedan
+    } else if r < 0.84 {
+        Kind::Estate
+    } else if r < 0.96 {
+        Kind::Van
+    } else {
+        Kind::Bus
+    }
+}
+
+pub fn random_color(kind: Kind) -> [f32; 3] {
+    if kind == Kind::Bus {
+        return [0.95, 0.80, 0.18];
+    }
+    CAR_COLORS[gen_range(0, CAR_COLORS.len())]
+}
+
+pub struct Input {
+    pub throttle: f32,
+    pub brake: f32,
+    pub steer: f32,
+    pub handbrake: bool,
+}
+
+impl Vehicle {
+    pub fn speed(&self) -> f32 {
+        self.vel.dot(forward(self.heading))
+    }
+
+    pub fn circles(&self) -> [Vec2; 3] {
+        let s = self.kind.spec();
+        let f = forward(self.heading) * (s.length * 0.5 - s.width * 0.5);
+        [self.pos + f, self.pos, self.pos - f]
+    }
+
+    pub fn radius(&self) -> f32 {
+        self.kind.spec().width * 0.5
+    }
+
+    /// Arcade physics step for player-controlled (or coasting) vehicles.
+    pub fn physics(&mut self, inp: &Input, dt: f32, world: &World) -> f32 {
+        let s = self.kind.spec();
+        let fwd = forward(self.heading);
+        let right = Vec2::new(-fwd.y, fwd.x);
+        let mut vf = self.vel.dot(fwd);
+        let mut vr = self.vel.dot(right);
+
+        // engine / brakes
+        if inp.throttle > 0.0 {
+            if vf < -0.5 {
+                vf += 14.0 * dt; // braking from reverse
+            } else {
+                let k = (1.0 - vf / s.max_speed).max(0.0);
+                vf += s.accel * inp.throttle * (0.35 + 0.65 * k) * dt * if vf < s.max_speed { 1.0 } else { 0.0 };
+            }
+        }
+        if inp.brake > 0.0 {
+            if vf > 0.5 {
+                vf -= 15.0 * inp.brake * dt;
+            } else {
+                vf = (vf - s.accel * 0.6 * dt).max(-11.0);
+            }
+        }
+        // rolling resistance + aero drag
+        let drag = 0.35 + 0.0009 * vf * vf;
+        if vf.abs() < drag * dt {
+            if inp.throttle == 0.0 && inp.brake == 0.0 {
+                vf = 0.0;
+            }
+        } else {
+            vf -= vf.signum() * drag * dt;
+        }
+        if inp.handbrake {
+            vf -= vf.signum() * (6.0 * dt).min(vf.abs());
+        }
+
+        // steering (less lock at speed)
+        let max_steer = 0.62 / (1.0 + vf.abs() * 0.06);
+        let target = inp.steer * max_steer;
+        let rate = 3.0 * dt;
+        self.steer += (target - self.steer).clamp(-rate, rate);
+        let yaw = vf / s.wheelbase * self.steer.tan();
+        let yaw = if inp.handbrake { yaw * 1.45 } else { yaw };
+        self.heading += yaw * dt;
+
+        // lateral grip
+        let grip = if inp.handbrake { 1.4 } else { 9.0 };
+        vr *= (-grip * dt).exp();
+
+        let fwd2 = forward(self.heading);
+        let right2 = Vec2::new(-fwd2.y, fwd2.x);
+        self.vel = fwd2 * vf + right2 * vr;
+        self.pos += self.vel * dt;
+        self.collide_world(world)
+    }
+
+    /// Resolves collisions with buildings; returns impact speed.
+    pub fn collide_world(&mut self, world: &World) -> f32 {
+        let r = self.radius();
+        let mut impact = 0.0;
+        let circles = self.circles();
+        for c in circles {
+            let mut p = c;
+            let n = world.collide_circle(&mut p, r);
+            if n != Vec2::ZERO {
+                self.pos += p - c;
+                let vn = self.vel.dot(n);
+                if vn < 0.0 {
+                    impact = f32::max(impact, -vn);
+                    self.vel -= n * vn * 1.3;
+                    self.vel *= 0.85;
+                }
+            }
+        }
+        impact
+    }
+
+    /// AI step: follow the road graph, keep to the right, brake for vehicles ahead.
+    pub fn ai_step(&mut self, dt: f32, world: &World, blocked: bool) {
+        let speed_factor = self.kind_speed_factor();
+        let Some(ai) = self.ai.as_mut() else { return };
+        let node = &world.nodes[ai.from as usize];
+        let Some(edge) = node.edges.get(ai.edge as usize) else { return };
+        let a = node.pos;
+        let b = world.nodes[edge.to as usize].pos;
+        let len = a.distance(b).max(0.01);
+
+        if ai.next.is_none() {
+            ai.next = choose_next(world, ai.from, edge.to);
+        }
+        // turn sharpness ahead
+        let mut target = edge.speed * speed_factor;
+        if let Some((nf, ne)) = ai.next {
+            let n2 = &world.nodes[nf as usize];
+            let c = world.nodes[n2.edges[ne as usize].to as usize].pos;
+            let d1 = (b - a).normalize_or_zero();
+            let d2 = (c - b).normalize_or_zero();
+            let turn = d1.dot(d2);
+            if turn < 0.85 && len - ai.s < 18.0 {
+                target = target.min(4.0 + 6.0 * turn.max(0.0));
+            }
+        }
+        if blocked {
+            ai.stuck += dt;
+            if ai.stuck < 6.0 {
+                target = 0.0;
+            }
+        } else {
+            ai.stuck = 0.0;
+        }
+        let acc = if target > ai.speed { 3.0 } else { 7.0 };
+        ai.speed += (target - ai.speed).clamp(-acc * dt, acc * dt);
+        ai.s += ai.speed * dt;
+
+        let mut lane = edge.lane;
+        let (mut a, mut b, mut len) = (a, b, len);
+        while ai.s >= len {
+            ai.s -= len;
+            match ai.next.take() {
+                Some((nf, ne)) => {
+                    ai.from = nf;
+                    ai.edge = ne;
+                }
+                None => {
+                    // dead end: turn around if possible
+                    let to = world.nodes[ai.from as usize].edges[ai.edge as usize].to;
+                    let n = &world.nodes[to as usize];
+                    if n.edges.is_empty() {
+                        ai.s = len;
+                        ai.speed = 0.0;
+                        break;
+                    }
+                    ai.from = to;
+                    ai.edge = gen_range(0, n.edges.len()) as u32;
+                }
+            }
+            let n = &world.nodes[ai.from as usize];
+            let e = &n.edges[ai.edge as usize];
+            a = n.pos;
+            b = world.nodes[e.to as usize].pos;
+            len = a.distance(b).max(0.01);
+            lane = e.lane;
+            ai.next = choose_next(world, ai.from, e.to);
+        }
+        let d = (b - a) / len;
+        let right = Vec2::new(-d.y, d.x);
+        let target_pos = a + d * ai.s.min(len) + right * lane;
+        // smooth follow of the lane point (rounds corners nicely)
+        let k = 1.0 - (-7.0 * dt).exp();
+        let new_pos = self.pos + (target_pos - self.pos) * k;
+        let mv = new_pos - self.pos;
+        if mv.length_squared() > 1e-6 {
+            let h = mv.y.atan2(mv.x);
+            self.heading = lerp_angle(self.heading, h, (10.0 * dt).min(1.0));
+        }
+        self.vel = mv / dt.max(1e-4);
+        self.pos = new_pos;
+    }
+
+    fn kind_speed_factor(&self) -> f32 {
+        match self.kind {
+            Kind::Bus => 0.75,
+            Kind::Van => 0.9,
+            _ => 1.0,
+        }
+    }
+}
+
+fn choose_next(world: &World, from: u32, at: u32) -> Option<(u32, u32)> {
+    let n = &world.nodes[at as usize];
+    let dir = (n.pos - world.nodes[from as usize].pos).normalize_or_zero();
+    let mut opts: Vec<(u32, f32)> = Vec::new();
+    for (k, e) in n.edges.iter().enumerate() {
+        if e.to == from && n.edges.len() > 1 {
+            continue;
+        }
+        let d2 = (world.nodes[e.to as usize].pos - n.pos).normalize_or_zero();
+        let straight = dir.dot(d2);
+        let w = 0.4 + (straight + 1.0) * 1.2 + e.speed * 0.08;
+        opts.push((k as u32, w));
+    }
+    if opts.is_empty() {
+        return None;
+    }
+    let total: f32 = opts.iter().map(|o| o.1).sum();
+    let mut r = gen_range(0.0, total);
+    for (k, w) in &opts {
+        if r < *w {
+            return Some((at, *k));
+        }
+        r -= w;
+    }
+    Some((at, opts[0].0))
+}
+
+pub fn lerp_angle(a: f32, b: f32, t: f32) -> f32 {
+    let mut d = (b - a) % std::f32::consts::TAU;
+    if d > std::f32::consts::PI {
+        d -= std::f32::consts::TAU;
+    }
+    if d < -std::f32::consts::PI {
+        d += std::f32::consts::TAU;
+    }
+    a + d * t
+}

@@ -1,0 +1,25 @@
+[out:json][timeout:900][maxsize:2147483648][bbox:54.140,16.040,54.318,16.285];
+(
+  way[highway];
+  way[building];
+  way[landuse];
+  way[natural];
+  way[leisure];
+  way[waterway];
+  way[railway];
+  way[amenity=parking];
+  way[barrier~"^(city_wall|wall|hedge)$"];
+  way[man_made~"^(pier|tower|breakwater|groyne|mast)$"];
+  relation[type=multipolygon][landuse];
+  relation[type=multipolygon][natural];
+  relation[type=multipolygon][leisure];
+  relation[type=multipolygon][building];
+  node[natural=tree];
+  node[place];
+  node[railway=station];
+  node[man_made~"^(tower|mast|lighthouse)$"];
+  node[highway~"^(traffic_signals|bus_stop)$"];
+  node[amenity~"^(bench|fountain)$"];
+  node[historic~"^(memorial|monument)$"];
+);
+out geom;
