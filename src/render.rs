@@ -1,5 +1,5 @@
 //! Low-level rendering on top of raw miniquad: static GPU buffers for the city,
-//! a single shader with baked lighting, neon-dusk colour grading, sky-coloured fog,
+//! a single shader with baked lighting, time-of-day colour grading (see `daynight`), sky-coloured fog,
 //! procedural lit windows and shop neon, reflective wet asphalt and water,
 //! plus an additive pass for light pools, halos, headlight beams and underglow.
 
@@ -271,6 +271,29 @@ pub struct GpuMesh {
     pub max: Vec3,
 }
 
+/// Time-of-day environment shared by the sky and the scene shaders (see `daynight`).
+/// Field order must match `ENV_UNIFORMS`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Env {
+    pub sky_hor: [f32; 4],
+    pub sky_low: [f32; 4],
+    pub sky_mid: [f32; 4],
+    pub sky_zen: [f32; 4],
+    /// rgb: horizon glow around the sun, w: sun halo strength
+    pub sky_glow: [f32; 4],
+    /// rgb: grade tint of dark surfaces, w: saturation
+    pub grade_lo: [f32; 4],
+    /// rgb: grade tint of bright surfaces
+    pub grade_hi: [f32; 4],
+    /// x: city lights (lamps, windows), y: stars, z: daylight, w: moon visibility
+    pub env: [f32; 4],
+    /// xyz: moon direction, w: night
+    pub moon: [f32; 4],
+}
+
+const ENV_UNIFORMS: [&str; 9] = ["sky_hor", "sky_low", "sky_mid", "sky_zen", "sky_glow", "grade_lo", "grade_hi", "env", "moon"];
+
 #[repr(C)]
 struct Uniforms {
     mvp: Mat4,
@@ -279,6 +302,7 @@ struct Uniforms {
     fog: [f32; 4],
     tint: [f32; 4],
     sun: [f32; 4],
+    env: Env,
 }
 
 #[repr(C)]
@@ -286,6 +310,12 @@ struct SkyUniforms {
     inv_vp: Mat4,
     cam: [f32; 4],
     sun: [f32; 4],
+    env: Env,
+}
+
+fn with_env(mut u: Vec<UniformDesc>) -> Vec<UniformDesc> {
+    u.extend(ENV_UNIFORMS.iter().map(|n| UniformDesc::new(n, UniformType::Float4)));
+    u
 }
 
 pub struct Renderer {
@@ -302,26 +332,39 @@ pub struct Renderer {
     pub fog_color: [f32; 3],
     pub fog_start: f32,
     pub fog_end: f32,
+    /// direction towards the sun
+    pub sun_dir: Vec3,
+    /// time-of-day environment for the 3D view
+    pub env: Env,
+    /// fixed environment for the 2D map
+    flat_env: Env,
 }
 
 /// Sky colour for a view direction; shared by the sky pass and the fog.
+/// Also declares the time-of-day uniforms (`Env`).
 const SKY_FN: &str = r#"
+uniform highp vec4 sky_hor;
+uniform highp vec4 sky_low;
+uniform highp vec4 sky_mid;
+uniform highp vec4 sky_zen;
+uniform highp vec4 sky_glow;
+uniform highp vec4 grade_lo;
+uniform highp vec4 grade_hi;
+uniform highp vec4 env;
+uniform highp vec4 moon;
+
 vec3 sky_col(vec3 d, vec3 sun) {
     float h = d.y;
-    vec3 horizon = vec3(1.00, 0.40, 0.42);
-    vec3 low = vec3(0.86, 0.20, 0.52);
-    vec3 mid = vec3(0.42, 0.10, 0.46);
-    vec3 zenith = vec3(0.07, 0.04, 0.20);
-    vec3 c = mix(horizon, low, smoothstep(0.0, 0.07, h));
-    c = mix(c, mid, smoothstep(0.05, 0.22, h));
-    c = mix(c, zenith, smoothstep(0.18, 0.75, h));
-    // warm glow around the setting sun, hugging the horizon
+    vec3 c = mix(sky_hor.rgb, sky_low.rgb, smoothstep(0.0, 0.07, h));
+    c = mix(c, sky_mid.rgb, smoothstep(0.05, 0.22, h));
+    c = mix(c, sky_zen.rgb, smoothstep(0.18, 0.75, h));
+    // warm glow around the sun, hugging the horizon
     vec2 dh = normalize(d.xz + vec2(1e-5));
-    vec2 sh = normalize(sun.xz);
+    vec2 sh = normalize(sun.xz + vec2(1e-5));
     float az = max(dot(dh, sh), 0.0);
     float s = max(dot(d, sun), 0.0);
-    c += vec3(1.0, 0.45, 0.12) * pow(az, 6.0) * (1.0 - smoothstep(0.0, 0.35, h)) * 0.55;
-    c += vec3(1.0, 0.55, 0.30) * pow(s, 40.0) * 0.5;
+    c += sky_glow.rgb * pow(az, 6.0) * (1.0 - smoothstep(0.0, 0.35, h));
+    c += mix(vec3(1.0, 0.55, 0.30), vec3(1.0, 0.92, 0.80), env.z) * pow(s, 40.0) * sky_glow.w;
     return c;
 }
 "#;
@@ -389,22 +432,26 @@ void main() {
     float fogk = clamp((dist - fog.w) / (cam.w - fog.w), 0.0, 1.0);
     vec3 fogc = sky_col(normalize(vec3(vd.x, 0.02, vd.z)), sund);
 
+    float lights = env.x;
+    float day = env.z;
     if (add) {
+        // lamps and headlights switch off by day; underglow (tinted) stays, dimmer
+        float on = abs(m - 192.0) < 8.0 ? mix(0.35, 1.0, lights) : lights;
         // fade light pools out early: at grazing angles far away they turn into streaks
-        gl_FragColor = vec4(v_col * (1.0 - smoothstep(90.0, 380.0, dist)), 1.0);
+        gl_FragColor = vec4(v_col * on * (1.0 - smoothstep(90.0, 380.0, dist)), 1.0);
         return;
     }
 
     vec3 c = v_col;
     if (!glow) {
-        // dusk grade: purple shadows, warm pink light, a little extra saturation
+        // time-of-day grade (dusk: purple shadows, warm pink light), a little extra saturation
         float l = dot(c, vec3(0.299, 0.587, 0.114));
-        vec3 shadow_t = vec3(0.40, 0.30, 0.66);
-        vec3 light_t = vec3(1.06, 0.70, 0.80);
-        c *= mix(shadow_t, light_t, smoothstep(0.12, 0.85, l));
+        c *= mix(grade_lo.rgb, grade_hi.rgb, smoothstep(0.12, 0.85, l));
         float l2 = dot(c, vec3(0.299, 0.587, 0.114));
-        c = max(mix(vec3(l2), c, 1.3), 0.0);
+        c = max(mix(vec3(l2), c, grade_lo.w), 0.0);
     }
+    // share of windows with the lights on
+    float wl = mix(0.15, 1.0, lights);
 
     if (v_uv.y >= 0.0) {
         // facade: uv.x = style * 4000 + distance along the facade, uv.y = height (3 units per floor)
@@ -486,20 +533,20 @@ void main() {
                 float fl = hash(vec2(floor_i, bseed * 7.0));
                 vec3 r = vec3(vd.x, abs(vd.y) + 0.05, vd.z);
                 c = vec3(0.04, 0.07, 0.16) + sky_col(normalize(r), sund) * 0.42;
-                if (fl > 0.45 && f > 0.15) { c = mix(vec3(0.75, 0.88, 1.0), vec3(1.0, 0.8, 0.95), g) * (0.55 + 0.3 * f); glow = true; }
+                if (fl > 1.0 - 0.55 * wl && f > 0.15) { c = mix(vec3(0.75, 0.88, 1.0), vec3(1.0, 0.8, 0.95), g) * (0.55 + 0.3 * f); glow = true; }
                 if (fx < 0.07 || fx > 0.93) c *= 0.4;
             } else if (st > 4.5 && st < 5.5) {
                 // stained glass
                 float t = hash(floor(vec2(u / 0.35, v / 0.35)));
                 vec3 sg = t < 0.3 ? vec3(0.25, 0.35, 1.0) : (t < 0.55 ? vec3(1.0, 0.25, 0.3) : (t < 0.8 ? vec3(1.0, 0.75, 0.3) : vec3(0.4, 0.9, 0.6)));
-                c = sg * 0.55;
+                c = sg * mix(0.32, 0.55, lights);
                 if (fract(u / 0.35) < 0.08 || fract(v / 0.35) < 0.08) c *= 0.3;
                 glow = true;
             } else if (st > 6.5 && st < 7.5) {
                 c = mix(vec3(1.0, 0.85, 0.6), vec3(1.0, 0.6, 0.85), g) * (0.7 + 0.3 * f);  // shop window
                 if (fx < 0.06 || fx > 0.94) c *= 0.35;
                 glow = true;
-            } else if (f > (st < 0.5 ? 0.6 : 0.5)) {
+            } else if (f > 1.0 - (st < 0.5 ? 0.4 : 0.5) * wl) {
                 // lit window: mostly warm, some neon-coloured
                 vec3 w = g < 0.55 ? vec3(1.0, 0.74, 0.42) : (g < 0.72 ? vec3(1.0, 0.36, 0.78) : (g < 0.88 ? vec3(0.35, 0.90, 1.0) : vec3(0.72, 0.50, 1.0)));
                 c = w * (0.65 + 0.45 * f);
@@ -508,7 +555,7 @@ void main() {
             } else {
                 // dark glass reflecting the sky
                 vec3 r = vec3(vd.x, abs(vd.y) + 0.05, vd.z);
-                c = vec3(0.05, 0.04, 0.12) + sky_col(normalize(r), sund) * 0.22 * (0.6 + f);
+                c = vec3(0.05, 0.04, 0.12) + sky_col(normalize(r), sund) * mix(0.22, 0.42, day) * (0.6 + f);
             }
         } else if (st < 2.5 && fy > win.z - 0.04 && fy < win.z && fx > win.x - 0.02 && fx < win.y + 0.02) {
             c = c * 0.7;                                                           // sills
@@ -554,9 +601,9 @@ void main() {
         float fres = 0.04 + 0.96 * pow(1.0 - ndv, 5.0);
         vec3 refl = sky_col(normalize(r), sund);
         if (water) {
-            c = mix(vec3(0.03, 0.06, 0.16), refl, 0.25 + 0.7 * fres);
+            c = mix(mix(vec3(0.03, 0.06, 0.16), vec3(0.04, 0.32, 0.44), day), refl, 0.25 + 0.7 * fres);
         } else {
-            c = mix(c, refl * 0.85, fres * 0.75);
+            c = mix(c, refl * 0.85, fres * mix(0.75, 0.45, day));
         }
     }
 
@@ -591,9 +638,11 @@ void main() {
     vec3 sund = normalize(sun.xyz);
     float t = sun.w;
     vec3 c = sky_col(vec3(d.x, max(d.y, 0.0), d.z), sund);
+    float day = env.z;
+    float night = moon.w;
 
     // stars in the upper sky
-    if (d.y > 0.12) {
+    if (d.y > 0.12 && env.y > 0.0) {
         vec2 g = d.xz / (d.y + 0.25) * 260.0;
         vec2 id = floor(g);
         float h = hash(id);
@@ -601,35 +650,62 @@ void main() {
             vec2 f = fract(g) - 0.5;
             float tw = 0.6 + 0.4 * sin(t * (1.5 + h * 3.0) + h * 40.0);
             float a = smoothstep(0.18, 0.0, length(f)) * tw * smoothstep(0.12, 0.45, d.y);
-            c += vec3(0.85, 0.80, 1.0) * a;
+            c += vec3(0.85, 0.80, 1.0) * a * env.y;
         }
     }
 
-    // long pink/orange cloud streaks above the horizon
+    // long cloud streaks above the horizon: pink/orange at dusk, white by day, dark violet at night
     if (d.y > 0.0) {
         float band = sin(d.y * 140.0 + sin(atan(d.z, d.x) * 7.0 + t * 0.02) * 2.2);
         float cl = smoothstep(0.55, 1.0, band) * smoothstep(0.02, 0.06, d.y) * (1.0 - smoothstep(0.08, 0.20, d.y));
         vec2 dh = normalize(d.xz + vec2(1e-5));
-        float az = max(dot(dh, normalize(sund.xz)), 0.0);
-        c = mix(c, mix(vec3(0.55, 0.12, 0.45), vec3(1.0, 0.62, 0.40), pow(az, 3.0)), cl * 0.55);
+        float az = max(dot(dh, normalize(sund.xz + vec2(1e-5))), 0.0);
+        vec3 shade_c = mix(vec3(0.55, 0.12, 0.45), vec3(0.98, 0.88, 0.96), day);
+        vec3 lit_c = mix(vec3(1.0, 0.62, 0.40), vec3(1.0, 0.98, 0.95), day);
+        vec3 cc = mix(mix(shade_c, lit_c, pow(az, 3.0)), vec3(0.30, 0.07, 0.30), night);
+        c = mix(c, cc, cl * mix(0.55, 0.7, day));
     }
 
-    // big retro sun with horizontal cut-outs in its lower half
+    // big retro sun with horizontal cut-outs in its lower half (on the horizon only);
+    // by day a smaller, paler disc
     float sd = acos(clamp(dot(d, sund), -1.0, 1.0));
-    float rad = 0.11;
+    float rad = mix(0.11, 0.065, day);
     if (sd < rad) {
         float y = (d.y - sund.y) / rad;   // -1 bottom .. 1 top
         vec3 sc = mix(vec3(1.0, 0.25, 0.55), vec3(1.0, 0.88, 0.35), clamp(y * 0.5 + 0.6, 0.0, 1.0));
+        sc = mix(sc, vec3(1.0, 0.97, 0.86), day);
         float cut = 1.0;
-        if (y < 0.15) {
+        float stripes = 1.0 - smoothstep(0.12, 0.35, sund.y);
+        if (y < 0.15 && stripes > 0.0) {
             float k = (0.15 - y) / 1.15;
             float stripe = fract(y * 7.0);
-            cut = step(k * 0.55, stripe);
+            cut = step(k * 0.55 * stripes, stripe);
         }
         float edge = smoothstep(rad, rad - 0.004, sd);
         c = mix(c, sc, edge * cut);
     }
-    c += vec3(1.0, 0.35, 0.45) * exp(-sd * 9.0) * 0.35;
+    c += mix(vec3(1.0, 0.35, 0.45), vec3(1.0, 0.85, 0.70), day) * exp(-sd * 9.0) * 0.35 * (1.0 - night);
+
+    // full moon opposite the sun: a pale lavender-cyan disc with a soft halo
+    if (env.w > 0.0) {
+        vec3 md = normalize(moon.xyz);
+        float msd = acos(clamp(dot(d, md), -1.0, 1.0));
+        float mrad = 0.05;
+        if (msd < mrad) {
+            vec3 rt = normalize(cross(md, vec3(0.0, 1.0, 0.0)));
+            vec3 up = cross(rt, md);
+            vec2 q = vec2(dot(d, rt), dot(d, up)) / mrad;
+            vec3 mc = mix(vec3(0.62, 0.84, 1.0), vec3(1.0, 0.80, 0.96), clamp(q.y * 0.5 + 0.5, 0.0, 1.0));
+            float cr = smoothstep(0.30, 0.22, length(q - vec2(-0.30, 0.25)))
+                     + smoothstep(0.20, 0.13, length(q - vec2(0.35, -0.20)))
+                     + smoothstep(0.16, 0.10, length(q - vec2(-0.05, -0.48)))
+                     + smoothstep(0.12, 0.07, length(q - vec2(0.42, 0.40)));
+            mc *= 1.0 - 0.2 * clamp(cr, 0.0, 1.0);
+            float edge = smoothstep(mrad, mrad - 0.003, msd);
+            c = mix(c, mc, edge * env.w);
+        }
+        c += vec3(0.55, 0.45, 1.0) * exp(-msd * 12.0) * 0.28 * env.w;
+    }
 
     // below the horizon: city haze
     if (d.y < 0.0) {
@@ -654,14 +730,14 @@ impl Renderer {
                 ShaderMeta {
                     images: vec![],
                     uniforms: UniformBlockLayout {
-                        uniforms: vec![
+                        uniforms: with_env(vec![
                             UniformDesc::new("mvp", UniformType::Mat4),
                             UniformDesc::new("model", UniformType::Mat4),
                             UniformDesc::new("cam", UniformType::Float4),
                             UniformDesc::new("fog", UniformType::Float4),
                             UniformDesc::new("tint", UniformType::Float4),
                             UniformDesc::new("sun", UniformType::Float4),
-                        ],
+                        ]),
                     },
                 },
             )
@@ -707,11 +783,11 @@ impl Renderer {
                 ShaderMeta {
                     images: vec![],
                     uniforms: UniformBlockLayout {
-                        uniforms: vec![
+                        uniforms: with_env(vec![
                             UniformDesc::new("inv_vp", UniformType::Mat4),
                             UniformDesc::new("cam", UniformType::Float4),
                             UniformDesc::new("sun", UniformType::Float4),
-                        ],
+                        ]),
                     },
                 },
             )
@@ -739,7 +815,18 @@ impl Renderer {
             fog_color: [1.0, 0.40, 0.42],
             fog_start: 220.0,
             fog_end: 1100.0,
+            sun_dir: SUN_SKY,
+            env: crate::daynight::dusk_env(),
+            flat_env: crate::daynight::dusk_env(),
         }
+    }
+
+    /// Sets the time of day for the 3D view.
+    pub fn set_time_of_day(&mut self, hours: f32) {
+        let (sun, env) = crate::daynight::sky(hours);
+        self.sun_dir = sun;
+        self.fog_color = [env.sky_hor[0], env.sky_hor[1], env.sky_hor[2]];
+        self.env = env;
     }
 
     pub fn upload(&self, mb: &MeshBuilder) -> Option<GpuMesh> {
@@ -804,6 +891,7 @@ impl Renderer {
             inv_vp: self.view_proj.inverse(),
             cam: [self.cam_pos.x, self.cam_pos.y, self.cam_pos.z, 0.0],
             sun: self.sun_uniform(),
+            env: self.env,
         };
         ctx.apply_uniforms(UniformsSource::table(&su));
         ctx.draw(0, 6, 1);
@@ -811,7 +899,7 @@ impl Renderer {
     }
 
     fn sun_uniform(&self) -> [f32; 4] {
-        let s = SUN_SKY.normalize();
+        let s = self.sun_dir.normalize();
         [s.x, s.y, s.z, self.time]
     }
 
@@ -842,7 +930,7 @@ impl Renderer {
         let gl = unsafe { get_internal_gl() };
         let ctx = gl.quad_context;
         ctx.apply_bindings(&mesh.bindings);
-        let u = Uniforms { mvp, model: Mat4::IDENTITY, cam: [0.0, 1e6, 0.0, 2e9], fog: [0.0, 0.0, 0.0, 1e9], tint: [1.0; 4], sun: [0.0, 1.0, 0.0, 0.0] };
+        let u = Uniforms { mvp, model: Mat4::IDENTITY, cam: [0.0, 1e6, 0.0, 2e9], fog: [0.0, 0.0, 0.0, 1e9], tint: [1.0; 4], sun: [0.0, 1.0, 0.0, 0.0], env: self.flat_env };
         ctx.apply_uniforms(UniformsSource::table(&u));
         ctx.draw(0, mesh.count, 1);
     }
@@ -867,6 +955,7 @@ impl Renderer {
             fog: [self.fog_color[0], self.fog_color[1], self.fog_color[2], self.fog_start],
             tint: [tint[0], tint[1], tint[2], 1.0],
             sun: self.sun_uniform(),
+            env: self.env,
         };
         ctx.apply_uniforms(UniformsSource::table(&u));
         ctx.draw(0, mesh.count, 1);

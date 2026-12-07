@@ -3,6 +3,7 @@
 
 mod buildings;
 mod campus;
+mod daynight;
 mod geom;
 mod hud;
 mod landmarks;
@@ -85,6 +86,8 @@ struct Args {
     /// fixed camera for screenshots: eye and target as latitude, longitude, height
     eye: Option<(f64, f64, f32)>,
     look: Option<(f64, f64, f32)>,
+    /// time of day in hours
+    time: Option<f32>,
 }
 
 fn parse_point(s: &str) -> Option<(f64, f64, f32)> {
@@ -92,8 +95,16 @@ fn parse_point(s: &str) -> Option<(f64, f64, f32)> {
     Some((it.next()?.parse().ok()?, it.next()?.parse().ok()?, it.next().and_then(|h| h.parse().ok()).unwrap_or(1.5)))
 }
 
+/// "19.5" or "19:30" -> hours
+fn parse_time(s: &str) -> Option<f32> {
+    match s.split_once(':') {
+        Some((h, m)) => Some(h.trim().parse::<f32>().ok()? + m.trim().parse::<f32>().ok()? / 60.0),
+        None => s.trim().parse().ok(),
+    }
+}
+
 fn parse_args() -> Args {
-    let mut a = Args { screenshot: None, frames: 90, at: None, map: false, map_zoom: 1.0, cam: None, yaw: None, throttle: 0.0, steer: 0.0, zoom: 1.0, pitch: None, pos: None, eye: None, look: None };
+    let mut a = Args { screenshot: None, frames: 90, at: None, map: false, map_zoom: 1.0, cam: None, yaw: None, throttle: 0.0, steer: 0.0, zoom: 1.0, pitch: None, pos: None, eye: None, look: None, time: None };
     let v: Vec<String> = std::env::args().collect();
     let mut i = 1;
     while i < v.len() {
@@ -117,6 +128,7 @@ fn parse_args() -> Args {
             }
             "--eye" => { a.eye = next.as_deref().and_then(parse_point); i += 1; }
             "--look" => { a.look = next.as_deref().and_then(parse_point); i += 1; }
+            "--time" => { a.time = next.and_then(|s| parse_time(&s)); i += 1; }
             "--zoom" => { a.zoom = next.and_then(|s| s.parse().ok()).unwrap_or(1.0); i += 1; }
             "--pitch" => { a.pitch = next.and_then(|s| s.parse::<f32>().ok()).map(|d| d.to_radians()); i += 1; }
             "--cam" => {
@@ -173,6 +185,8 @@ struct Game {
     msg: Option<(String, f32)>,
     last_mouse: Vec2,
     fps: f32,
+    /// time of day in hours (0..24)
+    clock: f32,
     /// test/demo inputs from the command line
     auto: (f32, f32),
 }
@@ -302,6 +316,9 @@ impl Game {
                 self.teleport(k);
             }
         }
+        // ---------------- time of day (hold T to fast-forward)
+        let rate = daynight::MINUTES_PER_SECOND * if is_key_down(KeyCode::T) { daynight::FAST_FORWARD } else { 1.0 };
+        self.clock = (self.clock + dt * rate / 60.0).rem_euclid(24.0);
         if is_key_pressed(KeyCode::R) {
             if let Some(i) = self.player_idx() {
                 let p = self.vehicles[i].pos;
@@ -641,6 +658,7 @@ impl Game {
 
     fn draw_world(&mut self, eye: Vec3, target: Vec3) {
         let r = &mut self.renderer;
+        r.set_time_of_day(self.clock);
         clear_background(Color::new(r.fog_color[0], r.fog_color[1], r.fog_color[2], 1.0));
         let aspect = screen_width() / screen_height().max(1.0);
         let proj = Mat4::perspective_rh_gl(62f32.to_radians(), aspect, 0.8, 3000.0);
@@ -716,6 +734,9 @@ impl Game {
         let hint = "H: help   M: map";
         let w = self.hud.measure(hint, 18.0);
         self.hud.neon(hint, sw - w - 22.0, 34.0, 18.0, hud::CYAN);
+        let clock = daynight::clock_text(self.clock);
+        let w = self.hud.measure(&clock, 34.0);
+        self.hud.neon(&clock, sw - w - 22.0, 76.0, 34.0, hud::PINK);
 
         // location (bottom right)
         let street = self.world.street_at(pp).unwrap_or("").to_string();
@@ -769,6 +790,7 @@ impl Game {
                 "M               map of Koszalin",
                 "N               spawn a car in front of you",
                 "R               reset car to the nearest road",
+                "T (hold)        fast-forward time of day",
                 "1-0             teleport: Rynek, Dworzec PKP, Amfiteatr, Politechnika,",
                 "                Góra Chełmska, Teatr, Os. Unii Eur., Katedra, Jamno, Mielno",
             ];
@@ -853,6 +875,7 @@ async fn main() {
         msg: None,
         last_mouse: Vec2::from(mouse_position()),
         fps: 60.0,
+        clock: args.time.unwrap_or(daynight::START_HOUR).rem_euclid(24.0),
         auto: (args.throttle, args.steer),
     };
     game.vehicles.push(Vehicle {

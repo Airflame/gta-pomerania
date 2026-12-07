@@ -56,6 +56,7 @@ python scripts/fetch_tiles.py 3     # 3×3 tiles, merged into assets/koszalin.js
 | N | spawn a car in front of you |
 | R | put the car back on the nearest road |
 | 1–9, 0 | teleport: Rynek Staromiejski, Dworzec PKP, Amfiteatr, Politechnika (Śniadeckich campus), Góra Chełmska, Bałtycki Teatr Dramatyczny, Os. Unii Europejskiej, Katedra, Jamno, Mielno (Jezioro Jamno) |
+| T (hold) | fast-forward the time of day (one game hour per second) |
 | H / F1 | help |
 
 ## What is modelled from real data
@@ -124,8 +125,13 @@ python scripts/fetch_tiles.py 3     # 3×3 tiles, merged into assets/koszalin.js
 
 ## Look
 
-The city is drawn at a neon-soaked dusk: a pink-to-indigo sky with a striped retro sun, stars and
-cloud streaks; sky-coloured haze; pastel art-deco facades with lit windows, shop-front neon and
+The city runs through a full day and night cycle (one game minute per real second, so a day takes 24 minutes;
+the clock is in the top-right corner). The game starts at 18:00, just before the neon-soaked dusk: a pink-to-indigo
+sky with a striped retro sun on the horizon, stars and cloud streaks. The sun and a full moon follow a real solar path
+over Koszalin (early autumn, solar time). The sky, haze and colour grade blend between four moods: a peach dawn, a
+pastel turquoise day with a pink horizon haze, the pink-orange dusk and a violet night with a magenta city glow.
+Street lamps, headlights and most windows switch on as the sun gets low; shop neon and underglow stay on all day.
+Other details: pastel art-deco facades with lit windows, shop-front neon and
 glowing rooftop trims; wet asphalt and water that reflect the sky; coloured street lamps with
 pools of light; palm trees; glowing car lights, headlight beams and neon underglow; and a pink/cyan
 HUD with a dark neon map.
@@ -151,6 +157,7 @@ HUD with a dark neon map.
 | `src/landmarks.rs` | hand-modelled landmarks (cathedral, town hall, chapel, amphitheatre, observation tower, churches) |
 | `src/campus.rs` | Politechnika Koszalińska: the Śniadeckich, Kwiatkowskiego and Racławicka campuses, the sports hall, Hasior's "Płomienne ptaki" |
 | `src/props.rs` | street furniture, walls, piers, masts, boats, beach umbrellas, sea polygon from the coastline |
+| `src/daynight.rs` | day and night cycle: sun and moon path, sky palettes, colour grade and city lights by time of day |
 | `src/render.rs` | miniquad renderer: sky shader, static GPU chunks, frustum culling, sky-coloured fog, colour grading, procedural windows and neon, reflective materials, additive glow pass |
 | `src/vehicle.rs` | car models, arcade driving physics, AI traffic |
 | `src/hud.rs` | map overview texture plus vector map for close zoom, minimap, full map with street labels, text |
@@ -161,6 +168,7 @@ Debug flags for automated screenshots:
 `--screenshot out.png --frames 120 --at 3 --cam far --yaw 90 --zoom 4 --pitch 20 --throttle 1 --steer 0.3 --map --map-zoom 4`.
 `--at` uses the same numbers as the teleport keys (1–9, 0). `--pos 54.2628,16.0560` starts at the road nearest to a
 latitude and longitude. `--eye lat,lon,height --look lat,lon,height` fixes the camera anywhere, for close-ups.
+`--time 12` or `--time 21:30` sets the starting time of day.
 
 ## Sources for the Politechnika models
 
