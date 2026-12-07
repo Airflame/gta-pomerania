@@ -57,7 +57,6 @@ python scripts/fetch_tiles.py 3     # 3×3 tiles, merged into assets/koszalin.js
 | R | put the car back on the nearest road |
 | 1–9, 0 | teleport: Rynek Staromiejski, Dworzec PKP, Amfiteatr, Politechnika, Góra Chełmska, Bałtycki Teatr Dramatyczny, Os. Unii Europejskiej, Katedra, Jamno, Mielno (Jezioro Jamno) |
 | H / F1 | help |
-| Esc | quit |
 
 ## What is modelled from real data
 

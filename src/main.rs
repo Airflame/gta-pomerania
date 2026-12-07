@@ -754,7 +754,6 @@ impl Game {
                 "R               reset car to the nearest road",
                 "1-0             teleport: Rynek, Dworzec PKP, Amfiteatr, Politechnika,",
                 "                Góra Chełmska, Teatr, Os. Unii Eur., Katedra, Jamno, Mielno",
-                "Esc             quit",
             ];
             let bw = 640.0;
             let bh = lines.len() as f32 * 26.0 + 30.0;
@@ -793,12 +792,8 @@ async fn main() {
                 "GTA POMERANIA",
                 "Map data not found: assets/koszalin.json",
                 "Run scripts/fetch_map.ps1 (Windows) or scripts/fetch_map.sh to download it.",
-                "Press Esc to quit.",
             ])
             .await;
-            if is_key_pressed(KeyCode::Escape) {
-                return;
-            }
         }
     };
     let t0 = std::time::Instant::now();
@@ -873,9 +868,6 @@ async fn main() {
     loop {
         let dt = get_frame_time().min(1.0 / 20.0);
         game.fps = game.fps * 0.95 + (1.0 / get_frame_time().max(1e-4)) * 0.05;
-        if is_key_pressed(KeyCode::Escape) {
-            break;
-        }
         game.update(dt);
         let (eye, target) = game.update_camera(dt);
         game.draw_world(eye, target);
