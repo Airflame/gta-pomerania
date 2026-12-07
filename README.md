@@ -82,6 +82,8 @@ python scripts/fetch_tiles.py 3     # 3×3 tiles, merged into assets/koszalin.js
   * **Wieża widokowa on Góra Chełmska** (1888, 31.5 m): a brick observation tower with a glazed lookout.
   * **Kościół pw. Matki Boskiej Różańcowej in Jamno** and the other village churches: brick Gothic with a west tower,
     or an onion-domed Orthodox church.
+  * **Politechnika Koszalińska**, all three campuses, modelled from photographs and the university's own campus
+    illustration on the real OSM footprints (see `src/campus.rs`)
 * **Street furniture and details** from OSM points and lines: traffic lights on the real junctions,
   bus shelters with lit adverts, benches, fountains with lit jets, memorials, city walls with battlements
   (Koszalin's medieval wall fragments), walls and hedges, and telecom masts. Ordinary mobile-phone masts are grey;
