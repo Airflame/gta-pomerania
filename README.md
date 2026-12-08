@@ -69,7 +69,9 @@ the Mielno resort, street furniture, roads, land use, trees, traffic and the HUD
 
 The city runs through a full day and night cycle (one game minute per real second, so a day takes 24 minutes;
 the clock is in the top-right corner). The game starts at 18:00, just before the neon-soaked dusk: a pink-to-indigo
-sky with a striped retro sun on the horizon, stars and cloud streaks. The sun and a full moon follow a real solar path
+sky with a striped retro sun on the horizon and cloud streaks. After dusk the stars come out: thousands of twinkling
+stars in a few colours, the brightest with a soft glint, a faint Milky Way and Polaris in the north; the whole sky turns about
+the pole as the hours pass. The sun and a full moon follow a real solar path
 over Koszalin (early autumn, solar time). The sky, haze and colour grade blend between four moods: a peach dawn, a
 pastel turquoise day with a pink horizon haze, the pink-orange dusk and a violet night with a magenta city glow.
 Walls, roofs and cars are lit from the side the sun is on (by the moon, more softly, at night), so the light moves

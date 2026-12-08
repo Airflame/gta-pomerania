@@ -656,6 +656,70 @@ float hash(vec2 p) {
     return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
 }
 
+float hash3(vec3 p) {
+    return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453);
+}
+
+float noise3(vec3 p) {
+    vec3 i = floor(p);
+    vec3 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(mix(hash3(i), hash3(i + vec3(1.0, 0.0, 0.0)), f.x),
+                   mix(hash3(i + vec3(0.0, 1.0, 0.0)), hash3(i + vec3(1.0, 1.0, 0.0)), f.x), f.y),
+               mix(mix(hash3(i + vec3(0.0, 0.0, 1.0)), hash3(i + vec3(1.0, 0.0, 1.0)), f.x),
+                   mix(hash3(i + vec3(0.0, 1.0, 1.0)), hash3(i + vec3(1.0, 1.0, 1.0)), f.x), f.y), f.z);
+}
+
+/// Star colour from a random number: mostly white and blue-white, some warm, a few pink.
+vec3 star_tint(float r) {
+    if (r < 0.35) return vec3(0.74, 0.84, 1.0);
+    if (r < 0.75) return vec3(1.0, 0.97, 0.94);
+    if (r < 0.92) return vec3(1.0, 0.80, 0.60);
+    return vec3(1.0, 0.66, 0.88);
+}
+
+/// One layer of stars on the celestial sphere (direction q). The sphere is split into a cube-sphere
+/// grid with n cells across each half face; a cell holds a star with probability `density`, placed
+/// away from the cell edges. `pix` is the angular size of a pixel, so stars keep their size on screen.
+/// `glint` adds a halo and four-point spikes to the brightest stars.
+vec3 star_layer(vec3 q, float n, float density, float seed, float pix, float bmin, float bmax,
+                float size, float glint, float t, float tw_amp) {
+    vec3 a = abs(q);
+    vec3 U;
+    vec3 V;
+    vec3 W;
+    vec2 uv;
+    if (a.x >= a.y && a.x >= a.z) {
+        W = vec3(sign(q.x), 0.0, 0.0); U = vec3(0.0, 1.0, 0.0); V = vec3(0.0, 0.0, 1.0); uv = q.yz / a.x;
+    } else if (a.y >= a.z) {
+        W = vec3(0.0, sign(q.y), 0.0); U = vec3(1.0, 0.0, 0.0); V = vec3(0.0, 0.0, 1.0); uv = q.xz / a.y;
+    } else {
+        W = vec3(0.0, 0.0, sign(q.z)); U = vec3(1.0, 0.0, 0.0); V = vec3(0.0, 1.0, 0.0); uv = q.xy / a.z;
+    }
+    vec2 id = floor(uv * n);
+    vec2 cs = id + vec2(dot(W, vec3(1.0, 3.0, 9.0)) * 97.0 + seed);
+    if (hash(cs) > density) return vec3(0.0);
+    float r1 = hash(cs + 13.7);
+    float r2 = hash(cs + 29.1);
+    float r3 = hash(cs + 47.3);
+    vec2 cuv = (id + 0.25 + 0.5 * vec2(r1, r2)) / n;
+    vec3 sc = normalize(cuv.x * U + cuv.y * V + W);
+    vec3 o = q - sc;
+    float ang = length(o);
+    float b = mix(bmin, bmax, r3 * r3 * r3);
+    float sig = pix * size * (0.8 + 0.5 * r3);
+    float l = exp(-ang * ang / (sig * sig));
+    if (glint > 0.0) {
+        float k = glint * r3;
+        l += k * 0.22 * exp(-ang / (pix * 3.5));
+        float ox = abs(dot(o, U)) / pix;
+        float oy = abs(dot(o, V)) / pix;
+        l += k * 0.5 * (exp(-ox * 1.6 - oy * 0.22) + exp(-oy * 1.6 - ox * 0.22));
+    }
+    float tw = 1.0 + tw_amp * sin(t * (2.0 + 3.0 * r1) + r2 * 60.0);
+    return star_tint(hash(cs + 71.9)) * b * l * tw;
+}
+
 void main() {
     vec4 p = inv_vp * vec4(v_ndc, 1.0, 1.0);
     vec3 d = normalize(p.xyz / p.w - cam.xyz);
@@ -665,17 +729,45 @@ void main() {
     float day = env.z;
     float night = moon.w;
 
-    // stars in the upper sky
-    if (d.y > 0.12 && env.y > 0.0) {
-        vec2 g = d.xz / (d.y + 0.25) * 260.0;
-        vec2 id = floor(g);
-        float h = hash(id);
-        if (h > 0.985) {
-            vec2 f = fract(g) - 0.5;
-            float tw = 0.6 + 0.4 * sin(t * (1.5 + h * 3.0) + h * 40.0);
-            float a = smoothstep(0.18, 0.0, length(f)) * tw * smoothstep(0.12, 0.45, d.y);
-            c += vec3(0.85, 0.80, 1.0) * a * env.y;
+    // Stars and the Milky Way. They sit on a celestial sphere that turns about the pole with the
+    // sun's hour angle, so the night sky wheels around Polaris as the hours pass.
+    if (d.y > 0.0 && env.y > 0.0) {
+#ifdef DYN_SHADE
+        float pix = max(max(length(dFdx(d)), length(dFdy(d))), 1e-4);
+#else
+        float pix = 0.0012;
+#endif
+        float lat = 0.9458; // 54.19 N
+        vec3 pole = vec3(0.0, sin(lat), -cos(lat));
+        vec3 e1 = normalize(sund - dot(sund, pole) * pole);
+        vec3 e2 = cross(pole, e1);
+        vec3 q = vec3(dot(d, e1), dot(d, e2), dot(d, pole));
+
+        // fainter towards the horizon (thicker air) and against the brighter city glow
+        float lum = dot(c, vec3(0.30, 0.55, 0.15));
+        float vis = env.y * smoothstep(0.0, 0.08, d.y) * mix(0.45, 1.0, smoothstep(0.02, 0.4, d.y))
+                  * (1.0 - smoothstep(0.06, 0.40, lum));
+        float tw_amp = mix(0.55, 0.15, smoothstep(0.0, 0.5, d.y));
+
+        // the Milky Way: a soft, mottled violet band with a dark rift, richer in faint stars
+        vec3 gal_n = normalize(vec3(0.87, 0.20, 0.454));
+        float gx = dot(q, gal_n);
+        float band = exp(-gx * gx / 0.03) + 0.35 * exp(-gx * gx / 0.14);
+        float mw = 0.0;
+        if (band > 0.02) {
+            float nz = noise3(q * 3.0) * 0.55 + noise3(q * 7.0) * 0.30 + noise3(q * 17.0) * 0.15;
+            float rift = smoothstep(0.45, 0.75, noise3(q * 5.0 + 11.0)) * exp(-gx * gx / 0.006);
+            mw = band * smoothstep(0.25, 0.85, nz) * (1.0 - 0.7 * rift);
+            c += vec3(0.42, 0.34, 0.78) * mw * 0.17 * vis;
         }
+
+        vec3 st = star_layer(q, 90.0, 0.30 + 0.45 * mw, 0.0, pix, 0.10, 0.45, 0.85, 0.0, t, tw_amp)
+                + star_layer(q, 32.0, 0.28, 101.0, pix, 0.35, 1.00, 1.00, 0.0, t, tw_amp)
+                + star_layer(q, 9.0, 0.30, 233.0, pix, 0.80, 1.40, 1.15, 1.0, t, tw_amp);
+        // Polaris, almost still above the north
+        float pa = length(d - pole);
+        st += vec3(1.0, 0.95, 0.88) * (exp(-pa * pa / (pix * pix * 1.6)) + 0.18 * exp(-pa / (pix * 3.5)));
+        c += st * vis;
     }
 
     // long cloud streaks above the horizon: pink/orange at dusk, white by day, dark violet at night
@@ -807,21 +899,20 @@ impl Renderer {
                 ..Default::default()
             },
         );
-        let sky_frag = fragment(SKY_FRAGMENT);
+        let sky_meta = || ShaderMeta {
+            images: vec![],
+            uniforms: UniformBlockLayout {
+                uniforms: with_env(vec![
+                    UniformDesc::new("inv_vp", UniformType::Mat4),
+                    UniformDesc::new("cam", UniformType::Float4),
+                    UniformDesc::new("sun", UniformType::Float4),
+                ]),
+            },
+        };
+        // derivatives keep the stars a constant size on screen; without them a fixed size is assumed
         let sky_shader = ctx
-            .new_shader(
-                ShaderSource::Glsl { vertex: SKY_VERTEX, fragment: &sky_frag },
-                ShaderMeta {
-                    images: vec![],
-                    uniforms: UniformBlockLayout {
-                        uniforms: with_env(vec![
-                            UniformDesc::new("inv_vp", UniformType::Mat4),
-                            UniformDesc::new("cam", UniformType::Float4),
-                            UniformDesc::new("sun", UniformType::Float4),
-                        ]),
-                    },
-                },
-            )
+            .new_shader(ShaderSource::Glsl { vertex: SKY_VERTEX, fragment: &fragment_dyn(SKY_FRAGMENT) }, sky_meta())
+            .or_else(|_| ctx.new_shader(ShaderSource::Glsl { vertex: SKY_VERTEX, fragment: &fragment(SKY_FRAGMENT) }, sky_meta()))
             .unwrap_or_else(|e| panic!("sky shader error: {e:?}"));
         let sky_pipeline = ctx.new_pipeline(
             &[BufferLayout::default()],
