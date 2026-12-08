@@ -874,7 +874,7 @@ async fn main() {
         }
     };
     let t_load = t0.elapsed().as_secs_f32();
-    show_message(&["GTA POMERANIA", "Building the city..."]).await;
+    show_message(&["GTA POMERANIA", "Loading AI slop..."]).await;
     let renderer = Renderer::new();
     let world = world::build(&data, &renderer);
     drop(data);
