@@ -11,13 +11,20 @@
 //! * St Gertrude's chapel (1383): octagonal brick chapel with stepped corner buttresses,
 //!   an octagonal drum and an eight-sided pointed helm with a spire.
 //! * Observation tower on Góra Chełmska (1888, 31.5 m).
-//! * Amphitheatre (1973, rebuilt 2019-2021): roofed stage canopy.
+//! * Amfiteatr im. I. J. Paderewskiego (1973, M. Czerner and A. Katzer; rebuilt 2019-2021 by
+//!   J. Bułat): the audience roof by prof. Jan Filipkowski (c. 1975) is a cable roof spanning
+//!   between two inclined edge arches, each held by eight tie-rods to anchor blocks, with pylons on
+//!   the perimeter, clad in trapezoidal sheet painted white underneath. Under it, a raked bowl of
+//!   4107 seats in seven sectors with aisles on both sides, a cross-walkway with the director's
+//!   platforms and a closing wall on the crown. The separate new stage roof (about 12 m over the
+//!   stage) hangs on cables between three arched steel-tube ribs springing from two foundation
+//!   blocks; under it the stage and the fully glazed backstage building.
 //! * Other churches (e.g. the Gothic brick church in Jamno with its west tower) get a
 //!   generic Gothic church with a tower at the west end.
 
 use crate::buildings::{facade_walls, normalise, out_normal};
 use crate::geom;
-use crate::osm::Area;
+use crate::osm::{Area, MapData};
 use crate::render::{shade, v3, Facade, MeshBuilder, MAT_ADD, MAT_GLOW};
 use crate::world::{perp, Chunks, Map2D};
 use macroquad::math::{Vec2, Vec3};
@@ -35,10 +42,45 @@ enum Kind {
     Gertrude,
     ObservationTower,
     Amphitheatre,
+    AmphitheatreStage,
     Church { orthodox: bool, brick: bool, tower: bool },
 }
 
-fn identify(a: &Area, jamno: Option<Vec2>) -> Option<Kind> {
+/// Facts about the map that some landmarks need beyond their own footprint.
+pub struct Hints {
+    /// the village of Jamno (its churches are historic brick Gothic)
+    jamno: Option<Vec2>,
+    /// footprints of the amphitheatre's audience roof and of the separate stage roof next to it
+    amph_roof: Option<Vec<Vec2>>,
+    amph_stage: Option<Vec<Vec2>>,
+}
+
+impl Hints {
+    pub fn find(data: &MapData) -> Hints {
+        let jamno = data
+            .points
+            .iter()
+            .find(|p| p.tags.get("name").map(|n| n == "Jamno").unwrap_or(false) && p.tags.contains_key("place"))
+            .map(|p| p.pos);
+        let is_roof = |a: &Area| a.tags.get("building").map(|s| s == "roof").unwrap_or(false);
+        let is_amph = |a: &Area| is_roof(a) && a.tags.get("name").map(|n| n.contains("Amfiteatr")).unwrap_or(false);
+        let amph = data.areas.iter().find(|a| is_amph(a));
+        // the stage roof is an unnamed building=roof (Piastowska 7) overlapping the audience roof's stage edge
+        let amph_stage = amph.and_then(|am| {
+            let c = geom::centroid(&geom::open_ring(&am.outer));
+            data.areas
+                .iter()
+                .filter(|a| is_roof(a) && !is_amph(a))
+                .map(|a| (a, geom::centroid(&geom::open_ring(&a.outer)).distance(c)))
+                .filter(|(_, d)| *d < 70.0)
+                .min_by(|x, y| x.1.total_cmp(&y.1))
+                .map(|(a, _)| a.outer.clone())
+        });
+        Hints { jamno, amph_roof: amph.map(|a| a.outer.clone()), amph_stage }
+    }
+}
+
+fn identify(a: &Area, hints: &Hints) -> Option<Kind> {
     let t = &a.tags;
     let name = t.get("name").map(|s| s.as_str()).unwrap_or("");
     let b = t.get("building").map(|s| s.as_str()).unwrap_or("");
@@ -58,9 +100,12 @@ fn identify(a: &Area, jamno: Option<Vec2>) -> Option<Kind> {
     if name.contains("Amfiteatr") && b == "roof" {
         return Some(Kind::Amphitheatre);
     }
+    if hints.amph_stage.as_ref().map(|s| *s == a.outer).unwrap_or(false) {
+        return Some(Kind::AmphitheatreStage);
+    }
     if church {
         let c = geom::centroid(&a.outer);
-        let in_jamno = jamno.map(|j| j.distance(c) < 1500.0).unwrap_or(false);
+        let in_jamno = hints.jamno.map(|j| j.distance(c) < 1500.0).unwrap_or(false);
         let historic = t.contains_key("historic") || t.contains_key("heritage") || in_jamno;
         let small = geom::signed_area(&a.outer).abs() < 160.0 || b == "chapel";
         return Some(Kind::Church { orthodox: name.contains("Sobór") || name.contains("prawosław"), brick: historic, tower: !small });
@@ -69,8 +114,8 @@ fn identify(a: &Area, jamno: Option<Vec2>) -> Option<Kind> {
 }
 
 /// Builds the landmark for this area if it is one. Returns false for ordinary buildings.
-pub fn try_build(ch: &mut Chunks, a: &Area, walls_out: &mut Vec<(Vec2, Vec2)>, map: &mut Map2D, jamno: Option<Vec2>) -> bool {
-    let Some(kind) = identify(a, jamno) else { return false };
+pub fn try_build(ch: &mut Chunks, a: &Area, walls_out: &mut Vec<(Vec2, Vec2)>, map: &mut Map2D, hints: &Hints) -> bool {
+    let Some(kind) = identify(a, hints) else { return false };
     let Some((outer, holes, _area)) = normalise(&a.outer, &a.holes) else { return false };
     let c = geom::centroid(&outer);
     for t in geom::triangulate(&outer, &holes) {
@@ -80,19 +125,22 @@ pub fn try_build(ch: &mut Chunks, a: &Area, walls_out: &mut Vec<(Vec2, Vec2)>, m
     for i in 0..n {
         let (p, q) = (outer[i], outer[(i + 1) % n]);
         map.outlines.push((p, q));
-        if kind != Kind::Amphitheatre {
+        // the amphitheatre is open under its roofs: its seating and stage add their own walls
+        if !matches!(kind, Kind::Amphitheatre | Kind::AmphitheatreStage) {
             walls_out.push((p, q));
         }
     }
     let tag_h = a.tags.get("height").and_then(|s| crate::world::parse_num(s));
     let mut mb = MeshBuilder::new();
     let mut glow = MeshBuilder::new();
+    let other = |f: &Option<Vec<Vec2>>| f.as_ref().and_then(|r| normalise(r, &[])).map(|(o, _, _)| o);
     match kind {
         Kind::Cathedral => cathedral(&mut mb, &mut glow, &outer),
         Kind::TownHall => town_hall(&mut mb, &mut glow, &outer, &holes, tag_h),
         Kind::Gertrude => gertrude(&mut mb, &outer),
         Kind::ObservationTower => observation_tower(&mut mb, &mut glow, &outer, tag_h.unwrap_or(31.5)),
-        Kind::Amphitheatre => amphitheatre(&mut mb, &mut glow, &outer, &holes),
+        Kind::Amphitheatre => amphitheatre(&mut mb, walls_out, &outer, other(&hints.amph_stage).as_deref()),
+        Kind::AmphitheatreStage => amphitheatre_stage(&mut mb, walls_out, &outer, other(&hints.amph_roof).as_deref()),
         Kind::Church { orthodox, brick, tower } => church(&mut mb, &mut glow, &outer, tag_h, orthodox, brick, tower),
     }
     ch.at(c).append(&mb);
@@ -425,37 +473,395 @@ fn observation_tower(mb: &mut MeshBuilder, glow: &mut MeshBuilder, outer: &[Vec2
 
 // ------------------------------------------------------------------ amphitheatre
 
-fn amphitheatre(mb: &mut MeshBuilder, glow: &mut MeshBuilder, outer: &[Vec2], holes: &[Vec<Vec2>]) {
-    let h = 12.0;
-    let membrane = [238, 236, 246];
-    for t in geom::triangulate(outer, holes) {
-        mb.tri(v3(t[0], h), v3(t[1], h), v3(t[2], h), shade(membrane, Vec3::Y));
-        // underside lit by the stage lights
-        mb.tri_m(v3(t[0], h - 0.25), v3(t[1], h - 0.25), v3(t[2], h - 0.25), [120, 70, 150], MAT_GLOW);
-    }
-    let n = outer.len();
-    let c = geom::centroid(outer);
-    let mut acc = 0.0;
-    for i in 0..n {
-        let (a, b) = (outer[i], outer[(i + 1) % n]);
-        let col = if i % 2 == 0 { [255, 50, 170] } else { [50, 220, 255] };
-        mb.quad_m([v3(a, h - 0.3), v3(b, h - 0.3), v3(b, h + 0.05), v3(a, h + 0.05)], [col; 4], MAT_GLOW);
-        acc += a.distance(b);
-        // masts with stays roughly every 18 m of the edge
-        if acc > 18.0 {
-            acc = 0.0;
-            let d = (a - c).normalize_or_zero();
-            let foot = a + d * 1.5;
-            mb.beam(v3(foot, 0.0), v3(foot, h + 4.0), 0.18, [210, 210, 220]);
-            mb.beam(v3(foot, h + 4.0), v3(a - d * 6.0, h), 0.04, [200, 200, 210]);
-            mb.beam(v3(foot, h + 4.0), v3(a + d * 4.0, 0.0), 0.04, [200, 200, 210]);
+const AMPH_CONCRETE: [u8; 3] = [178, 174, 168];
+const AMPH_STEP: [u8; 3] = [198, 194, 186];
+const AMPH_SEAT: [[u8; 3]; 2] = [[44, 84, 156], [36, 70, 134]];
+const AMPH_STEEL: [u8; 3] = [214, 218, 224];
+const AMPH_CABLE: [u8; 3] = [70, 72, 80];
+const AMPH_SHEET: [[u8; 3]; 2] = [[198, 202, 208], [184, 188, 196]];
+const AMPH_UNDER: [u8; 3] = [250, 250, 246];
+
+/// Splits a closed ring at vertices `i` and `j` into the two chains that run from `ring[i]` to `ring[j]`.
+fn split_ring(ring: &[Vec2], i: usize, j: usize) -> (Vec<Vec2>, Vec<Vec2>) {
+    let n = ring.len();
+    let walk = |step: usize| {
+        let mut c = vec![ring[i]];
+        let mut k = i;
+        while k != j {
+            k = (k + step) % n;
+            c.push(ring[k]);
+        }
+        c
+    };
+    (walk(1), walk(n - 1))
+}
+
+/// Point of a chain at parameter `t` of the axis from `a` along `u` (length `len`), found by projection.
+fn chain_at(chain: &[Vec2], a: Vec2, u: Vec2, len: f32, t: f32) -> Vec2 {
+    let target = t * len;
+    for w in chain.windows(2) {
+        let (p0, p1) = ((w[0] - a).dot(u), (w[1] - a).dot(u));
+        if (p0 - target) * (p1 - target) <= 0.0 {
+            let f = if (p1 - p0).abs() < 1e-4 { 0.0 } else { (target - p0) / (p1 - p0) };
+            return w[0].lerp(w[1], f);
         }
     }
-    // coloured stage lights under the canopy
-    for (k, col) in [[255, 40, 160], [40, 200, 255], [170, 70, 255]].iter().enumerate() {
-        let p = c + Vec2::new((k as f32 - 1.0) * 6.0, 0.0);
-        glow.glow_fan(v3(p, 0.5), Vec3::X * 9.0, Vec3::Z * 9.0, [col[0] / 4, col[1] / 4, col[2] / 4], MAT_ADD);
+    if t < 0.5 { chain[0] } else { chain[chain.len() - 1] }
+}
+
+fn ring_dist(p: Vec2, ring: &[Vec2]) -> f32 {
+    let n = ring.len();
+    (0..n).map(|i| p.distance(geom::closest_point_on_segment(p, ring[i], ring[(i + 1) % n]).0)).fold(f32::MAX, f32::min)
+}
+
+/// Collision walls around an oriented box (see `obox`).
+fn obox_walls(walls_out: &mut Vec<(Vec2, Vec2)>, c: Vec2, ax: Vec2, hl: f32, hw: f32) {
+    let s = perp(ax);
+    let r = [c - ax * hl - s * hw, c + ax * hl - s * hw, c + ax * hl + s * hw, c - ax * hl + s * hw];
+    for i in 0..4 {
+        walls_out.push((r[i], r[(i + 1) % 4]));
     }
+}
+
+/// A cable roof hung between two edge arches (`back` and `front`, both running from `a` to the
+/// far tip along `u`). The arches rise from `h_end` at the tips to their crowns; the cables
+/// between them sag by `sag` times their span.
+struct Shell {
+    a: Vec2,
+    u: Vec2,
+    len: f32,
+    back: Vec<Vec2>,
+    front: Vec<Vec2>,
+    crown_b: f32,
+    crown_f: f32,
+    h_end: f32,
+    pw: f32,
+    sag: f32,
+}
+
+impl Shell {
+    fn edge_h(&self, crown: f32, t: f32) -> f32 {
+        self.h_end + (crown - self.h_end) * (std::f32::consts::PI * t).sin().max(0.0).powf(self.pw)
+    }
+    fn ends(&self, t: f32) -> (Vec2, Vec2) {
+        (chain_at(&self.back, self.a, self.u, self.len, t), chain_at(&self.front, self.a, self.u, self.len, t))
+    }
+    fn y(&self, t: f32, v: f32, w: Vec2, e: Vec2) -> f32 {
+        let (hb, hf) = (self.edge_h(self.crown_b, t), self.edge_h(self.crown_f, t));
+        hb + (hf - hb) * v - self.sag * w.distance(e) * 4.0 * v * (1.0 - v)
+    }
+    fn point(&self, t: f32, v: f32) -> Vec3 {
+        let (w, e) = self.ends(t);
+        v3(w.lerp(e, v), self.y(t, v, w, e))
+    }
+    /// Height of the roof over `p`, if it is under the roof.
+    fn height_at(&self, p: Vec2) -> Option<f32> {
+        let t = (p - self.a).dot(self.u) / self.len;
+        if !(0.0..=1.0).contains(&t) {
+            return None;
+        }
+        let (w, e) = self.ends(t);
+        let d = e - w;
+        if d.length_squared() < 1e-3 {
+            return None;
+        }
+        let v = (p - w).dot(d) / d.length_squared();
+        if !(-0.02..=1.02).contains(&v) {
+            return None;
+        }
+        Some(self.y(t, v.clamp(0.0, 1.0), w, e))
+    }
+    /// Cladding of trapezoidal sheet (ribbed along the cables) with a white underside and the
+    /// cables showing beneath it, on an `nt` x `nv` grid.
+    fn draw(&self, mb: &mut MeshBuilder, nt: usize, nv: usize) {
+        let g: Vec<Vec<Vec3>> = (0..=nt).map(|i| (0..=nv).map(|j| self.point(i as f32 / nt as f32, j as f32 / nv as f32)).collect()).collect();
+        let down = Vec3::Y * 0.22;
+        for i in 0..nt {
+            for j in 0..nv {
+                let p = [g[i][j], g[i + 1][j], g[i + 1][j + 1], g[i][j + 1]];
+                let n = (p[1] - p[0]).cross(p[3] - p[0]).normalize_or_zero();
+                let up = if n.y < 0.0 { -n } else { n };
+                mb.quad(p, shade(AMPH_SHEET[i % 2], up));
+                mb.quad(p.map(|q| q - down), shade(AMPH_UNDER, -up));
+            }
+        }
+        for row in g.iter().step_by(2) {
+            for w in row.windows(2) {
+                mb.beam(w[0] - down * 1.6, w[1] - down * 1.6, 0.05, AMPH_CABLE);
+            }
+        }
+    }
+    /// The edge arch as a steel tube; `front` picks which one.
+    fn arch(&self, mb: &mut MeshBuilder, front: bool, nt: usize, r: f32) {
+        let v = if front { 1.0 } else { 0.0 };
+        for i in 0..nt {
+            let (p, q) = (self.point(i as f32 / nt as f32, v), self.point((i + 1) as f32 / nt as f32, v));
+            mb.beam(p + Vec3::Y * r * 0.5, q + Vec3::Y * r * 0.5, r, AMPH_STEEL);
+        }
+    }
+}
+
+/// The farthest pair of vertices of a ring (the tips of a leaf-shaped roof).
+fn tips(ring: &[Vec2]) -> (usize, usize) {
+    let mut best = (0, 0, 0.0f32);
+    for i in 0..ring.len() {
+        for j in i + 1..ring.len() {
+            let d = ring[i].distance_squared(ring[j]);
+            if d > best.2 {
+                best = (i, j, d);
+            }
+        }
+    }
+    (best.0, best.1)
+}
+
+/// The audience: Filipkowski's cable roof over a raked bowl of seats facing the stage.
+fn amphitheatre(mb: &mut MeshBuilder, walls_out: &mut Vec<(Vec2, Vec2)>, outer: &[Vec2], stage: Option<&[Vec2]>) {
+    let (i, j) = tips(outer);
+    let (a, b) = (outer[i], outer[j]);
+    let len = a.distance(b);
+    if len < 10.0 {
+        return;
+    }
+    let u = (b - a) / len;
+    let (c1, c2) = split_ring(outer, i, j);
+    let mid = |c: &[Vec2]| chain_at(c, a, u, len, 0.5);
+    // the front arch is the one over the stage (west of it in Koszalin when there is no stage data)
+    let c1_front = match stage {
+        Some(s) => mid(&c1).distance(geom::centroid(s)) < mid(&c2).distance(geom::centroid(s)),
+        None => mid(&c1).x > mid(&c2).x,
+    };
+    let (front, back) = if c1_front { (c1, c2) } else { (c2, c1) };
+    let shell = Shell { a, u, len, back, front, crown_b: 18.0, crown_f: 20.0, h_end: 6.0, pw: 0.6, sag: 0.06 };
+    let (mb_, mf_) = (mid(&shell.back), mid(&shell.front));
+
+    // roof, edge arches, abutments at the tips
+    shell.draw(mb, 28, 12);
+    shell.arch(mb, false, 28, 0.45);
+    shell.arch(mb, true, 28, 0.45);
+    for p in [a, b] {
+        obox(mb, p, u, 2.6, 3.2, 0.0, shell.h_end + 0.4, AMPH_CONCRETE, None);
+        obox_walls(walls_out, p, u, 2.6, 3.2);
+    }
+    // eight tie-rods per arch down to anchor blocks; pylons (post and strut) under the back arch
+    let in_stage = |p: Vec2| stage.map(|s| geom::point_in_polygon(p, s) || ring_dist(p, s) < 2.0).unwrap_or(false);
+    for (front_arch, crown) in [(false, shell.crown_b), (true, shell.crown_f)] {
+        for k in 0..8 {
+            let t = (k as f32 + 0.5) / 8.0;
+            let (w, e) = shell.ends(t);
+            let (p, o) = if front_arch { (e, (e - w).normalize_or_zero()) } else { (w, (w - e).normalize_or_zero()) };
+            let h = shell.edge_h(crown, t);
+            let anchor = p + o * (h * 0.55);
+            if !in_stage(anchor) {
+                mb.beam(v3(p, h), v3(anchor, 0.5), 0.07, AMPH_CABLE);
+                obox(mb, anchor, o, 0.8, 0.8, 0.0, 0.6, AMPH_CONCRETE, None);
+            }
+            if !front_arch {
+                let foot = p + o * 0.5;
+                mb.beam(v3(foot, 0.0), v3(p, h), 0.3, AMPH_STEEL);
+                mb.beam(v3(p + o * 3.5, 0.0), v3(p + o * 0.3, h * 0.6), 0.16, AMPH_STEEL);
+                obox(mb, foot, o, 0.7, 0.7, 0.0, 0.5, AMPH_CONCRETE, None);
+                obox_walls(walls_out, foot, o, 0.5, 0.5);
+            }
+        }
+    }
+
+    // ---- the seating bowl, in rows around a focus in the stage
+    let (f, d_aud, r_start) = match stage {
+        Some(s) => {
+            let f = geom::centroid(s);
+            let d = (mb_ - f).normalize_or_zero();
+            let reach = s.iter().map(|p| (*p - f).dot(d)).fold(0.0f32, f32::max);
+            (f, d, reach + 2.5)
+        }
+        None => (mf_.lerp(mb_, 0.15), (mb_ - mf_).normalize_or_zero(), 6.0),
+    };
+    if d_aud == Vec2::ZERO {
+        return;
+    }
+    let side = perp(d_aud);
+    let dir = |phi: f32| d_aud * phi.cos() + side * phi.sin();
+    let at = |r: f32, phi: f32| f + dir(phi) * r;
+    const DEP: f32 = 1.0; // row pitch
+    const CROWN: f32 = 9.0; // height of the top row
+    let r_max = outer.iter().map(|p| p.distance(f)).fold(0.0f32, f32::max);
+    let rows = ((r_max - r_start) / DEP).ceil().max(1.0) as usize;
+    let walk = rows * 2 / 5; // first row of the cross-walkway (three rows deep)
+    let rise = (CROWN / rows.saturating_sub(2).max(1) as f32).min(0.34);
+    let row_y = |k: usize| rise * (k.min(walk) + k.saturating_sub(walk + 2) + 1) as f32;
+    let keep = |p: Vec2, y: f32| {
+        geom::point_in_polygon(p, outer)
+            && ring_dist(p, outer) > 0.8
+            && !in_stage(p)
+            && stage.map(|s| ring_dist(p, s) > 2.5).unwrap_or(true)
+            && shell.height_at(p).map(|h| h - y > 3.2).unwrap_or(false)
+    };
+    // cells: per row an angular step of about 1.4 m
+    let cells: Vec<(usize, f32, Vec<bool>)> = (0..rows)
+        .map(|k| {
+            let rm = r_start + (k as f32 + 0.5) * DEP;
+            let n = ((std::f32::consts::TAU * rm / 1.4).ceil() as usize).max(8);
+            let dphi = std::f32::consts::TAU / n as f32;
+            let kept = (0..n).map(|jj| keep(at(rm, -std::f32::consts::PI + (jj as f32 + 0.5) * dphi), row_y(k))).collect();
+            (n, dphi, kept)
+        })
+        .collect();
+    let phi_of = |dphi: f32, jj: usize| -std::f32::consts::PI + jj as f32 * dphi;
+    let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+    for (n, dphi, kept) in &cells {
+        for jj in 0..*n {
+            if kept[jj] {
+                lo = lo.min(phi_of(*dphi, jj));
+                hi = hi.max(phi_of(*dphi, jj + 1));
+            }
+        }
+    }
+    if lo > hi {
+        return;
+    }
+    // seven sectors with an aisle on both sides of each
+    let aisles: Vec<f32> = (0..=7).map(|s| lo + (hi - lo) * s as f32 / 7.0).collect();
+    for (k, (n, dphi, kept)) in cells.iter().enumerate() {
+        let (r0, r1) = (r_start + k as f32 * DEP, r_start + (k + 1) as f32 * DEP);
+        let rm = (r0 + r1) * 0.5;
+        let y = row_y(k);
+        let y_prev = if k > 0 { row_y(k - 1) } else { 0.0 };
+        let walkway = (walk..walk + 3).contains(&k);
+        for jj in 0..*n {
+            if !kept[jj] {
+                continue;
+            }
+            let (p0, p1) = (phi_of(*dphi, jj), phi_of(*dphi, jj + 1));
+            let pm = (p0 + p1) * 0.5;
+            let radial = Vec3::new(dir(pm).x, 0.0, dir(pm).y);
+            let aisle = aisles.iter().any(|x| (pm - x).abs() * rm < 0.75);
+            let q = [at(r0, p0), at(r0, p1), at(r1, p1), at(r1, p0)];
+            mb.quad(q.map(|p| v3(p, y)), shade(if aisle || walkway { AMPH_STEP } else { AMPH_CONCRETE }, Vec3::Y));
+            // front: a riser, or a wall down to the ground at the front of the bowl
+            let front_kept = k > 0 && keep(at(rm - DEP, pm), y_prev);
+            let y0 = if front_kept { y_prev } else { 0.0 };
+            if y > y0 + 0.01 {
+                mb.quad([v3(q[0], y0), v3(q[1], y0), v3(q[1], y), v3(q[0], y)], shade(AMPH_CONCRETE, -radial));
+            }
+            if !front_kept {
+                walls_out.push((q[0], q[1]));
+            }
+            // crown wall at the back, parapets at the sides
+            if !(k + 1 < rows && keep(at(rm + DEP, pm), row_y(k + 1))) {
+                mb.quad([v3(q[3], 0.0), v3(q[2], 0.0), v3(q[2], y + 1.2), v3(q[3], y + 1.2)], shade(AMPH_CONCRETE, radial));
+                walls_out.push((q[3], q[2]));
+            }
+            for (nb, e0, e1) in [((jj + n - 1) % n, q[0], q[3]), ((jj + 1) % n, q[1], q[2])] {
+                if !kept[nb] {
+                    let nrm = out_normal(e0, e1);
+                    mb.quad([v3(e0, 0.0), v3(e1, 0.0), v3(e1, y + 1.0), v3(e0, y + 1.0)], shade(AMPH_CONCRETE, Vec3::new(nrm.x, 0.0, nrm.y)));
+                    walls_out.push((e0, e1));
+                }
+            }
+            if aisle || walkway {
+                // step lights in the aisles
+                if aisle && !walkway && front_kept && k % 3 == 0 && y > y_prev + 0.05 {
+                    let lp = v3(at(r0 - 0.02, pm), (y + y_prev) * 0.5);
+                    mb.glow_box(lp - Vec3::splat(0.07), lp + Vec3::splat(0.07), [255, 214, 150]);
+                }
+                continue;
+            }
+            // a row of seats: seat and backrest
+            let sector = aisles.iter().filter(|x| **x < pm).count();
+            let col = AMPH_SEAT[sector % 2];
+            let (ra, rb) = (r0 + 0.22, r0 + 0.66);
+            let (a0, a1, b0, b1) = (at(ra, p0), at(ra, p1), at(rb, p0), at(rb, p1));
+            mb.quad([v3(a0, y + 0.42), v3(a1, y + 0.42), v3(b1, y + 0.42), v3(b0, y + 0.42)], shade(col, Vec3::Y));
+            mb.quad([v3(a0, y), v3(a1, y), v3(a1, y + 0.42), v3(a0, y + 0.42)], shade(col, -radial));
+            mb.quad([v3(b0, y + 0.42), v3(b1, y + 0.42), v3(b1, y + 0.8), v3(b0, y + 0.8)], shade(col, -radial));
+        }
+    }
+    // the director's / technical platforms in the middle of the cross-walkway
+    let rw = r_start + walk as f32 * DEP + DEP * 1.5;
+    let yw = row_y(walk);
+    if keep(at(rw, 0.0), yw) {
+        let pc = at(rw, 0.0);
+        obox(mb, pc - side * 2.4, side, 1.9, 1.1, yw, yw + 0.5, AMPH_CONCRETE, None);
+        obox(mb, pc + side * 1.6, side, 1.9, 1.1, yw, yw + 2.5, [70, 76, 92], Some(Facade::Glass));
+        mb.beam(v3(pc + side * 1.6 - d_aud * 1.2, yw + 0.1), v3(at(r_start, 0.0), 0.1), 0.15, [60, 60, 66]);
+    }
+}
+
+/// The stage roof: cables hung between three arched steel ribs springing from two foundation
+/// blocks, about 12 m over the stage, with the stage and the glazed backstage building under it.
+fn amphitheatre_stage(mb: &mut MeshBuilder, walls_out: &mut Vec<(Vec2, Vec2)>, outer: &[Vec2], roof: Option<&[Vec2]>) {
+    let sc = geom::centroid(outer);
+    // facing the audience (in Koszalin the audience is west of the stage)
+    let d_aud = roof.map(|r| (geom::centroid(r) - sc).normalize_or_zero()).filter(|d| *d != Vec2::ZERO).unwrap_or(-Vec2::X);
+    let ax = perp(d_aud);
+    let proj = |p: &Vec2| (*p - sc).dot(ax);
+    let i = (0..outer.len()).min_by(|x, y| proj(&outer[*x]).total_cmp(&proj(&outer[*y]))).unwrap_or(0);
+    let j = (0..outer.len()).max_by(|x, y| proj(&outer[*x]).total_cmp(&proj(&outer[*y]))).unwrap_or(0);
+    let (a, b) = (outer[i], outer[j]);
+    let len = a.distance(b);
+    if len < 8.0 {
+        return;
+    }
+    let u = (b - a) / len;
+    let (c1, c2) = split_ring(outer, i, j);
+    let mid = |c: &[Vec2]| chain_at(c, a, u, len, 0.5);
+    let (front, back) = if (mid(&c1) - sc).dot(d_aud) > (mid(&c2) - sc).dot(d_aud) { (c1, c2) } else { (c2, c1) };
+    let centre = vec![a, b];
+    let (h_c, h_f, h_b) = (15.5, 12.8, 12.0);
+    let front_half = Shell { a, u, len, back: centre.clone(), front, crown_b: h_c, crown_f: h_f, h_end: 0.0, pw: 0.5, sag: 0.03 };
+    let back_half = Shell { a, u, len, back, front: centre, crown_b: h_b, crown_f: h_c, h_end: 0.0, pw: 0.5, sag: 0.03 };
+    front_half.draw(mb, 20, 6);
+    back_half.draw(mb, 20, 6);
+    // the three ribs, the two foundation blocks
+    front_half.arch(mb, false, 20, 0.34);
+    front_half.arch(mb, true, 20, 0.3);
+    back_half.arch(mb, false, 20, 0.3);
+    for p in [a, b] {
+        obox(mb, p, u, 2.2, 2.6, 0.0, 1.6, AMPH_CONCRETE, None);
+        obox_walls(walls_out, p, u, 2.2, 2.6);
+    }
+    // the central rib is held at two points by stabilising supports
+    let line = |t: f32| a + u * (t * len);
+    for t in [0.2, 0.8] {
+        let top = front_half.point(t, 0.0);
+        for s in [-1.0f32, 1.0] {
+            mb.beam(v3(line(t) + d_aud * (5.0 * s), 0.0), top, 0.18, AMPH_STEEL);
+        }
+    }
+    // depth of the back rib behind the centre line, where the backstage building has to fit
+    let depth_back = |t: f32| (line(t) - chain_at(&back_half.back, a, u, len, t)).dot(d_aud);
+    let db = depth_back(0.3).min(depth_back(0.7)).min(depth_back(0.5));
+    let cl = line(0.5);
+    // backstage building, glazed all round
+    let hw_b = ((db - 1.5) * 0.5).clamp(2.0, 5.5);
+    let bc = cl - d_aud * (db - 1.5 - hw_b);
+    obox(mb, bc, ax, len * 0.2, hw_b, 0.0, 7.2, [176, 192, 206], Some(Facade::Glass));
+    obox_walls(walls_out, bc, ax, len * 0.2, hw_b);
+    // stage: from the backstage building forward, extended over the former orchestra pit
+    let s_back = db - 1.5 - 2.0 * hw_b;
+    let depth_front = |t: f32| (chain_at(&front_half.front, a, u, len, t) - line(t)).dot(d_aud);
+    let s_front = (depth_front(0.3).min(depth_front(0.7)) - 4.0).max(4.0);
+    let (shl, shw) = (len * 0.22, (s_front + s_back) * 0.5);
+    let pc = cl + d_aud * ((s_front - s_back) * 0.5);
+    obox(mb, pc, ax, shl, shw, 0.0, 1.3, [62, 58, 62], None);
+    mb.quad(
+        [v3(pc - ax * shl - d_aud * shw, 1.32), v3(pc + ax * shl - d_aud * shw, 1.32), v3(pc + ax * shl + d_aud * shw, 1.32), v3(pc - ax * shl + d_aud * shw, 1.32)],
+        shade([96, 74, 56], Vec3::Y),
+    );
+    obox_walls(walls_out, pc, ax, shl, shw);
+    // lighting bars under the roof with coloured lamps, and their light on the stage
+    let s3 = Vec3::new(ax.x, 0.0, ax.y);
+    for (k, off) in [-0.3f32, 0.2, 0.7].iter().enumerate() {
+        let p = pc + d_aud * (shw * off);
+        let y = 10.0;
+        mb.beam(v3(p, y) - s3 * shl, v3(p, y) + s3 * shl, 0.1, [40, 40, 46]);
+        for m in 0..7 {
+            let lp = v3(p, y - 0.35) + s3 * (shl * (m as f32 / 3.0 - 1.0) * 0.9);
+            let col = [[255, 60, 170], [60, 200, 255], [255, 210, 120]][(m + k) % 3];
+            mb.glow_box(lp - Vec3::splat(0.18), lp + Vec3::splat(0.18), col);
+        }
+    }
+    // (no additive light pools here: they would show through the roofs)
 }
 
 // ------------------------------------------------------------------ generic church

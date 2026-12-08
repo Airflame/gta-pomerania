@@ -534,11 +534,7 @@ pub fn build(data: &MapData, renderer: &Renderer) -> World {
         }
         n >= 8
     };
-    let jamno = data
-        .points
-        .iter()
-        .find(|p| p.tags.get("name").map(|n| n == "Jamno").unwrap_or(false) && p.tags.contains_key("place"))
-        .map(|p| p.pos);
+    let hints = landmarks::Hints::find(data);
 
     // ---- linear features: roads, rails, waterways
     let mut road_count = 0;
@@ -661,11 +657,24 @@ pub fn build(data: &MapData, renderer: &Renderer) -> World {
     // ---- areas (landuse/nature/water) and buildings
     let mut building_count = 0;
     let mut tree_count = 0;
+    // building footprints, so that trees scattered over parks stay out of buildings in them
+    let footprints: Vec<&[Vec2]> = data.areas.iter().filter(|a| a.tags.contains_key("building")).map(|a| a.outer.as_slice()).collect();
+    let mut footprint_grid = Grid::new(40.0);
+    for (i, f) in footprints.iter().enumerate() {
+        let lo = f.iter().fold(Vec2::splat(f32::MAX), |m, p| m.min(*p));
+        let hi = f.iter().fold(Vec2::splat(f32::MIN), |m, p| m.max(*p));
+        footprint_grid.insert_aabb(lo, hi, i as u32);
+    }
+    let in_building = |p: Vec2| {
+        let mut hit = false;
+        footprint_grid.query(p, p, |i| hit = hit || geom::point_in_polygon(p, footprints[i as usize]));
+        hit
+    };
     let mut map_area_tris = Vec::new();
     for a in &data.areas {
         if a.tags.contains_key("building") {
             building_count += 1;
-            if !campus::try_build(&mut ch, a, &mut walls, &mut map) && !landmarks::try_build(&mut ch, a, &mut walls, &mut map, jamno) {
+            if !campus::try_build(&mut ch, a, &mut walls, &mut map) && !landmarks::try_build(&mut ch, a, &mut walls, &mut map, &hints) {
                 let ctx = buildings::Ctx { segs: &segs, seg_grid: &seg_grid };
                 buildings::add_building(&mut ch, &ctx, &a.outer, &a.holes, &a.tags, &mut walls, &mut map);
             }
@@ -723,7 +732,7 @@ pub fn build(data: &MapData, renderer: &Renderer) -> World {
                     if !geom::point_in_polygon(p, &outer) || holes.iter().any(|h| geom::point_in_polygon(p, h)) {
                         continue;
                     }
-                    if near_road(&segs, &seg_grid, p, 7.0) {
+                    if near_road(&segs, &seg_grid, p, 7.0) || in_building(p) {
                         continue;
                     }
                     if parkish && geom::hash01(p.x, p.y, 9) < 0.45 {

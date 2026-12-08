@@ -78,7 +78,9 @@ python scripts/fetch_tiles.py 3     # 3×3 tiles, merged into assets/koszalin.js
     staircase bay (ryzalit) carrying a clock, an open pavilion on top and a flagpole.
   * **Kaplica św. Gertrudy** (1383): the small octagonal brick chapel with stepped corner buttresses, an octagonal drum
     and a pointed eight-sided helm.
-  * **Amfiteatr im. Hanki Bielickiej** (1973, rebuilt 2019–2021): the white membrane roof on masts with stays.
+  * **Amfiteatr im. I. J. Paderewskiego** (1973, rebuilt 2019–2021): prof. Jan Filipkowski's cable roof hung between
+    two inclined edge arches, with pylons and tie-rods to anchor blocks, over a raked bowl of seats in seven sectors
+    with aisles and a director's booth; the new stage roof on three arched steel ribs, the stage and the glazed backstage.
   * **Wieża widokowa on Góra Chełmska** (1888, 31.5 m): a brick observation tower with a glazed lookout.
   * **Kościół pw. Matki Boskiej Różańcowej in Jamno** and the other village churches: brick Gothic with a west tower,
     or an onion-domed Orthodox church.
