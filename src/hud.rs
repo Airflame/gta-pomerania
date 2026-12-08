@@ -74,54 +74,25 @@ pub fn vignette() {
     draw_mesh(&Mesh { vertices, indices, texture: None });
 }
 
-/// Full-screen sunset backdrop with a striped retro sun (loading screens).
-pub fn sunset_backdrop() {
-    let (w, h) = (screen_width(), screen_height());
-    let band = |y0: f32, y1: f32, c0: Color, c1: Color| {
-        let vertices = vec![
-            Vertex::new(0.0, y0, 0.0, 0.0, 0.0, c0),
-            Vertex::new(w, y0, 0.0, 0.0, 0.0, c0),
-            Vertex::new(w, y1, 0.0, 0.0, 0.0, c1),
-            Vertex::new(0.0, y1, 0.0, 0.0, 0.0, c1),
-        ];
-        draw_mesh(&Mesh { vertices, indices: vec![0, 1, 2, 0, 2, 3], texture: None });
-    };
-    let horizon = h * 0.68;
-    band(0.0, h * 0.35, Color::new(0.07, 0.04, 0.20, 1.0), Color::new(0.42, 0.10, 0.46, 1.0));
-    band(h * 0.35, horizon, Color::new(0.42, 0.10, 0.46, 1.0), Color::new(1.0, 0.40, 0.42, 1.0));
-    band(horizon, h, Color::new(0.12, 0.03, 0.22, 1.0), Color::new(0.03, 0.01, 0.07, 1.0));
-    // sun: gradient made of horizontal slices, with cut-outs towards the bottom
-    let (cx, r) = (w * 0.5, h * 0.2);
-    let cy = horizon - r * 0.35;
-    let steps = 120;
-    for i in 0..steps {
-        let t = i as f32 / steps as f32;
-        let yy = cy - r + t * 2.0 * r;
-        if yy > horizon {
-            break;
-        }
-        let dy = (yy - cy) / r;
-        let half = (1.0 - dy * dy).max(0.0).sqrt() * r;
-        if dy > 0.0 && ((dy * 7.0).fract() < dy * 0.55) {
-            continue;
-        }
-        let c = Color::new(1.0, 0.88 - 0.6 * t, 0.35 + 0.2 * t, 1.0);
-        draw_rectangle(cx - half, yy, half * 2.0, 2.0 * r / steps as f32 + 0.5, c);
-    }
-    // perspective grid on the ground
-    let gc = Color::new(1.0, 0.2, 0.7, 0.55);
-    for k in -14..=14 {
-        let x0 = cx + k as f32 * w * 0.035;
-        let x1 = cx + k as f32 * w * 0.16;
-        draw_line(x0, horizon, x1, h, 1.5, gc);
-    }
-    for k in 1..10 {
-        let t = (k as f32 / 10.0).powf(2.2);
-        let y = horizon + (h - horizon) * t;
-        draw_line(0.0, y, w, y, 1.5, gc);
-    }
-    draw_line(0.0, horizon, w, horizon, 2.5, Color::new(1.0, 0.6, 0.8, 0.9));
+/// The HUD font and the script font of the logo, loaded before the world so the loading screen can use them.
+pub struct Fonts {
+    pub font: Option<Font>,
+    pub title_font: Option<Font>,
 }
+
+impl Fonts {
+    pub fn load() -> Fonts {
+        Fonts { font: load_font(&FONTS), title_font: load_font(&TITLE_FONTS) }
+    }
+}
+
+/// "GTA" in the HUD font over a neon script "Pomerania", as in the top-left corner of the HUD.
+/// `(x, y)` is the start of the baseline of "Pomerania"; scale 1 is the HUD size.
+pub fn logo(font: Option<&Font>, title_font: Option<&Font>, x: f32, y: f32, scale: f32) {
+    glow_text("GTA", x + 4.0 * scale, y - 52.0 * scale, 26.0 * scale, CYAN, font);
+    glow_text("Pomerania", x, y, 54.0 * scale, PINK, title_font.or(font));
+}
+
 /// Above this many screen pixels per metre the vector map is used instead of the texture.
 const VECTOR_SCALE: f32 = 0.42;
 /// Building outlines appear above this scale.
@@ -192,7 +163,7 @@ fn rgb(c: [u8; 3]) -> Color {
 }
 
 impl Hud {
-    pub fn new(world: &World, renderer: &Renderer) -> Hud {
+    pub fn new(world: &World, renderer: &Renderer, fonts: Fonts) -> Hud {
         let size = (world.max - world.min).max_element() + 400.0;
         let center = (world.min + world.max) * 0.5;
         let map_min = center - Vec2::splat(size * 0.5);
@@ -228,8 +199,7 @@ impl Hud {
         // execute the queued map draw calls now (a later clear_background would discard them)
         unsafe { get_internal_gl().flush() };
 
-        let font = load_font(&FONTS);
-        let title_font = load_font(&TITLE_FONTS);
+        let Fonts { font, title_font } = fonts;
         let (vec_layers, vec_outlines) = build_vector_map(world, renderer, map_min, size);
         Hud { map_tex: rt.texture.clone(), _map_rt: rt, map_min, map_size: size, font, title_font, vec_layers, vec_outlines }
     }
@@ -265,6 +235,11 @@ impl Hud {
     pub fn neon(&self, s: &str, x: f32, y: f32, size: f32, color: Color) {
         let s = if self.font.is_some() { s.to_string() } else { ascii(s) };
         glow_text(&s, x, y, size, color, self.font.as_ref());
+    }
+
+    /// The game logo; `(x, y)` is the start of the baseline of "Pomerania" (scale 1: the HUD size).
+    pub fn logo(&self, x: f32, y: f32, scale: f32) {
+        logo(self.font.as_ref(), self.title_font.as_ref(), x, y, scale);
     }
 
     /// Neon text in the script logo font (falls back to the HUD font).

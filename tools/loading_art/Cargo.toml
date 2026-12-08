@@ -1,0 +1,11 @@
+[package]
+name = "loading_art"
+version = "0.1.0"
+edition = "2024"
+description = "Builds the loading screen collage (assets/loading.png) from photos of Koszalin on Wikimedia Commons"
+
+[dependencies]
+image = { version = "0.24", default-features = false, features = ["png", "jpeg"] }
+
+[profile.release]
+debug = false

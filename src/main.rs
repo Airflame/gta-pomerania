@@ -159,18 +159,52 @@ fn find_map_file() -> Option<String> {
     c.into_iter().find(|p| std::path::Path::new(p).exists())
 }
 
-async fn show_message(lines: &[&str]) {
-    clear_background(BLACK);
-    hud::sunset_backdrop();
-    let mut y = screen_height() * 0.22;
-    for (i, l) in lines.iter().enumerate() {
-        let size = if i == 0 { 72.0 } else { 26.0 };
-        let l = hud::ascii(l);
-        let w = measure_text(&l, None, size as u16, 1.0).width;
-        hud::glow_text(&l, (screen_width() - w) * 0.5, y, size, if i == 0 { hud::PINK } else { hud::CYAN }, None);
-        y += size * 1.3;
+/// Loading screen: a collage of redrawn photos of Koszalin and the coast (built by `tools/loading_art`),
+/// the logo in the bottom-left corner and the status text in the bottom-right one.
+struct LoadingScreen {
+    art: Texture2D,
+    fonts: hud::Fonts,
+}
+
+impl LoadingScreen {
+    fn new() -> LoadingScreen {
+        let art = Texture2D::from_file_with_format(include_bytes!("../assets/loading.png"), Some(ImageFormat::Png));
+        art.set_filter(FilterMode::Linear);
+        LoadingScreen { art, fonts: hud::Fonts::load() }
     }
-    next_frame().await;
+
+    async fn show(&self, lines: &[&str]) {
+        let (sw, sh) = (screen_width(), screen_height());
+        clear_background(BLACK);
+        // cover the window, cropping the art evenly on the sides that do not fit
+        let (aw, ah) = (self.art.width(), self.art.height());
+        let s = (sw / aw).max(sh / ah);
+        let size = vec2(aw * s, ah * s);
+        draw_texture_ex(&self.art, (sw - size.x) * 0.5, (sh - size.y) * 0.5, WHITE, DrawTextureParams { dest_size: Some(size), ..Default::default() });
+        // dark band along the bottom behind the logo and the text
+        let shade = |a: f32| Color::new(0.06, 0.01, 0.11, a);
+        let top = sh * 0.6;
+        let vertices = vec![
+            Vertex::new(0.0, top, 0.0, 0.0, 0.0, shade(0.0)),
+            Vertex::new(sw, top, 0.0, 0.0, 0.0, shade(0.0)),
+            Vertex::new(sw, sh, 0.0, 0.0, 0.0, shade(0.88)),
+            Vertex::new(0.0, sh, 0.0, 0.0, 0.0, shade(0.88)),
+        ];
+        draw_mesh(&Mesh { vertices, indices: vec![0, 1, 2, 0, 2, 3], texture: None });
+
+        let k = sh / 900.0;
+        let font = self.fonts.font.as_ref();
+        hud::logo(font, self.fonts.title_font.as_ref(), 44.0 * k, sh - 54.0 * k, 2.0 * k);
+        let mut y = sh - 58.0 * k;
+        for (i, l) in lines.iter().enumerate().rev() {
+            let l = if font.is_some() { l.to_string() } else { hud::ascii(l) };
+            let size = if i == 0 { 30.0 * k } else { 22.0 * k };
+            let w = measure_text(&l, font, size as u16, 1.0).width;
+            hud::glow_text(&l, sw - w - 48.0 * k, y, size, if i == 0 { hud::CYAN } else { hud::LAVENDER }, font);
+            y -= size * 1.5;
+        }
+        next_frame().await;
+    }
 }
 
 struct Game {
@@ -886,9 +920,7 @@ impl Game {
 
         hud::vignette();
 
-        // title
-        self.hud.neon("GTA", 26.0, 40.0, 26.0, hud::CYAN);
-        self.hud.neon_title("Pomerania", 22.0, 92.0, 54.0, hud::PINK);
+        self.hud.logo(22.0, 92.0, 1.0);
         self.hud.neon(&format!("{:.0} FPS", self.fps), 26.0, 124.0, 16.0, hud::LAVENDER);
         let hint = "H: help   M: map";
         let w = self.hud.measure(hint, 18.0);
@@ -1002,13 +1034,14 @@ fn mass(k: Kind) -> f32 {
 #[macroquad::main(window_conf)]
 async fn main() {
     let args = parse_args();
-    show_message(&["GTA POMERANIA", "Loading Koszalin from OpenStreetMap data..."]).await;
-    show_message(&["GTA POMERANIA", "Loading Koszalin from OpenStreetMap data..."]).await;
+    let loading = LoadingScreen::new();
+    // twice, so the first frame really reaches the screen before the blocking load
+    loading.show(&["Loading Koszalin from OpenStreetMap data..."]).await;
+    loading.show(&["Loading Koszalin from OpenStreetMap data..."]).await;
 
     let Some(path) = find_map_file() else {
         loop {
-            show_message(&[
-                "GTA POMERANIA",
+            loading.show(&[
                 "Map data not found: assets/koszalin.json",
                 "Run scripts/fetch_map.ps1 (Windows) or scripts/fetch_map.sh to download it.",
             ])
@@ -1020,7 +1053,7 @@ async fn main() {
         Ok(d) => d,
         Err(e) => {
             loop {
-                show_message(&["GTA POMERANIA", "Failed to load map data:", &e, "Press Esc to quit."]).await;
+                loading.show(&["Failed to load map data:", &e, "Press Esc to quit."]).await;
                 if is_key_pressed(KeyCode::Escape) {
                     return;
                 }
@@ -1028,12 +1061,12 @@ async fn main() {
         }
     };
     let t_load = t0.elapsed().as_secs_f32();
-    show_message(&["GTA POMERANIA", "Loading AI slop..."]).await;
+    loading.show(&["Loading AI slop..."]).await;
     let renderer = Renderer::new();
     let world = world::build(&data, &renderer);
     drop(data);
     println!("Loaded in {:.2}s, built in {:.2}s: {}", t_load, t0.elapsed().as_secs_f32() - t_load, world.stats);
-    let hud = hud::Hud::new(&world, &renderer);
+    let hud = hud::Hud::new(&world, &renderer, loading.fonts);
     let models = KINDS.iter().map(|k| vehicle::build_model(*k, &renderer)).collect();
     let glow_models = KINDS.iter().map(|k| vehicle::build_glow(*k, &renderer)).collect();
     let person = vehicle::build_person(&renderer);

@@ -98,6 +98,14 @@ glowing rooftop trims; wet asphalt and water that reflect the sky; coloured stre
 pools of light; palm trees; glowing car lights, headlight beams and neon underglow; and a pink/cyan
 HUD with a dark neon map.
 
+The loading screen is a comic-panel collage of photos of Koszalin, Mielno and Jezioro Jamno from Wikimedia Commons,
+redrawn in the same neon-sunset style: painterly patches, sunset skies, turquoise water, ink outlines and halftone
+shadows. The `tools/loading_art` tool downloads the photos and rebuilds the picture:
+
+```sh
+cargo run --release --manifest-path tools/loading_art/Cargo.toml
+```
+
 ## Limitations
 
 * The terrain is flat. Real Koszalin is hilly (Góra Chełmska is 137 m high), so the observation tower stands on level ground.
@@ -126,6 +134,7 @@ HUD with a dark neon map.
 | `src/hud.rs` | map overview texture plus vector map for close zoom, minimap, full map with street labels, text |
 | `src/main.rs` | game loop, input, camera, traffic spawning |
 | `tools/pbf2json` | separate tool: converts an `.osm.pbf` extract into the game's Overpass-style JSON |
+| `tools/loading_art` | separate tool: builds the loading screen collage `assets/loading.png` from photos on Wikimedia Commons |
 
 Debug flags for automated screenshots:
 `--screenshot out.png --frames 120 --at 3 --cam far --yaw 90 --zoom 4 --pitch 20 --throttle 1 --steer 0.3 --map --map-zoom 4`.
@@ -137,3 +146,6 @@ latitude and longitude. `--eye lat,lon,height --look lat,lon,height` fixes the c
 ## Licence of the data
 
 Map data © OpenStreetMap contributors, available under the Open Database License (ODbL).
+
+The loading screen picture is based on photos from Wikimedia Commons and is licensed under CC BY-SA 4.0; the
+photographers and licences are listed in [assets/loading-credits.md](assets/loading-credits.md).
