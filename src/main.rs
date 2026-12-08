@@ -1,4 +1,4 @@
-//! GTA Pomerania — an open-world driving game set in Koszalin, Poland,
+//! GTA Pomerania
 //! built from real OpenStreetMap data.
 
 mod buildings;
@@ -39,7 +39,7 @@ const DESPAWN: f32 = 520.0;
 
 fn window_conf() -> Conf {
     Conf {
-        window_title: "GTA Pomerania — Koszalin".to_owned(),
+        window_title: "GTA Pomerania".to_owned(),
         window_width: 1600,
         window_height: 900,
         sample_count: 4,
@@ -751,7 +751,7 @@ impl Game {
         // title
         self.hud.neon("GTA", 26.0, 40.0, 26.0, hud::CYAN);
         self.hud.neon_title("Pomerania", 22.0, 92.0, 54.0, hud::PINK);
-        self.hud.neon(&format!("Koszalin  ·  {:.0} FPS", self.fps), 26.0, 124.0, 16.0, hud::LAVENDER);
+        self.hud.neon(&format!("{:.0} FPS", self.fps), 26.0, 124.0, 16.0, hud::LAVENDER);
         let hint = "H: help   M: map";
         let w = self.hud.measure(hint, 18.0);
         self.hud.neon(hint, sw - w - 22.0, 34.0, 18.0, hud::CYAN);
