@@ -371,6 +371,18 @@ vec3 sky_col(vec3 d, vec3 sun) {
     c += mix(vec3(1.0, 0.55, 0.30), vec3(1.0, 0.92, 0.80), env.z) * pow(s, 40.0) * sky_glow.w;
     return c;
 }
+
+/// From up high the ground melts into the haze at the fog distance, below eye level: the sky's
+/// horizon is lowered by this much (sine of the angle) to meet it. Negligible at street level.
+float horizon_dip(float cam_y, float fog_end) {
+    return min(max(cam_y, 0.0) / max(fog_end, 1.0), 0.9);
+}
+
+/// Sky colour in direction d with the lowered horizon; below it, the haze. Also the colour of
+/// fully fogged geometry, so the far scene melts into the sky behind it.
+vec3 haze_col(vec3 d, float dip, vec3 sun) {
+    return sky_col(vec3(d.x, max(d.y + dip, 0.02), d.z), sun);
+}
 "#;
 
 const VERTEX: &str = r#"#version 100
@@ -438,7 +450,7 @@ void main() {
     bool glow = abs(m - 128.0) < 8.0;
     bool add = abs(m - 96.0) < 8.0 || abs(m - 192.0) < 8.0;
     float fogk = clamp((dist - fog.w) / (cam.w - fog.w), 0.0, 1.0);
-    vec3 fogc = sky_col(normalize(vec3(vd.x, 0.02, vd.z)), sund);
+    vec3 fogc = haze_col(vd, horizon_dip(cam.y, cam.w), sund);
 
     float lights = env.x;
     float day = env.z;
@@ -599,16 +611,23 @@ void main() {
         }
     }
 
-    // flat ground: large-scale tone variation, crop rows and mowing stripes
+    // flat ground: large-scale tone variation, crop rows and mowing stripes. Patterns fade to
+    // their average once a pixel covers a good part of a period (they would shimmer from afar).
     if (v_uv.y < -0.5 && v_world.y < 0.45 && !glow && abs(m - 64.0) > 8.0 && abs(m - 32.0) > 8.0) {
         vec2 q = v_world.xz;
-        float nz = hash(floor(q / 23.0)) * 0.5 + hash(floor(q / 61.0) + 7.0) * 0.5;
+#ifdef DYN_SHADE
+        float fp = length(fwidth(q));
+#else
+        float fp = dist * 0.0025 / max(abs(vd.y), 0.05);
+#endif
+        float nz = mix(0.5, hash(floor(q / 23.0)), 1.0 - smoothstep(4.0, 11.0, fp)) * 0.5
+                 + mix(0.5, hash(floor(q / 61.0) + 7.0), 1.0 - smoothstep(10.0, 30.0, fp)) * 0.5;
         c *= 0.9 + 0.2 * nz;
         if (v_uv.y < -1.5) {
             vec2 dir = vec2(cos(v_uv.x), sin(v_uv.x));
             float s = dot(q, dir);
-            if (v_uv.y < -2.5) c *= 0.93 + 0.07 * step(0.5, fract(s / 6.0));              // mowing
-            else c *= mix(1.0, 0.86 + 0.14 * step(0.45, fract(s / 1.6)), ndist_ground(dist)); // crop rows
+            if (v_uv.y < -2.5) c *= mix(0.965, 0.93 + 0.07 * step(0.5, fract(s / 6.0)), 1.0 - smoothstep(1.0, 3.0, fp)); // mowing
+            else c *= mix(1.0, 0.86 + 0.14 * step(0.45, fract(s / 1.6)), ndist_ground(dist) * (1.0 - smoothstep(0.3, 0.8, fp))); // crop rows
         }
     }
 
@@ -725,13 +744,16 @@ void main() {
     vec3 d = normalize(p.xyz / p.w - cam.xyz);
     vec3 sund = normalize(sun.xyz);
     float t = sun.w;
-    vec3 c = sky_col(vec3(d.x, max(d.y, 0.0), d.z), sund);
+    // elevation above the lowered horizon (see horizon_dip; cam.w is the fog distance)
+    float dip = horizon_dip(cam.y, cam.w);
+    float hy = d.y + dip;
+    vec3 c = haze_col(d, dip, sund);
     float day = env.z;
     float night = moon.w;
 
     // Stars and the Milky Way. They sit on a celestial sphere that turns about the pole with the
     // sun's hour angle, so the night sky wheels around Polaris as the hours pass.
-    if (d.y > 0.0 && env.y > 0.0) {
+    if (hy > 0.0 && env.y > 0.0) {
 #ifdef DYN_SHADE
         float pix = max(max(length(dFdx(d)), length(dFdy(d))), 1e-4);
 #else
@@ -745,9 +767,9 @@ void main() {
 
         // fainter towards the horizon (thicker air) and against the brighter city glow
         float lum = dot(c, vec3(0.30, 0.55, 0.15));
-        float vis = env.y * smoothstep(0.0, 0.08, d.y) * mix(0.45, 1.0, smoothstep(0.02, 0.4, d.y))
+        float vis = env.y * smoothstep(0.0, 0.08, hy) * mix(0.45, 1.0, smoothstep(0.02, 0.4, hy))
                   * (1.0 - smoothstep(0.06, 0.40, lum));
-        float tw_amp = mix(0.55, 0.15, smoothstep(0.0, 0.5, d.y));
+        float tw_amp = mix(0.55, 0.15, smoothstep(0.0, 0.5, hy));
 
         // the Milky Way: a soft, mottled violet band with a dark rift, richer in faint stars
         vec3 gal_n = normalize(vec3(0.87, 0.20, 0.454));
@@ -771,9 +793,9 @@ void main() {
     }
 
     // long cloud streaks above the horizon: pink/orange at dusk, white by day, dark violet at night
-    if (d.y > 0.0) {
-        float band = sin(d.y * 140.0 + sin(atan(d.z, d.x) * 7.0 + t * 0.02) * 2.2);
-        float cl = smoothstep(0.55, 1.0, band) * smoothstep(0.02, 0.06, d.y) * (1.0 - smoothstep(0.08, 0.20, d.y));
+    if (hy > 0.0) {
+        float band = sin(hy * 140.0 + sin(atan(d.z, d.x) * 7.0 + t * 0.02) * 2.2);
+        float cl = smoothstep(0.55, 1.0, band) * smoothstep(0.02, 0.06, hy) * (1.0 - smoothstep(0.08, 0.20, hy));
         vec2 dh = normalize(d.xz + vec2(1e-5));
         float az = max(dot(dh, normalize(sund.xz + vec2(1e-5))), 0.0);
         vec3 shade_c = mix(vec3(0.55, 0.12, 0.45), vec3(0.98, 0.88, 0.96), day);
@@ -824,8 +846,8 @@ void main() {
     }
 
     // below the horizon: city haze
-    if (d.y < 0.0) {
-        c = sky_col(normalize(vec3(d.x, 0.02, d.z)), sund);
+    if (hy < 0.0) {
+        c = haze_col(d, dip, sund);
     }
     gl_FragColor = vec4(c, 1.0);
 }
@@ -1011,7 +1033,7 @@ impl Renderer {
         ctx.apply_bindings(&self.sky_quad);
         let su = SkyUniforms {
             inv_vp: self.view_proj.inverse(),
-            cam: [self.cam_pos.x, self.cam_pos.y, self.cam_pos.z, 0.0],
+            cam: [self.cam_pos.x, self.cam_pos.y, self.cam_pos.z, self.fog_end],
             sun: self.sun_uniform(),
             env: self.env,
         };
@@ -1023,6 +1045,19 @@ impl Renderer {
     fn sun_uniform(&self) -> [f32; 4] {
         let s = self.sun_dir.normalize();
         [s.x, s.y, s.z, self.time]
+    }
+
+    /// Starts a second pass over the finished frame with a cleared depth buffer, for geometry
+    /// close to the camera drawn with its own depth range (call after `end`).
+    pub fn begin_overlay(&self) {
+        let mut gl = unsafe { get_internal_gl() };
+        gl.flush();
+        let ctx = gl.quad_context;
+        ctx.begin_default_pass(PassAction::Clear { color: None, depth: Some(1.0), stencil: None });
+        let (w, h) = framebuffer_size();
+        ctx.apply_viewport(0, 0, w, h);
+        ctx.apply_scissor_rect(0, 0, w, h);
+        ctx.apply_pipeline(&self.pipeline);
     }
 
     /// Switches to the additive light pass (call after all opaque geometry).

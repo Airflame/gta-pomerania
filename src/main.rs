@@ -753,20 +753,42 @@ impl Game {
     }
 
     fn draw_world(&mut self, eye: Vec3, target: Vec3, up: Vec3) {
+        let player = self.player_idx().filter(|_| self.foot.is_none());
         let r = &mut self.renderer;
         r.set_time_of_day(self.clock);
         // Mielno has a mood of its own: golden, saturated, warmer sunsets
         mielno::mood(&mut r.env, mielno::zone(Vec2::new(eye.x, eye.z)));
         r.fog_color = [r.env.sky_hor[0], r.env.sky_hor[1], r.env.sky_hor[2]];
-        // see further from up high (unchanged at street level)
+        // see much further from up high (unchanged at street level)
         let h = (eye.y - 20.0).max(0.0);
-        r.fog_start = 220.0 + h * 0.8;
-        r.fog_end = (1100.0 + h * 1.2).min(2400.0);
+        r.fog_start = 220.0 + h * 1.5;
+        r.fog_end = (1100.0 + h * 5.0).min(6000.0);
+
+        // Near clip plane as far out as the free space below the camera allows. The ground is
+        // made of layers a few centimetres apart, which a near plane at 0.8 m can only keep
+        // apart for a few hundred metres (they flicker beyond); from up high that is all of it.
+        // 0.5 keeps everything in the view frustum that is at least 2 x near away behind it.
+        let e2 = Vec2::new(eye.x, eye.z);
+        let free = eye.y - self.world.skyline.tallest_near(e2, 600.0) - 4.0;
+        let mut near = (0.5 * free.min(600.0)).max(0.8);
+        // The player's vehicle may be closer than that: then it gets a pass of its own.
+        let mut overlay = None;
+        if let Some(i) = player.filter(|_| near > 0.8) {
+            let v = &self.vehicles[i];
+            let d = eye.distance(Vec3::new(v.pos.x, v.alt() + 1.5, v.pos.y));
+            let reach = v.kind.spec().length.max(10.4) * 0.5 + 1.0;
+            if d + reach < near {
+                overlay = Some(i);
+            } else {
+                near = near.min(d - reach).max(0.8);
+            }
+        }
+        let far = (r.fog_end * 1.3 + eye.y).max(3000.0);
         clear_background(Color::new(r.fog_color[0], r.fog_color[1], r.fog_color[2], 1.0));
         let aspect = screen_width() / screen_height().max(1.0);
-        let proj = Mat4::perspective_rh_gl(62f32.to_radians(), aspect, 0.8, 3000.0);
+        let fov = 62f32.to_radians();
         let view = Mat4::look_at_rh(eye, target, up);
-        r.view_proj = proj * view;
+        r.view_proj = Mat4::perspective_rh_gl(fov, aspect, near, far) * view;
         r.cam_pos = eye;
         r.time = get_time() as f32;
         let r = &self.renderer;
@@ -780,14 +802,11 @@ impl Game {
                 r.draw(c, Mat4::IDENTITY, [1.0; 3]);
             }
         }
-        for v in &self.vehicles {
-            if v.pos.distance(Vec2::new(eye.x, eye.z)) > r.fog_end {
+        for (k, v) in self.vehicles.iter().enumerate() {
+            if v.pos.distance(e2) > r.fog_end {
                 continue;
             }
-            let m = v.transform();
-            r.draw(&self.models[v.kind.index()], m, v.color);
             if let Some(f) = &v.flight {
-                r.draw(&self.propeller, m * Mat4::from_translation(vehicle::PROP_HUB) * Mat4::from_rotation_x(f.prop), [1.0; 3]);
                 // shadow straight below, squashed by the pitch and the bank
                 if f.alt > 0.3 && f.alt < 150.0 {
                     let s = Mat4::from_scale_rotation_translation(
@@ -797,6 +816,9 @@ impl Game {
                     );
                     r.draw(&self.plane_shadow, s, [1.0; 3]);
                 }
+            }
+            if overlay != Some(k) {
+                self.draw_vehicle(v);
             }
         }
         if let Some(f) = &self.foot {
@@ -811,13 +833,36 @@ impl Game {
                 r.draw(c, Mat4::IDENTITY, [1.0; 3]);
             }
         }
-        for v in &self.vehicles {
-            if v.pos.distance(Vec2::new(eye.x, eye.z)) > r.fog_end {
+        for (k, v) in self.vehicles.iter().enumerate() {
+            if v.pos.distance(e2) > r.fog_end || overlay == Some(k) {
                 continue;
             }
             r.draw(&self.glow_models[v.kind.index()], v.transform(), v.glow);
         }
         r.end();
+
+        // the player's vehicle, nearer than the scene's near plane: over the finished scene
+        // (nothing of the scene lies between it and the camera) with a depth range of its own
+        if let Some(i) = overlay {
+            self.renderer.view_proj = Mat4::perspective_rh_gl(fov, aspect, 0.3, near * 2.0 + 100.0) * view;
+            let r = &self.renderer;
+            let v = &self.vehicles[i];
+            r.begin_overlay();
+            self.draw_vehicle(v);
+            r.begin_glow();
+            r.draw(&self.glow_models[v.kind.index()], v.transform(), v.glow);
+            r.end();
+        }
+    }
+
+    /// Body (and propeller) of a vehicle, in the opaque pass.
+    fn draw_vehicle(&self, v: &Vehicle) {
+        let r = &self.renderer;
+        let m = v.transform();
+        r.draw(&self.models[v.kind.index()], m, v.color);
+        if let Some(f) = &v.flight {
+            r.draw(&self.propeller, m * Mat4::from_translation(vehicle::PROP_HUB) * Mat4::from_rotation_x(f.prop), [1.0; 3]);
+        }
     }
 
     fn draw_hud(&mut self) {

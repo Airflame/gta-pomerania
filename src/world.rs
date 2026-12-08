@@ -1087,21 +1087,33 @@ pub struct Skyline {
     w: usize,
     h: usize,
     top: Vec<u8>,
+    /// tallest geometry of any kind (trees and lamps too) per block of COARSE x COARSE cells
+    coarse: Vec<u8>,
+    cw: usize,
 }
 
 impl Skyline {
     const CELL: f32 = 5.0;
     /// geometry lower than this (roads, kerbs, low fences) is ignored
     const MIN_TOP: f32 = 1.5;
+    /// cells per coarse block (8 x 5 m = 40 m)
+    const COARSE: usize = 8;
 
     fn new(min: Vec2, max: Vec2) -> Self {
         if min.x > max.x {
-            return Skyline { origin: Vec2::ZERO, w: 0, h: 0, top: Vec::new() };
+            return Skyline { origin: Vec2::ZERO, w: 0, h: 0, top: Vec::new(), coarse: Vec::new(), cw: 0 };
         }
         let origin = min - Vec2::splat(300.0);
         let size = max + Vec2::splat(300.0) - origin;
         let (w, h) = ((size.x / Self::CELL).ceil() as usize + 1, (size.y / Self::CELL).ceil() as usize + 1);
-        Skyline { origin, w, h, top: vec![0; w * h] }
+        let (cw, ch) = (w.div_ceil(Self::COARSE), h.div_ceil(Self::COARSE));
+        Skyline { origin, w, h, top: vec![0; w * h], coarse: vec![0; cw * ch], cw }
+    }
+
+    fn put(&mut self, i: usize, y: u8) {
+        self.top[i] = self.top[i].max(y);
+        let c = (i / self.w) / Self::COARSE * self.cw + (i % self.w) / Self::COARSE;
+        self.coarse[c] = self.coarse[c].max(y);
     }
 
     fn cell(&self, p: Vec2) -> Option<usize> {
@@ -1115,7 +1127,7 @@ impl Skyline {
 
     fn mark(&mut self, p: Vec2, y: u8) {
         if let Some(i) = self.cell(p) {
-            self.top[i] = self.top[i].max(y);
+            self.put(i, y);
         }
     }
 
@@ -1149,8 +1161,7 @@ impl Skyline {
                     let q = self.origin + (Vec2::new(x as f32, z as f32) + 0.5) * Self::CELL;
                     let d = [0, 1, 2].map(|k| (p[(k + 1) % 3] - p[k]).perp_dot(q - p[k]) * area2.signum());
                     if d.iter().all(|d| *d >= 0.0) {
-                        let i = z * self.w + x;
-                        self.top[i] = self.top[i].max(y);
+                        self.put(z * self.w + x, y);
                     }
                 }
             }
@@ -1188,7 +1199,30 @@ impl Skyline {
         }
     }
 
-    /// Height of the scenery at `p` (0 outside the raster).
+    /// Height of the tallest scenery of any kind (trees and lamps too) within about `r` of `p`.
+    /// Outside the raster, tall trees are assumed.
+    pub fn tallest_near(&self, p: Vec2, r: f32) -> f32 {
+        const OUTSIDE: u8 = 30;
+        if self.cw == 0 {
+            return OUTSIDE as f32;
+        }
+        let block = Self::CELL * Self::COARSE as f32;
+        let ch = self.coarse.len() / self.cw;
+        let (c0, c1) = (((p - r - self.origin) / block).floor(), ((p + r - self.origin) / block).floor());
+        let mut top = 0u8;
+        for z in c0.y as i64..=c1.y as i64 {
+            for x in c0.x as i64..=c1.x as i64 {
+                top = top.max(if x < 0 || z < 0 || x >= self.cw as i64 || z >= ch as i64 {
+                    OUTSIDE
+                } else {
+                    self.coarse[z as usize * self.cw + x as usize]
+                });
+            }
+        }
+        top as f32
+    }
+
+    /// Height of the solid scenery at `p` (0 outside the raster).
     pub fn at(&self, p: Vec2) -> f32 {
         self.cell(p).map(|i| self.top[i] as f32).unwrap_or(0.0)
     }
