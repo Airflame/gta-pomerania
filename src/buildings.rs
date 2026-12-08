@@ -232,10 +232,13 @@ pub fn add_building(ch: &mut Chunks, ctx: &Ctx, outer: &[Vec2], holes: &[Vec<Vec
         style.facade = facade;
         style.wall = wall;
     }
+    let look = if crate::mielno::in_resort(c) { crate::mielno::restyle(&mut style, tags, area, seed, seed2) } else { crate::mielno::Look::Plain };
     let h = style.height;
     let tris = geom::triangulate(&outer, &holes);
+    // the resort's buildings are gold on the map
+    let map_col = if look == crate::mielno::Look::Plain { [70, 48, 100] } else { [128, 92, 44] };
     for t in &tris {
-        map.tris.push((*t, [70, 48, 100]));
+        map.tris.push((*t, map_col));
     }
     let floor_h = (h / style.levels).clamp(2.6, 4.5);
     let mut glow = MeshBuilder::new();
@@ -449,7 +452,7 @@ pub fn add_building(ch: &mut Chunks, ctx: &Ctx, outer: &[Vec2], holes: &[Vec<Vec
     // Neon trim along the top of the facade, with a soft additive halo
     let trim_seed = geom::hash01(c.x, c.y, 11);
     let tall = h >= 8.0;
-    let trims_ok = style.windows && !matches!(style.facade, Facade::Gothic | Facade::Timber);
+    let trims_ok = style.windows && !matches!(style.facade, Facade::Gothic | Facade::Timber) && look != crate::mielno::Look::Lux;
     let glass_tower = style.facade == Facade::Glass && h > 14.0;
     if trims_ok && (glass_tower || (tall && trim_seed < 0.55) || (!tall && trim_seed < 0.08)) {
         let col = NEON[(geom::hash01(c.x, c.y, 12) * NEON.len() as f32) as usize % NEON.len()];
@@ -476,6 +479,7 @@ pub fn add_building(ch: &mut Chunks, ctx: &Ctx, outer: &[Vec2], holes: &[Vec<Vec
             }
         }
     }
+    crate::mielno::dress(mb, &mut glow, &outer, look, &style, h, floor_h, area, &street_facing);
     if !glow.i.is_empty() {
         ch.glow_at(c).append(&glow);
     }

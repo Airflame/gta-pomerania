@@ -7,6 +7,7 @@ mod daynight;
 mod geom;
 mod hud;
 mod landmarks;
+mod mielno;
 mod osm;
 mod props;
 mod render;
@@ -189,6 +190,8 @@ struct Game {
     clock: f32,
     /// time of day stands still (P)
     time_paused: bool,
+    /// the player is in the Mielno resort (for the welcome message)
+    in_resort: bool,
     /// test/demo inputs from the command line
     auto: (f32, f32),
 }
@@ -326,6 +329,14 @@ impl Game {
         let rate = daynight::MINUTES_PER_SECOND
             * if is_key_down(KeyCode::T) { daynight::FAST_FORWARD } else if self.time_paused { 0.0 } else { 1.0 };
         self.clock = (self.clock + dt * rate / 60.0).rem_euclid(24.0);
+        // welcome to the resort
+        let resort = mielno::zone(self.player_pos().0);
+        if resort > 0.6 && !self.in_resort {
+            self.in_resort = true;
+            self.message("Witamy w Mielnie! Między dwoma wodami");
+        } else if resort < 0.3 {
+            self.in_resort = false;
+        }
         if is_key_pressed(KeyCode::R) {
             if let Some(i) = self.player_idx() {
                 let p = self.vehicles[i].pos;
@@ -666,6 +677,9 @@ impl Game {
     fn draw_world(&mut self, eye: Vec3, target: Vec3) {
         let r = &mut self.renderer;
         r.set_time_of_day(self.clock);
+        // Mielno has a mood of its own: golden, saturated, warmer sunsets
+        mielno::mood(&mut r.env, mielno::zone(Vec2::new(eye.x, eye.z)));
+        r.fog_color = [r.env.sky_hor[0], r.env.sky_hor[1], r.env.sky_hor[2]];
         clear_background(Color::new(r.fog_color[0], r.fog_color[1], r.fog_color[2], 1.0));
         let aspect = screen_width() / screen_height().max(1.0);
         let proj = Mat4::perspective_rh_gl(62f32.to_radians(), aspect, 0.8, 3000.0);
@@ -758,7 +772,8 @@ impl Game {
         };
         let mut y = sh - 28.0;
         let dw = self.hud.measure(&district, 22.0);
-        self.hud.neon(&district, sw - dw - 26.0, y, 22.0, hud::CYAN);
+        let district_col = if mielno::in_resort(pp) { hud::SUNSET } else { hud::CYAN };
+        self.hud.neon(&district, sw - dw - 26.0, y, 22.0, district_col);
         y -= 36.0;
         if !street.is_empty() {
             let sw2 = self.hud.measure(&street, 34.0);
@@ -888,6 +903,7 @@ async fn main() {
         fps: 60.0,
         clock: args.time.unwrap_or(daynight::START_HOUR).rem_euclid(24.0),
         time_paused: false,
+        in_resort: false,
         auto: (args.throttle, args.steer),
     };
     game.vehicles.push(Vehicle {

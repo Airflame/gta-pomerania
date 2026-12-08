@@ -4,7 +4,7 @@
 use crate::geom::{self, Grid};
 use crate::osm::{MapData, Tags};
 use crate::render::{shade, v3, GpuMesh, MeshBuilder, Renderer, MAT_ADD, MAT_GLOW, MAT_TINT, MAT_WATER, MAT_WET};
-use crate::{buildings, campus, landmarks, props};
+use crate::{buildings, campus, landmarks, mielno, props};
 use macroquad::math::{Vec2, Vec3};
 use std::collections::HashMap;
 
@@ -274,6 +274,9 @@ fn street_lamps(ch: &mut Chunks, pts: &[Vec2], hw: f32, y: f32, spacing: f32, bo
     if total < spacing * 0.6 {
         return;
     }
+    // Mielno: gold double-globe lamps, closer together
+    let lux = mielno::in_resort(pts[pts.len() / 2]);
+    let spacing = if lux { spacing * 0.7 } else { spacing };
     let h = geom::hash01(pts[0].x, pts[0].y, 21);
     let col = if h < 0.42 { [255, 168, 80] } else if h < 0.66 { [255, 60, 170] } else if h < 0.86 { [60, 215, 255] } else { [180, 90, 255] };
     let pole_col = [44, 38, 58];
@@ -286,6 +289,12 @@ fn street_lamps(ch: &mut Chunks, pts: &[Vec2], hw: f32, y: f32, spacing: f32, bo
         let base = p + n * (hw + 0.7);
         let head = p + n * (hw - 1.1);
         let ph = 7.2;
+        if lux {
+            mielno::lamp(ch, base, head, p, d, n, hw, y);
+            s += spacing;
+            k += 1;
+            continue;
+        }
         {
             let mb = ch.at(base);
             mb.cuboid(v3(base, 0.0) - Vec3::new(0.11, 0.0, 0.11), v3(base, ph) + Vec3::new(0.11, 0.0, 0.11), pole_col, true);
@@ -308,7 +317,7 @@ fn street_lamps(ch: &mut Chunks, pts: &[Vec2], hw: f32, y: f32, spacing: f32, bo
 }
 
 /// A palm tree with a leaning, slightly curved trunk and drooping fronds.
-fn palm(mb: &mut MeshBuilder, p: Vec2, h01: f32, h02: f32) {
+pub(crate) fn palm(mb: &mut MeshBuilder, p: Vec2, h01: f32, h02: f32) {
     let height = 7.5 + h02 * 6.0;
     let la = h01 * std::f32::consts::TAU;
     let lean = Vec2::new(la.cos(), la.sin()) * (0.6 + h02 * 1.6);
@@ -433,7 +442,7 @@ fn dashed(ch: &mut Chunks, pts: &[Vec2], offset: f32, y: f32, dash: f32, gap: f3
     }
 }
 
-fn point_at(pts: &[Vec2], s: f32) -> (Vec2, Vec2) {
+pub(crate) fn point_at(pts: &[Vec2], s: f32) -> (Vec2, Vec2) {
     let mut acc = 0.0;
     for w in pts.windows(2) {
         let l = w[0].distance(w[1]);
@@ -546,6 +555,12 @@ pub fn build(data: &MapData, renderer: &Renderer) -> World {
                 continue;
             }
             road_count += 1;
+            let resort = mielno::in_resort(w.pts[w.pts.len() / 2]);
+            let col = match kind {
+                RoadKind::Pedestrian if resort => [232, 204, 178],
+                RoadKind::Foot if resort => [222, 196, 176],
+                _ => col,
+            };
             let mat = if matches!(kind, RoadKind::Major | RoadKind::Minor | RoadKind::Living | RoadKind::Service) { MAT_WET } else { MAT_TINT };
             ribbon(&mut ch, &w.pts, hw, y, col, true, mat);
             if matches!(kind, RoadKind::Major | RoadKind::Minor) && urban(w.pts[w.pts.len() / 2]) {
@@ -568,8 +583,9 @@ pub fn build(data: &MapData, renderer: &Renderer) -> World {
             }
             if kind == RoadKind::Major && hw >= 5.0 {
                 // edge lines
-                dashed(&mut ch, &w.pts, hw - 0.4, y + 0.04, 50.0, 0.01, [255, 70, 180], MAT_GLOW);
-                dashed(&mut ch, &w.pts, -(hw - 0.4), y + 0.04, 50.0, 0.01, [255, 70, 180], MAT_GLOW);
+                let edge = if resort { [255, 196, 70] } else { [255, 70, 180] };
+                dashed(&mut ch, &w.pts, hw - 0.4, y + 0.04, 50.0, 0.01, edge, MAT_GLOW);
+                dashed(&mut ch, &w.pts, -(hw - 0.4), y + 0.04, 50.0, 0.01, edge, MAT_GLOW);
             }
             let name = t.get("name").map(|n| {
                 *name_idx.entry(n.clone()).or_insert_with(|| {
@@ -735,7 +751,8 @@ pub fn build(data: &MapData, renderer: &Renderer) -> World {
                     if near_road(&segs, &seg_grid, p, 7.0) || in_building(p) {
                         continue;
                     }
-                    if parkish && geom::hash01(p.x, p.y, 9) < 0.45 {
+                    let palm_share = if mielno::in_resort(p) { 0.85 } else { 0.45 };
+                    if parkish && geom::hash01(p.x, p.y, 9) < palm_share {
                         palm(ch.at(p), p, geom::hash01(p.x, p.y, 3), geom::hash01(p.x, p.y, 4));
                     } else {
                         tree(ch.at(p), p, geom::hash01(p.x, p.y, 3), geom::hash01(p.x, p.y, 4));
@@ -759,7 +776,7 @@ pub fn build(data: &MapData, renderer: &Renderer) -> World {
     for p in &data.points {
         if p.tags.get("natural").map(|s| s == "tree").unwrap_or(false) && !near_road(&segs, &seg_grid, p.pos, 3.5) {
             let (h1, h2) = (geom::hash01(p.pos.x, p.pos.y, 3), geom::hash01(p.pos.x, p.pos.y, 4));
-            if geom::hash01(p.pos.x, p.pos.y, 9) < 0.7 {
+            if geom::hash01(p.pos.x, p.pos.y, 9) < 0.7 || mielno::in_resort(p.pos) {
                 palm(ch.at(p.pos), p.pos, h1, h2);
             } else {
                 tree(ch.at(p.pos), p.pos, h1, h2);
@@ -769,7 +786,16 @@ pub fn build(data: &MapData, renderer: &Renderer) -> World {
     }
 
     // street furniture, walls, piers, masts, boats, beach umbrellas
-    let prop_count = props::build(&mut ch, data, &segs, &seg_grid, &mut walls);
+    let mut prop_count = props::build(&mut ch, data, &segs, &seg_grid, &mut walls);
+
+    // Mielno: palms along the streets, the deptak, the set pieces and the beach
+    for w in &data.ways {
+        let Some((hw, _, _, kind)) = road_style(&w.tags) else { continue };
+        if matches!(kind, RoadKind::Major | RoadKind::Minor) && w.tags.get("tunnel").is_none() && w.pts.iter().any(|p| mielno::in_resort(*p)) {
+            tree_count += mielno::road_palms(&mut ch, &w.pts, hw, &|p| in_building(p) || near_road(&segs, &seg_grid, p, 2.6));
+        }
+    }
+    prop_count += mielno::build(&mut ch, data, &segs, &seg_grid, &mut walls, &in_building);
 
     // the Baltic Sea north of the coastline
     let sea_tris = props::sea(data);
@@ -861,7 +887,8 @@ pub fn build(data: &MapData, renderer: &Renderer) -> World {
                 "hamlet" | "locality" | "isolated_dwelling" => 500.0,
                 _ => continue,
             };
-            let in_koszalin = matches!(pl.as_str(), "suburb" | "quarter" | "neighbourhood") || p.tags.get("is_in:city").map(|c| c == "Koszalin").unwrap_or(false);
+            // (Unieście and the osiedla of Mielno are parts of Mielno, not of Koszalin)
+            let in_koszalin = (matches!(pl.as_str(), "suburb" | "quarter" | "neighbourhood") || p.tags.get("is_in:city").map(|c| c == "Koszalin").unwrap_or(false)) && !mielno::in_resort(p.pos);
             places.push(Place { pos: p.pos, name: name.clone(), radius, in_koszalin });
         }
     }

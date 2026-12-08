@@ -86,6 +86,42 @@ python scripts/fetch_tiles.py 3     # 3×3 tiles, merged into assets/koszalin.js
     or an onion-domed Orthodox church.
   * **Politechnika Koszalińska**, all three campuses, modelled from photographs and the university's own campus
     illustration on the real OSM footprints (see `src/campus.rs`)
+* **Politechnika Koszalińska**, all three campuses, modelled from photographs and the university's own campus
+  illustration on the real OSM footprints (see `src/campus.rs`):
+  * **Śniadeckich 2** (main campus, teleport key 4): the two 8-storey slabs on a red ground floor. The north slab (C)
+    has green-grey bands, a glazed stair shaft, antenna masts and the name in gold letters. The south slab (A) has a
+    gold-glazed stair strip. Between them is the dark-glass entrance pavilion B with the lit "POLITECHNIKA KOSZALIŃSKA"
+    sign over a blue "REKRUTACJA" board, fairy lights and a canopy. Behind them are the six pavilions D–I of the 2007–2012 expansion, in white,
+    timber and orange, with maroon roof bands, glazed corner stair towers and rooftop plant frames. They are joined
+    by glazed footbridges with diagonal timber trusses. Nearby are the sports hall (Hala Widowiskowo-Sportowa,
+    Śniadeckich 4), whose outward-leaning facade has a pattern of dark grey and red rectangles over a glazed ground
+    floor, and Władysław Hasior's "Płomienne ptaki" (1982), a row of blue birds on red wheeled carts on the
+    embankment.
+  * **Kwiatkowskiego 6E**: the 7-storey beige slab with a stacked glazed bay, gold lettering, white pilasters on
+    the gable and a white stair tower with antennas. It also has the 4-storey glazed wing with an orange end panel
+    and the 2-storey yellow annex with an orange band and an entrance portico under a blue glass canopy.
+  * **Racławicka 15–17**: buildings A, A1 (library, with a colonnade), B, B-C, C, D (with an external stair gallery),
+    E (with a roof lantern), H, J, L, M and W (with green fins). They are cream, with dark roofs and orange copings,
+    and have the storey counts shown in the university's illustration.
+  * The prefab blocks of Osiedle Śniadeckich get their pale yellow and peach paint.
+* **Mielno and Unieście** (see `src/mielno.rs`), the seaside resort on the spit between Jezioro Jamno and the Baltic,
+  have a look of their own: a flashy, over-the-top Polish beach resort, luxurious and a bit trashy. All of it is placed
+  from the OSM data:
+  * hotels and apartment blocks become marble-and-gold *apartamentowce*, with gold floor bands, glass balconies
+    with gold rails, a glowing gold crown, column porticos with a red carpet, rooftop infinity pools with LED rims,
+    glass penthouses and rooftop signs ("APARTAMENTY", "HOTEL *****", "PLATINUM", ...). Buildings under construction
+    get tower cranes and "APARTAMENTY PREMIUM" sales banners;
+  * holiday bungalows are candy-coloured with fairy lights along the eaves, plus the odd plastic flamingo on the lawn.
+    Shops and kiosks get loud signs (GOFRY, LODY, KEBAB, ZAPIEKANKI, ...) and giant ice creams or beer mugs on the roof;
+  * the streets have gold double-globe lamps, rows of palms with LED-wrapped trunks, warm marble paving, gold road
+    lines, billboards, and gold welcome arches where the main roads enter the town;
+  * the deptak (ul. Kościuszki and the promenades) has string lights across it and rows of stalls. Skwer Mieleńskich
+    Osadników has a Ferris wheel. The artworks on the deptak are gold: walruses in sunglasses (the *morsy*, Mielno's
+    winter sea bathers), the Queen of the Promenade and giant MIELNO letters;
+  * the beach is packed with *parawany* (striped windbreak screens), with WOPR lifeguard towers, tiki beach bars and
+    inflatable flamingos in the surf;
+  * inside the resort the colour grade turns golden, more saturated and warmer at sunset. The district name turns
+    gold, a welcome message appears as you arrive, and the resort's buildings are gold on the map.
 * **Street furniture and details** from OSM points and lines: traffic lights on the real junctions,
   bus shelters with lit adverts, benches, fountains with lit jets, memorials, city walls with battlements
   (Koszalin's medieval wall fragments), walls and hedges, and telecom masts. Ordinary mobile-phone masts are grey;
@@ -143,6 +179,7 @@ HUD with a dark neon map.
 | `src/world.rs` | builds the city: road ribbons, pavements, land use, trees, the sea, collision walls, road graph |
 | `src/buildings.rs` | generic buildings: style selection, facade styles, roofs, balconies, awnings, rooftop details |
 | `src/landmarks.rs` | hand-modelled landmarks (cathedral, town hall, chapel, amphitheatre, observation tower, churches) |
+| `src/mielno.rs` | the Mielno resort: zone and colour mood, restyled hotels, bungalows and kiosks, lamps and LED palms, the deptak, Ferris wheel, statues, billboards, arches and the beach |
 | `src/campus.rs` | Politechnika Koszalińska: the Śniadeckich, Kwiatkowskiego and Racławicka campuses, the sports hall, Hasior's "Płomienne ptaki" |
 | `src/props.rs` | street furniture, walls, piers, masts, boats, beach umbrellas, sea polygon from the coastline |
 | `src/daynight.rs` | day and night cycle: sun and moon path, sky palettes, colour grade and city lights by time of day |

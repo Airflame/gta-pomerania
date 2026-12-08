@@ -185,6 +185,7 @@ pub fn build(ch: &mut Chunks, data: &MapData, segs: &[RoadSeg], grid: &Grid, wal
             }
         } else if natural == "beach" {
             count += umbrellas(ch, a);
+            count += crate::mielno::beach(ch, a);
         }
     }
     count
@@ -489,6 +490,9 @@ fn umbrellas(ch: &mut Chunks, a: &Area) -> usize {
             (u, v) = (1.0 - u, 1.0 - v);
         }
         let p = t[0] + (t[1] - t[0]) * u + (t[2] - t[0]) * v;
+        if crate::mielno::in_resort(p) {
+            continue; // Mielno's beach gets parawany instead (mielno::beach)
+        }
         let h = geom::hash01(p.x, p.y, 62);
         let cols = [[255, 70, 160], [60, 210, 230], [255, 200, 70], [150, 90, 240], [255, 120, 60]];
         let col = cols[(h * 5.0) as usize % 5];
