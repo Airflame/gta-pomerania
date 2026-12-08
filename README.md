@@ -54,11 +54,28 @@ python scripts/fetch_tiles.py 3     # 3×3 tiles, merged into assets/koszalin.js
 | Mouse drag, wheel | look around, camera distance |
 | M | full map of Koszalin with street names (wheel: zoom, drag: pan) |
 | N | spawn a car in front of you |
+| J | spawn a plane in front of you |
 | R | put the car back on the nearest road |
 | 1–9, 0 | teleport: Rynek Staromiejski, Dworzec PKP, Amfiteatr, Politechnika (Śniadeckich campus), Góra Chełmska, Bałtycki Teatr Dramatyczny, Os. Unii Europejskiej, Katedra, Jamno, Mielno (Jezioro Jamno) |
 | T (hold) | fast-forward the time of day (one game hour per second, also while paused) |
 | P | pause / resume the passage of time |
 | H / F1 | help |
+
+### Flying
+
+Press J for a light prop plane, get in with F and take off along a straight street: open the throttle, and once
+past about 72 km/h pull up. Buildings and other structures are solid, so stay above the roofs; trees and street lamps
+are not. Touch down gently (wings level, nose not pointing down) or the landing is a hard one. You can only get out on
+the ground.
+
+| Key | Action |
+|---|---|
+| W / S | throttle up / down (S also brakes on the ground) |
+| A / D or ← / → | bank and turn (steer on the ground) |
+| Space / ↓ | pull up |
+| Shift / ↑ | push the nose down |
+
+The HUD shows the airspeed, the height above the ground and the throttle, and warns when the plane is about to stall.
 
 ## What is modelled from real data
 
@@ -97,7 +114,7 @@ HUD with a dark neon map.
 |---|---|
 | `src/osm.rs` | loads Overpass JSON, projects lat/lon to local metres, assembles multipolygons |
 | `src/geom.rs` | 2D geometry: triangulation (earcut), OBB, spatial hash grid |
-| `src/world.rs` | builds the city: road ribbons, pavements, land use, trees, the sea, collision walls, road graph |
+| `src/world.rs` | builds the city: road ribbons, pavements, land use, trees, the sea, collision walls, skyline for planes, road graph |
 | `src/buildings.rs` | generic buildings: style selection, facade styles, roofs, balconies, awnings, rooftop details |
 | `src/landmarks.rs` | hand-modelled landmarks (cathedral, town hall, chapel, amphitheatre, observation tower, churches) |
 | `src/mielno.rs` | the Mielno resort: zone and colour mood, restyled hotels, bungalows and kiosks, lamps and LED palms, the deptak, Ferris wheel, statues, billboards, arches and the beach |
@@ -105,7 +122,7 @@ HUD with a dark neon map.
 | `src/props.rs` | street furniture, walls, piers, masts, boats, beach umbrellas, sea polygon from the coastline |
 | `src/daynight.rs` | day and night cycle: sun and moon path, sky palettes, colour grade and city lights by time of day |
 | `src/render.rs` | miniquad renderer: sky shader, static GPU chunks, frustum culling, sky-coloured fog, colour grading, procedural windows and neon, reflective materials, additive glow pass |
-| `src/vehicle.rs` | car models, arcade driving physics, AI traffic |
+| `src/vehicle.rs` | car and plane models, arcade driving and flight physics, AI traffic |
 | `src/hud.rs` | map overview texture plus vector map for close zoom, minimap, full map with street labels, text |
 | `src/main.rs` | game loop, input, camera, traffic spawning |
 | `tools/pbf2json` | separate tool: converts an `.osm.pbf` extract into the game's Overpass-style JSON |
@@ -114,7 +131,8 @@ Debug flags for automated screenshots:
 `--screenshot out.png --frames 120 --at 3 --cam far --yaw 90 --zoom 4 --pitch 20 --throttle 1 --steer 0.3 --map --map-zoom 4`.
 `--at` uses the same numbers as the teleport keys (1–9, 0). `--pos 54.2628,16.0560` starts at the road nearest to a
 latitude and longitude. `--eye lat,lon,height --look lat,lon,height` fixes the camera anywhere, for close-ups.
-`--time 12` or `--time 21:30` sets the starting time of day.
+`--time 12` or `--time 21:30` sets the starting time of day. `--fly 120` starts in a plane flying 120 m up
+(`--fly 0`: parked on the road; `--throttle` then opens the throttle).
 
 ## Licence of the data
 

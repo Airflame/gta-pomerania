@@ -16,7 +16,7 @@ mod world;
 
 use macroquad::prelude::*;
 use render::{GpuMesh, Renderer};
-use vehicle::{forward, lerp_angle, Ai, Input, Kind, Vehicle, KINDS};
+use vehicle::{forward, lerp_angle, Ai, FlyEvent, FlyInput, Input, Kind, Vehicle, KINDS};
 use world::World;
 
 const LANDMARKS: [(&str, f64, f64); 10] = [
@@ -68,6 +68,8 @@ struct Cam {
     mode: CamMode,
     eye: Vec3,
     zoom: f32,
+    /// where the followed vehicle was last frame (the eye moves with planes before smoothing)
+    base: Vec3,
 }
 
 struct Args {
@@ -89,6 +91,8 @@ struct Args {
     look: Option<(f64, f64, f32)>,
     /// time of day in hours
     time: Option<f32>,
+    /// start in a plane flying at this height
+    fly: Option<f32>,
 }
 
 fn parse_point(s: &str) -> Option<(f64, f64, f32)> {
@@ -105,7 +109,7 @@ fn parse_time(s: &str) -> Option<f32> {
 }
 
 fn parse_args() -> Args {
-    let mut a = Args { screenshot: None, frames: 90, at: None, map: false, map_zoom: 1.0, cam: None, yaw: None, throttle: 0.0, steer: 0.0, zoom: 1.0, pitch: None, pos: None, eye: None, look: None, time: None };
+    let mut a = Args { screenshot: None, frames: 90, at: None, map: false, map_zoom: 1.0, cam: None, yaw: None, throttle: 0.0, steer: 0.0, zoom: 1.0, pitch: None, pos: None, eye: None, look: None, time: None, fly: None };
     let v: Vec<String> = std::env::args().collect();
     let mut i = 1;
     while i < v.len() {
@@ -130,6 +134,7 @@ fn parse_args() -> Args {
             "--eye" => { a.eye = next.as_deref().and_then(parse_point); i += 1; }
             "--look" => { a.look = next.as_deref().and_then(parse_point); i += 1; }
             "--time" => { a.time = next.and_then(|s| parse_time(&s)); i += 1; }
+            "--fly" => { a.fly = next.and_then(|s| s.parse().ok()); i += 1; }
             "--zoom" => { a.zoom = next.and_then(|s| s.parse().ok()).unwrap_or(1.0); i += 1; }
             "--pitch" => { a.pitch = next.and_then(|s| s.parse::<f32>().ok()).map(|d| d.to_radians()); i += 1; }
             "--cam" => {
@@ -176,6 +181,8 @@ struct Game {
     /// additive light per vehicle kind (beams, tail glow, underglow)
     glow_models: Vec<GpuMesh>,
     person: GpuMesh,
+    propeller: GpuMesh,
+    plane_shadow: GpuMesh,
     vehicles: Vec<Vehicle>,
     foot: Option<Foot>,
     cam: Cam,
@@ -248,6 +255,9 @@ impl Game {
             v.heading = heading;
             v.vel = Vec2::ZERO;
             v.steer = 0.0;
+            if let Some(fl) = v.flight.as_mut() {
+                fl.ground();
+            }
         }
         self.cam.yaw = heading;
         self.message(format!("Teleport: {name}"));
@@ -260,6 +270,7 @@ impl Game {
                 .vehicles
                 .iter()
                 .enumerate()
+                .filter(|(_, v)| v.alt() < vehicle::AIRBORNE)
                 .map(|(i, v)| (i, v.pos.distance(f.pos) - v.kind.spec().length * 0.5))
                 .filter(|(_, d)| *d < 3.5)
                 .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
@@ -281,9 +292,16 @@ impl Game {
             }
         } else if let Some(i) = self.player_idx() {
             let v = &mut self.vehicles[i];
+            if v.alt() > 0.5 {
+                self.message("Land first to get out!");
+                return;
+            }
             if v.speed().abs() > 6.0 {
                 self.message("Slow down to get out!");
                 return;
+            }
+            if let Some(fl) = v.flight.as_mut() {
+                fl.throttle = 0.0;
             }
             v.is_player = false;
             v.parked_time = 0.0;
@@ -339,38 +357,20 @@ impl Game {
         }
         if is_key_pressed(KeyCode::R) {
             if let Some(i) = self.player_idx() {
-                let p = self.vehicles[i].pos;
-                if let Some(n) = self.world.nearest_node(p) {
-                    let node = &self.world.nodes[n as usize];
-                    let v = &mut self.vehicles[i];
-                    v.pos = node.pos;
-                    v.vel = Vec2::ZERO;
-                    if let Some(e) = node.edges.first() {
-                        let d = self.world.nodes[e.to as usize].pos - node.pos;
-                        v.heading = d.y.atan2(d.x);
-                    }
+                if self.reset_to_road(i) {
                     self.message("Vehicle reset to the nearest road");
                 }
             }
         }
         if is_key_pressed(KeyCode::N) {
             // spawn a fresh car next to the player
-            let (p, h) = self.player_pos();
             let kind = KINDS[macroquad::rand::gen_range(0, 3)];
-            let fwd = forward(h);
-            self.vehicles.push(Vehicle {
-                kind,
-                pos: p + fwd * 7.0,
-                heading: h,
-                vel: Vec2::ZERO,
-                steer: 0.0,
-                color: vehicle::random_color(kind),
-                glow: vehicle::random_glow(),
-                ai: None,
-                is_player: false,
-                parked_time: 0.0,
-            });
+            self.spawn_in_front(kind, 7.0);
             self.message("A car appeared in front of you (F to get in)");
+        }
+        if is_key_pressed(KeyCode::J) {
+            self.spawn_in_front(Kind::Plane, 10.0);
+            self.message("A plane appeared in front of you (F to get in, H for flight controls)");
         }
 
         // ---------------- mouse: camera orbit / map pan / zoom
@@ -415,7 +415,7 @@ impl Game {
             }
             self.world.collide_circle(&mut f.pos, 0.35);
             // push away from vehicles
-            for v in &self.vehicles {
+            for v in self.vehicles.iter().filter(|v| v.alt() < vehicle::AIRBORNE) {
                 for c in v.circles() {
                     let d = f.pos - c;
                     let r = v.radius() + 0.35;
@@ -432,21 +432,57 @@ impl Game {
             handbrake: is_key_down(KeyCode::Space),
         };
         let idle = Input { throttle: 0.0, brake: 0.0, steer: 0.0, handbrake: false };
+        // planes: W / S throttle, A / D bank, Space or Down pull up, Shift or Up push the nose down
+        let key = |k| is_key_down(k) as i32 as f32;
+        let fly = FlyInput {
+            throttle: (key(KeyCode::W) - key(KeyCode::S) + self.auto.0).clamp(-1.0, 1.0),
+            pitch: (key(KeyCode::Space).max(key(KeyCode::Down)) - key(KeyCode::LeftShift).max(key(KeyCode::RightShift)).max(key(KeyCode::Up))),
+            roll: ((right as i32 - left as i32) as f32 + self.auto.1).clamp(-1.0, 1.0),
+            brake: is_key_down(KeyCode::S),
+        };
+        let fly_idle = FlyInput { throttle: 0.0, pitch: 0.0, roll: 0.0, brake: true };
 
-        // ---------------- vehicles physics (player and free/parked cars)
-        for v in self.vehicles.iter_mut().filter(|v| v.ai.is_none()) {
-            let i = if v.is_player { &inp } else { &idle };
+        // ---------------- vehicles physics (player and free/parked cars and planes)
+        let mut event = FlyEvent::None;
+        let mut crashed = None;
+        for (k, v) in self.vehicles.iter_mut().enumerate().filter(|(_, v)| v.ai.is_none()) {
             let steps = ((v.vel.length() * dt / 0.25).ceil() as usize).clamp(1, 10);
-            for _ in 0..steps {
-                v.physics(i, dt / steps as f32, &self.world);
+            if v.flight.is_some() {
+                let i = if v.is_player { &fly } else { &fly_idle };
+                for _ in 0..steps {
+                    let e = v.fly(i, dt / steps as f32, &self.world);
+                    if e == FlyEvent::Crash {
+                        crashed = Some(k);
+                    }
+                    if v.is_player && e != FlyEvent::None {
+                        event = e;
+                    }
+                    if e == FlyEvent::Crash {
+                        break;
+                    }
+                }
+            } else {
+                let i = if v.is_player { &inp } else { &idle };
+                for _ in 0..steps {
+                    v.physics(i, dt / steps as f32, &self.world);
+                }
             }
             if !v.is_player {
                 v.parked_time += dt;
             }
         }
+        if let Some(k) = crashed {
+            self.reset_to_road(k);
+        }
+        match event {
+            FlyEvent::HardLanding => self.message("Hard landing!"),
+            FlyEvent::HitWall => self.message("Crashed into a building!"),
+            FlyEvent::Crash => self.message("Crash! The plane was towed to the nearest road"),
+            _ => {}
+        }
 
         // ---------------- AI traffic
-        let snapshot: Vec<(Vec2, Vec2, bool)> = self.vehicles.iter().map(|v| (v.pos, forward(v.heading), v.ai.is_some())).collect();
+        let snapshot: Vec<(Vec2, Vec2, bool)> = self.vehicles.iter().map(|v| (v.pos, forward(v.heading), v.alt() < vehicle::AIRBORNE)).collect();
         let foot_pos = self.foot.as_ref().map(|f| f.pos);
         for i in 0..self.vehicles.len() {
             if self.vehicles[i].ai.is_none() {
@@ -472,8 +508,8 @@ impl Game {
                     blocked = true;
                 }
             };
-            for (j, (p, f, _)) in snapshot.iter().enumerate() {
-                if j != i {
+            for (j, (p, f, grounded)) in snapshot.iter().enumerate() {
+                if j != i && *grounded {
                     check(*p, Some(*f));
                 }
             }
@@ -489,6 +525,9 @@ impl Game {
             for j in (i + 1)..n {
                 let (a_ai, b_ai) = (self.vehicles[i].ai.is_some(), self.vehicles[j].ai.is_some());
                 if a_ai && b_ai {
+                    continue;
+                }
+                if self.vehicles[i].alt() >= vehicle::AIRBORNE || self.vehicles[j].alt() >= vehicle::AIRBORNE {
                     continue;
                 }
                 if self.vehicles[i].pos.distance_squared(self.vehicles[j].pos) > 225.0 {
@@ -564,6 +603,30 @@ impl Game {
         }
     }
 
+    /// Parks a new vehicle `dist` metres in front of the player.
+    fn spawn_in_front(&mut self, kind: Kind, dist: f32) {
+        let (p, h) = self.player_pos();
+        let color = vehicle::random_color(kind);
+        self.vehicles.push(Vehicle::new(kind, p + forward(h) * dist, h, color, vehicle::random_glow()));
+    }
+
+    /// Puts vehicle `i` back on the nearest road node, stopped (and landed).
+    fn reset_to_road(&mut self, i: usize) -> bool {
+        let Some(n) = self.world.nearest_node(self.vehicles[i].pos) else { return false };
+        let node = &self.world.nodes[n as usize];
+        let v = &mut self.vehicles[i];
+        v.pos = node.pos;
+        v.vel = Vec2::ZERO;
+        if let Some(e) = node.edges.first() {
+            let d = self.world.nodes[e.to as usize].pos - node.pos;
+            v.heading = d.y.atan2(d.x);
+        }
+        if let Some(f) = v.flight.as_mut() {
+            f.ground();
+        }
+        true
+    }
+
     fn spawn_traffic(&mut self, around: Vec2, min_d: f32) {
         let w = &self.world;
         let mut cands = Vec::new();
@@ -589,21 +652,13 @@ impl Game {
         }
         let kind = vehicle::random_kind();
         let speed = edge.speed * 0.6;
-        self.vehicles.push(Vehicle {
-            kind,
-            pos,
-            heading: d.y.atan2(d.x),
-            vel: Vec2::ZERO,
-            steer: 0.0,
-            color: vehicle::random_color(kind),
-            glow: vehicle::random_glow(),
-            ai: Some(Ai { from, edge: e, next: None, s: 0.0, speed, stuck: 0.0 }),
-            is_player: false,
-            parked_time: 0.0,
-        });
+        let mut v = Vehicle::new(kind, pos, d.y.atan2(d.x), vehicle::random_color(kind), vehicle::random_glow());
+        v.ai = Some(Ai { from, edge: e, next: None, s: 0.0, speed, stuck: 0.0 });
+        self.vehicles.push(v);
     }
 
-    fn update_camera(&mut self, dt: f32) -> (Vec3, Vec3) {
+    /// Returns the eye, the target and the up direction.
+    fn update_camera(&mut self, dt: f32) -> (Vec3, Vec3, Vec3) {
         let (p, h, len, speed) = if let Some(f) = &self.foot {
             (f.pos, f.heading, 1.0, 0.0)
         } else if let Some(i) = self.player_idx() {
@@ -612,13 +667,28 @@ impl Game {
         } else {
             (Vec2::ZERO, 0.0, 4.0, 0.0)
         };
+        // in a plane: its model transform, height and pitch
+        let plane = self.foot.is_none().then(|| self.player_idx()).flatten().and_then(|i| {
+            let v = &self.vehicles[i];
+            v.flight.as_ref().map(|f| (v.transform(), f.alt, f.pitch))
+        });
+        let (alt, fpitch) = plane.map(|(_, a, p)| (a, p)).unwrap_or((0.0, 0.0));
         // follow heading (reverse: keep looking forward)
         let follow = if self.foot.is_some() { 5.0 } else if speed.abs() > 0.5 { 3.5 } else { 1.0 };
         self.cam.yaw = lerp_angle(self.cam.yaw, h, (follow * dt).min(1.0));
         let yaw = self.cam.yaw + self.cam.orbit;
         let f3 = Vec3::new(yaw.cos(), 0.0, yaw.sin());
-        let base = Vec3::new(p.x, 0.0, p.y);
+        let base = Vec3::new(p.x, alt, p.y);
+        // a flying plane drags the eye along before smoothing (so it does not trail far behind)
+        if plane.is_some() {
+            self.cam.eye += base - self.cam.base;
+        }
+        self.cam.base = base;
+        // chase cameras tilt with the plane's climb or dive
+        let pp = fpitch * 0.85;
+        let fd = Vec3::new(yaw.cos() * pp.cos(), pp.sin(), yaw.sin() * pp.cos());
         let z = self.cam.zoom;
+        let mut up = Vec3::Y;
         let (eye, target) = match self.cam.mode {
             CamMode::Chase | CamMode::Far => {
                 let (dist, height) = if self.foot.is_some() {
@@ -630,9 +700,17 @@ impl Game {
                 };
                 let dist = dist * z;
                 let pitch = self.cam.pitch;
-                let eye = base - f3 * dist * pitch.cos() + Vec3::Y * (height + dist * pitch.sin().max(0.0) * 0.9);
-                let tgt = base + Vec3::Y * (if self.foot.is_some() { 1.6 } else { 1.3 }) + f3 * 2.0;
+                let eye = base - fd * dist * pitch.cos() + Vec3::Y * (height + dist * pitch.sin().max(0.0) * 0.9);
+                let tgt = base + Vec3::Y * (if self.foot.is_some() { 1.6 } else { 1.3 }) + fd * 2.0;
                 (eye, tgt)
+            }
+            CamMode::Hood if plane.is_some() => {
+                // cockpit: above the cowling, looking along the nose; the horizon rolls
+                let m = plane.unwrap().0;
+                let eye = m.transform_point3(Vec3::new(2.1, 2.75, 0.0));
+                let look = m.transform_vector3(Vec3::new(self.cam.orbit.cos(), -0.03, self.cam.orbit.sin()));
+                up = m.transform_vector3(Vec3::Y);
+                (eye, eye + look * 10.0)
             }
             CamMode::Hood => {
                 let ff = Vec3::new(h.cos(), 0.0, h.sin());
@@ -671,19 +749,23 @@ impl Game {
             eye
         };
         self.cam.eye = eye;
-        (eye, target)
+        (eye, target, up)
     }
 
-    fn draw_world(&mut self, eye: Vec3, target: Vec3) {
+    fn draw_world(&mut self, eye: Vec3, target: Vec3, up: Vec3) {
         let r = &mut self.renderer;
         r.set_time_of_day(self.clock);
         // Mielno has a mood of its own: golden, saturated, warmer sunsets
         mielno::mood(&mut r.env, mielno::zone(Vec2::new(eye.x, eye.z)));
         r.fog_color = [r.env.sky_hor[0], r.env.sky_hor[1], r.env.sky_hor[2]];
+        // see further from up high (unchanged at street level)
+        let h = (eye.y - 20.0).max(0.0);
+        r.fog_start = 220.0 + h * 0.8;
+        r.fog_end = (1100.0 + h * 1.2).min(2400.0);
         clear_background(Color::new(r.fog_color[0], r.fog_color[1], r.fog_color[2], 1.0));
         let aspect = screen_width() / screen_height().max(1.0);
         let proj = Mat4::perspective_rh_gl(62f32.to_radians(), aspect, 0.8, 3000.0);
-        let view = Mat4::look_at_rh(eye, target, Vec3::Y);
+        let view = Mat4::look_at_rh(eye, target, up);
         r.view_proj = proj * view;
         r.cam_pos = eye;
         r.time = get_time() as f32;
@@ -702,8 +784,20 @@ impl Game {
             if v.pos.distance(Vec2::new(eye.x, eye.z)) > r.fog_end {
                 continue;
             }
-            let m = Mat4::from_rotation_translation(Quat::from_rotation_y(-v.heading), Vec3::new(v.pos.x, 0.36, v.pos.y));
+            let m = v.transform();
             r.draw(&self.models[v.kind.index()], m, v.color);
+            if let Some(f) = &v.flight {
+                r.draw(&self.propeller, m * Mat4::from_translation(vehicle::PROP_HUB) * Mat4::from_rotation_x(f.prop), [1.0; 3]);
+                // shadow straight below, squashed by the pitch and the bank
+                if f.alt > 0.3 && f.alt < 150.0 {
+                    let s = Mat4::from_scale_rotation_translation(
+                        Vec3::new(f.pitch.cos(), 1.0, f.roll.cos()),
+                        Quat::from_rotation_y(-v.heading),
+                        Vec3::new(v.pos.x, 0.42, v.pos.y),
+                    );
+                    r.draw(&self.plane_shadow, s, [1.0; 3]);
+                }
+            }
         }
         if let Some(f) = &self.foot {
             let bob = (f.phase).sin().abs() * 0.06;
@@ -721,8 +815,7 @@ impl Game {
             if v.pos.distance(Vec2::new(eye.x, eye.z)) > r.fog_end {
                 continue;
             }
-            let m = Mat4::from_rotation_translation(Quat::from_rotation_y(-v.heading), Vec3::new(v.pos.x, 0.36, v.pos.y));
-            r.draw(&self.glow_models[v.kind.index()], m, v.glow);
+            r.draw(&self.glow_models[v.kind.index()], v.transform(), v.glow);
         }
         r.end();
     }
@@ -783,7 +876,9 @@ impl Game {
         // speedometer
         if let Some(i) = self.player_idx() {
             let v = &self.vehicles[i];
-            let kmh = (v.speed() * 3.6).abs();
+            // planes show the airspeed
+            let speed = v.flight.as_ref().map(|f| f.speed).unwrap_or(v.speed());
+            let kmh = (speed * 3.6).abs();
             let s = format!("{kmh:.0}");
             let w = self.hud.measure(&s, 68.0);
             self.hud.neon(&s, sw - w - 96.0, y, 68.0, hud::CYAN);
@@ -791,6 +886,15 @@ impl Game {
             let name = v.kind.spec().name;
             let w = self.hud.measure(name, 18.0);
             self.hud.neon(name, sw - w - 26.0, y - 68.0, 18.0, hud::LAVENDER);
+            if let Some(f) = &v.flight {
+                let s = format!("ALT {:.0} m   THR {:.0}%", f.alt, f.throttle * 100.0);
+                let w = self.hud.measure(&s, 22.0);
+                self.hud.neon(&s, sw - w - 26.0, y - 96.0, 22.0, hud::CYAN);
+                if f.alt > 0.0 && f.speed < vehicle::STALL_SPEED * 1.1 && (get_time() * 3.0).fract() < 0.6 {
+                    let w = self.hud.measure("STALL", 26.0);
+                    self.hud.neon("STALL", sw - w - 26.0, y - 128.0, 26.0, hud::PINK);
+                }
+            }
         } else {
             let s = "on foot - press F near a car to get in";
             let w = self.hud.measure(s, 20.0);
@@ -814,11 +918,16 @@ impl Game {
                 "V / C           camera mode     mouse drag: look around",
                 "Mouse wheel     camera distance",
                 "M               map of Koszalin",
-                "N               spawn a car in front of you",
+                "N / J           spawn a car / a plane in front of you",
                 "R               reset car to the nearest road",
                 "T (hold) / P    fast-forward / pause the time of day",
                 "1-0             teleport: Rynek, Dworzec PKP, Amfiteatr, Politechnika,",
                 "                Góra Chełmska, Teatr, Os. Unii Eur., Katedra, Jamno, Mielno",
+                "FLYING",
+                "W / S           throttle up / down (S also brakes on the ground)",
+                "A / D           bank and turn (steer on the ground)",
+                "Space / Down    pull up (take off above 72 km/h)",
+                "Shift / Up      push the nose down",
             ];
             let bw = 640.0;
             let bh = lines.len() as f32 * 26.0 + 30.0;
@@ -826,7 +935,7 @@ impl Game {
             draw_rectangle(bx, by, bw, bh, Color::from_rgba(18, 6, 36, 225));
             hud::neon_rect(bx, by, bw, bh, hud::PINK);
             for (i, l) in lines.iter().enumerate() {
-                if i == 0 {
+                if i == 0 || *l == "FLYING" {
                     self.hud.neon(l, bx + 24.0, by + 36.0, 21.0, hud::CYAN);
                 } else {
                     self.hud.text(l, bx + 24.0, by + 36.0 + i as f32 * 26.0, 19.0, Color::from_rgba(245, 235, 255, 255));
@@ -883,6 +992,8 @@ async fn main() {
     let models = KINDS.iter().map(|k| vehicle::build_model(*k, &renderer)).collect();
     let glow_models = KINDS.iter().map(|k| vehicle::build_glow(*k, &renderer)).collect();
     let person = vehicle::build_person(&renderer);
+    let propeller = vehicle::build_propeller(&renderer);
+    let plane_shadow = vehicle::build_plane_shadow(&renderer);
 
     let mut game = Game {
         world,
@@ -891,9 +1002,11 @@ async fn main() {
         models,
         glow_models,
         person,
+        propeller,
+        plane_shadow,
         vehicles: Vec::new(),
         foot: None,
-        cam: Cam { yaw: 0.0, orbit: 0.0, pitch: args.pitch.unwrap_or(0.12), mode: args.cam.unwrap_or(CamMode::Chase), eye: Vec3::ZERO, zoom: args.zoom },
+        cam: Cam { yaw: 0.0, orbit: 0.0, pitch: args.pitch.unwrap_or(0.12), mode: args.cam.unwrap_or(CamMode::Chase), eye: Vec3::ZERO, zoom: args.zoom, base: Vec3::ZERO },
         show_map: args.map,
         map_zoom: args.map_zoom,
         map_pan: Vec2::ZERO,
@@ -906,18 +1019,10 @@ async fn main() {
         in_resort: false,
         auto: (args.throttle, args.steer),
     };
-    game.vehicles.push(Vehicle {
-        kind: Kind::Hatchback,
-        pos: Vec2::ZERO,
-        heading: 0.0,
-        vel: Vec2::ZERO,
-        steer: 0.0,
-        color: [1.0, 0.36, 0.66],
-        glow: [0.1, 0.9, 1.0],
-        ai: None,
-        is_player: true,
-        parked_time: 0.0,
-    });
+    let kind = if args.fly.is_some() { Kind::Plane } else { Kind::Hatchback };
+    let mut car = Vehicle::new(kind, Vec2::ZERO, 0.0, [1.0, 0.36, 0.66], [0.1, 0.9, 1.0]);
+    car.is_player = true;
+    game.vehicles.push(car);
     game.teleport(args.at.unwrap_or(0).min(LANDMARKS.len() - 1));
     if let Some((lat, lon)) = args.pos {
         game.teleport_to("position", osm::project(lat, lon));
@@ -928,8 +1033,17 @@ async fn main() {
         }
         game.cam.yaw = y;
     }
+    if let (Some(alt), Some(i)) = (args.fly, game.player_idx()) {
+        let v = &mut game.vehicles[i];
+        if let Some(f) = v.flight.as_mut() {
+            f.alt = alt.max(0.0);
+            f.speed = if f.alt > 0.0 { 50.0 } else { 0.0 };
+            f.throttle = 0.6;
+            v.vel = forward(v.heading) * f.speed;
+        }
+    }
     game.message("Welcome to Koszalin! Press H for controls.");
-    let (eye, _) = game.update_camera(1.0);
+    let (eye, _, _) = game.update_camera(1.0);
     game.cam.eye = eye;
 
     let mut frame = 0u32;
@@ -937,15 +1051,15 @@ async fn main() {
         let dt = get_frame_time().min(1.0 / 20.0);
         game.fps = game.fps * 0.95 + (1.0 / get_frame_time().max(1e-4)) * 0.05;
         game.update(dt);
-        let (eye, target) = game.update_camera(dt);
-        let (eye, target) = match (args.eye, args.look) {
+        let (eye, target, up) = game.update_camera(dt);
+        let (eye, target, up) = match (args.eye, args.look) {
             (Some(e), Some(l)) => {
                 let (pe, pl) = (osm::project(e.0, e.1), osm::project(l.0, l.1));
-                (Vec3::new(pe.x, e.2, pe.y), Vec3::new(pl.x, l.2, pl.y))
+                (Vec3::new(pe.x, e.2, pe.y), Vec3::new(pl.x, l.2, pl.y), Vec3::Y)
             }
-            _ => (eye, target),
+            _ => (eye, target, up),
         };
-        game.draw_world(eye, target);
+        game.draw_world(eye, target, up);
         game.draw_hud();
 
         frame += 1;
