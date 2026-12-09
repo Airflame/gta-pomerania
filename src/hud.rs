@@ -1,7 +1,8 @@
 //! 2D overlay: map texture (prerendered once), minimap, full-screen map and HUD text.
 
 use crate::render::{GpuMesh, MeshBuilder, Renderer, MAT_GLOW};
-use crate::world::{RoadKind, World};
+use crate::text_cache::{key, TextCache};
+use crate::world::{MapLine, RoadKind, World};
 use macroquad::prelude::*;
 
 pub struct Hud {
@@ -17,6 +18,8 @@ pub struct Hud {
     vec_layers: Vec<GpuMesh>,
     /// building outlines (only drawn at high zoom)
     vec_outlines: Option<GpuMesh>,
+    /// HUD strings drawn as single textures (see `text_cache`)
+    cache: TextCache,
 }
 
 const MAP_RES: u32 = 4096;
@@ -42,6 +45,20 @@ pub fn glow_text(s: &str, x: f32, y: f32, size: f32, col: Color, font: Option<&F
     }
     let core = Color::new(col.r * 0.45 + 0.55, col.g * 0.45 + 0.55, col.b * 0.45 + 0.55, col.a);
     draw_text_ex(s, x, y, TextParams { color: core, ..params });
+}
+
+/// A colour as hashable bits.
+fn color_bits(c: Color) -> [u32; 4] {
+    [c.r, c.g, c.b, c.a].map(f32::to_bits)
+}
+
+/// Area around the text origin that `glow_text` draws into (with room for glyphs that
+/// overhang their advance, as in the script font).
+fn glow_bounds(s: &str, size: f32, font: Option<&Font>) -> Rect {
+    let d = measure_text(s, font, size as u16, 1.0);
+    let halo = (size * 0.07).clamp(1.5, 4.0) * 1.6 + 3.0;
+    let slack = size * 0.3;
+    Rect::new(-halo - slack, -d.offset_y - halo, d.width + 2.0 * (halo + slack), d.height + 2.0 * halo)
 }
 
 /// Rectangle outline drawn as a glowing neon tube.
@@ -109,7 +126,9 @@ fn line_quad(mb: &mut MeshBuilder, a: Vec2, b: Vec2, w: f32, col: [u8; 3]) {
     mb.flat_quad(a - e - n, b + e - n, b + e + n, a - e + n, 0.0, col);
 }
 
-fn build_vector_map(world: &World, r: &Renderer, map_min: Vec2, size: f32) -> (Vec<GpuMesh>, Option<GpuMesh>) {
+/// The layers of the vector map (background, areas and buildings, road casings, road fills)
+/// and the building outlines, which go between the areas and the roads.
+fn vector_map(world: &World, map_min: Vec2, size: f32) -> (Vec<MeshBuilder>, MeshBuilder) {
     let mut layers = Vec::new();
     let mut bg = MeshBuilder::new();
     let (a, b) = (map_min - Vec2::splat(5000.0), map_min + Vec2::splat(size + 5000.0));
@@ -121,13 +140,11 @@ fn build_vector_map(world: &World, r: &Renderer, map_min: Vec2, size: f32) -> (V
         areas.tri(Vec3::new(t[0].x, 0.0, t[0].y), Vec3::new(t[1].x, 0.0, t[1].y), Vec3::new(t[2].x, 0.0, t[2].y), *c);
     }
     layers.push(areas);
-    let mut lines: Vec<&(Vec2, Vec2, f32, [u8; 3])> = world.map2d.lines.iter().collect();
-    lines.sort_by(|a, b| a.2.partial_cmp(&b.2).unwrap());
     let mut casing = MeshBuilder::new();
     let mut fill = MeshBuilder::new();
-    for (a, b, w, c) in lines {
-        line_quad(&mut casing, *a, *b, w + 1.6, MAP_CASING);
-        line_quad(&mut fill, *a, *b, *w, *c);
+    for l in lines_by_width(world) {
+        line_quad(&mut casing, l.a, l.b, l.width + 1.6, MAP_CASING);
+        line_quad(&mut fill, l.a, l.b, l.width, l.col);
     }
     layers.push(casing);
     layers.push(fill);
@@ -141,9 +158,35 @@ fn build_vector_map(world: &World, r: &Renderer, map_min: Vec2, size: f32) -> (V
             v.col[3] = MAT_GLOW;
         }
     }
-    let gpu: Vec<GpuMesh> = layers.iter().filter_map(|m| r.upload(m)).collect();
-    // outlines go between the areas/buildings layer and the roads
-    (gpu, r.upload(&outl))
+    (layers, outl)
+}
+
+/// The whole map drawn into a texture, `size` metres around `center` (for the minimap and the
+/// zoomed-out map). Returns the texture and its render target.
+fn raster_map(world: &World, center: Vec2, size: f32) -> (Texture2D, RenderTarget) {
+    let rt = render_target(MAP_RES, MAP_RES);
+    rt.texture.set_filter(FilterMode::Linear);
+    set_camera(&Camera2D { target: center, zoom: vec2(2.0 / size, 2.0 / size), render_target: Some(rt.clone()), ..Default::default() });
+    clear_background(rgb(MAP_BG));
+    for (t, c) in &world.map2d.tris {
+        draw_triangle(t[0], t[1], t[2], rgb(*c));
+    }
+    // minor roads first, major last; dark outlines, then the fill
+    let lines = lines_by_width(world);
+    let px = size / MAP_RES as f32;
+    for l in &lines {
+        let w = l.width.max(px * 1.6);
+        draw_line(l.a.x, l.a.y, l.b.x, l.b.y, w + px * 1.4, rgb(MAP_CASING));
+    }
+    for l in &lines {
+        let w = l.width.max(px * 1.6);
+        draw_line(l.a.x, l.a.y, l.b.x, l.b.y, w, rgb(l.col));
+        draw_circle(l.a.x, l.a.y, w * 0.5, rgb(l.col));
+    }
+    set_default_camera();
+    // execute the queued map draw calls now (a later clear_background would discard them)
+    unsafe { get_internal_gl().flush() };
+    (rt.texture.clone(), rt)
 }
 
 /// Clip-space matrix for a top-down map: world (x, z) centred at `c`, `k` px per metre,
@@ -158,6 +201,20 @@ fn map_mvp(c: Vec2, k: f32, vw: f32, vh: f32) -> Mat4 {
     )
 }
 
+/// Where a vehicle is and which way it faces (radians, see `arrow`).
+#[derive(Clone, Copy)]
+pub struct Pose {
+    pub pos: Vec2,
+    pub heading: f32,
+}
+
+/// The lines of the map, narrowest first (major roads are drawn over minor ones).
+fn lines_by_width(world: &World) -> Vec<MapLine> {
+    let mut lines = world.map2d.lines.clone();
+    lines.sort_by(|a, b| a.width.total_cmp(&b.width));
+    lines
+}
+
 fn rgb(c: [u8; 3]) -> Color {
     Color::from_rgba(c[0], c[1], c[2], 255)
 }
@@ -167,53 +224,36 @@ impl Hud {
         let size = (world.max - world.min).max_element() + 400.0;
         let center = (world.min + world.max) * 0.5;
         let map_min = center - Vec2::splat(size * 0.5);
-        let rt = render_target(MAP_RES, MAP_RES);
-        rt.texture.set_filter(FilterMode::Linear);
-        set_camera(&Camera2D {
-            target: center,
-            zoom: vec2(2.0 / size, 2.0 / size),
-            render_target: Some(rt.clone()),
-            ..Default::default()
-        });
-        clear_background(rgb(MAP_BG));
-        for (t, c) in &world.map2d.tris {
-            draw_triangle(t[0], t[1], t[2], rgb(*c));
-        }
-        // draw minor roads first, major last
-        let mut lines: Vec<&(Vec2, Vec2, f32, [u8; 3])> = world.map2d.lines.iter().collect();
-        lines.sort_by(|a, b| a.2.partial_cmp(&b.2).unwrap());
-        let px = size / MAP_RES as f32;
-        for (a, b, w, _) in lines {
-            // dark outline then fill
-            let w = w.max(px * 1.6);
-            draw_line(a.x, a.y, b.x, b.y, w + px * 1.4, rgb(MAP_CASING));
-        }
-        let mut lines: Vec<&(Vec2, Vec2, f32, [u8; 3])> = world.map2d.lines.iter().collect();
-        lines.sort_by(|a, b| a.2.partial_cmp(&b.2).unwrap());
-        for (a, b, w, c) in lines {
-            let w = w.max(px * 1.6);
-            draw_line(a.x, a.y, b.x, b.y, w, rgb(*c));
-            draw_circle(a.x, a.y, w * 0.5, rgb(*c));
-        }
-        set_default_camera();
-        // execute the queued map draw calls now (a later clear_background would discard them)
-        unsafe { get_internal_gl().flush() };
-
-        let Fonts { font, title_font } = fonts;
-        let (vec_layers, vec_outlines) = build_vector_map(world, renderer, map_min, size);
-        Hud { map_tex: rt.texture.clone(), _map_rt: rt, map_min, map_size: size, font, title_font, vec_layers, vec_outlines }
+        // the vector map is put together on another thread while this one draws the raster map
+        std::thread::scope(|s| {
+            let vector = s.spawn(|| vector_map(world, map_min, size));
+            let (map_tex, map_rt) = raster_map(world, center, size);
+            let (layers, outlines) = vector.join().expect("building the vector map failed");
+            let Fonts { font, title_font } = fonts;
+            Hud {
+                map_tex,
+                _map_rt: map_rt,
+                map_min,
+                map_size: size,
+                font,
+                title_font,
+                vec_layers: layers.iter().filter_map(|m| renderer.upload(m)).collect(),
+                vec_outlines: renderer.upload(&outlines),
+                cache: TextCache::new(),
+            }
+        })
     }
 
     /// Draws the vector map into a screen rectangle.
-    fn draw_vector(&self, r: &Renderer, x: f32, y: f32, w: f32, h: f32, centre: Vec2, px_per_m: f32) {
-        let mvp = map_mvp(centre, px_per_m, w, h);
-        r.begin_flat(x, y, w, h);
+    fn draw_vector(&self, r: &Renderer, area: Rect, centre: Vec2, px_per_m: f32) {
+        let mvp = map_mvp(centre, px_per_m, area.w, area.h);
+        r.begin_flat(area.x, area.y, area.w, area.h);
         for (i, l) in self.vec_layers.iter().enumerate() {
             r.draw_flat(l, mvp);
-            if i == 1 && px_per_m >= OUTLINE_SCALE {
-                if let Some(o) = &self.vec_outlines {
-                    r.draw_flat(o, mvp);
-                }
+            if i == 1 && px_per_m >= OUTLINE_SCALE
+                && let Some(o) = &self.vec_outlines
+            {
+                r.draw_flat(o, mvp);
             }
         }
         r.end_flat();
@@ -224,30 +264,52 @@ impl Hud {
         (p - self.map_min) / self.map_size * MAP_RES as f32
     }
 
-    pub fn text(&self, s: &str, x: f32, y: f32, size: f32, color: Color) {
-        let s = if self.font.is_some() { s.to_string() } else { ascii(s) };
-        let params = TextParams { font: self.font.as_ref(), font_size: size as u16, color: Color::new(0.0, 0.0, 0.0, color.a * 0.85), ..Default::default() };
-        draw_text_ex(&s, x + 2.0, y + 2.0, params.clone());
-        draw_text_ex(&s, x, y, TextParams { color, ..params });
+    /// Must be called once per frame (drops cached strings that are no longer shown).
+    pub fn end_frame(&mut self) {
+        self.cache.end_frame();
+    }
+
+    /// Plain HUD text with a drop shadow.
+    pub fn text(&mut self, s: &str, x: f32, y: f32, size: f32, color: Color) {
+        let s = self.displayable(s);
+        let font = self.font.as_ref();
+        let d = measure_text(&s, font, size as u16, 1.0);
+        let bounds = Rect::new(-size * 0.3, -d.offset_y - 2.0, d.width + size * 0.6 + 2.0, d.height + 6.0);
+        self.cache.draw(key(("text", &s, size.to_bits(), color_bits(color))), x, y, bounds, |x, y| {
+            let params = TextParams { font, font_size: size as u16, color: Color::new(0.0, 0.0, 0.0, color.a * 0.85), ..Default::default() };
+            draw_text_ex(&s, x + 2.0, y + 2.0, params.clone());
+            draw_text_ex(&s, x, y, TextParams { color, ..params });
+        });
     }
 
     /// Neon-glow HUD text.
-    pub fn neon(&self, s: &str, x: f32, y: f32, size: f32, color: Color) {
-        let s = if self.font.is_some() { s.to_string() } else { ascii(s) };
-        glow_text(&s, x, y, size, color, self.font.as_ref());
+    pub fn neon(&mut self, s: &str, x: f32, y: f32, size: f32, color: Color) {
+        let s = self.displayable(s);
+        self.glow(&s, x, y, size, color, false);
     }
 
     /// The game logo; `(x, y)` is the start of the baseline of "Pomerania" (scale 1: the HUD size).
-    pub fn logo(&self, x: f32, y: f32, scale: f32) {
-        logo(self.font.as_ref(), self.title_font.as_ref(), x, y, scale);
+    pub fn logo(&mut self, x: f32, y: f32, scale: f32) {
+        self.glow("GTA", x + 4.0 * scale, y - 52.0 * scale, 26.0 * scale, CYAN, false);
+        self.glow("Pomerania", x, y, 54.0 * scale, PINK, true);
     }
 
     /// Neon text in the script logo font (falls back to the HUD font).
-    pub fn neon_title(&self, s: &str, x: f32, y: f32, size: f32, color: Color) {
-        match &self.title_font {
-            Some(f) => glow_text(s, x, y, size, color, Some(f)),
-            None => self.neon(s, x, y, size, color),
-        }
+    pub fn neon_title(&mut self, s: &str, x: f32, y: f32, size: f32, color: Color) {
+        let s = if self.title_font.is_some() { s.to_string() } else { self.displayable(s) };
+        self.glow(&s, x, y, size, color, true);
+    }
+
+    /// `glow_text` through the cache, in the HUD or (`title`) the logo font.
+    fn glow(&mut self, s: &str, x: f32, y: f32, size: f32, color: Color, title: bool) {
+        let font = if title { self.title_font.as_ref().or(self.font.as_ref()) } else { self.font.as_ref() };
+        let bounds = glow_bounds(s, size, font);
+        self.cache.draw(key(("glow", s, size.to_bits(), color_bits(color), title)), x, y, bounds, |x, y| glow_text(s, x, y, size, color, font));
+    }
+
+    /// The text as the HUD font can show it (Polish letters need a loaded font).
+    fn displayable(&self, s: &str) -> String {
+        if self.font.is_some() { s.to_string() } else { ascii(s) }
     }
 
     pub fn measure_title(&self, s: &str, size: f32) -> f32 {
@@ -257,16 +319,24 @@ impl Hud {
         }
     }
 
-    pub fn measure(&self, s: &str, size: f32) -> f32 {
-        let s = if self.font.is_some() { s.to_string() } else { ascii(s) };
-        measure_text(&s, self.font.as_ref(), size as u16, 1.0).width
+    /// Neon text ending at `right`.
+    pub fn neon_right(&mut self, s: &str, right: f32, y: f32, size: f32, color: Color) {
+        let w = self.measure(s, size);
+        self.neon(s, right - w, y, size, color);
     }
 
-    pub fn minimap(&self, r: &Renderer, x: f32, y: f32, size: f32, center: Vec2, heading: f32, metres: f32, others: &[(Vec2, Color)]) {
+    pub fn measure(&self, s: &str, size: f32) -> f32 {
+        measure_text(self.displayable(s), self.font.as_ref(), size as u16, 1.0).width
+    }
+
+    /// The map around the player in a square at (`x`, `y`), `metres` from the centre to the edges,
+    /// with the other vehicles as dots.
+    pub fn minimap(&mut self, r: &Renderer, (x, y, size): (f32, f32, f32), player: Pose, metres: f32, others: &[(Vec2, Color)]) {
+        let Pose { pos: center, heading } = player;
         draw_rectangle(x - 4.0, y - 4.0, size + 8.0, size + 8.0, Color::from_rgba(12, 6, 26, 230));
         let scale = size / (metres * 2.0);
         if scale >= VECTOR_SCALE {
-            self.draw_vector(r, x, y, size, size, center, scale);
+            self.draw_vector(r, Rect::new(x, y, size, size), center, scale);
         } else {
             let c = self.to_tex(center);
             let rr = metres / self.map_size * MAP_RES as f32;
@@ -289,7 +359,10 @@ impl Hud {
         self.neon("N", x + size * 0.5 - 5.0, y + 18.0, 18.0, CYAN);
     }
 
-    pub fn full_map(&self, r: &Renderer, world: &World, player: Vec2, heading: f32, zoom: f32, pan: Vec2, others: &[(Vec2, Color)]) {
+    /// The whole screen map, `zoom` times the size that fits the city on screen, centred `pan`
+    /// metres from the player.
+    pub fn full_map(&mut self, r: &Renderer, world: &World, player: Pose, (zoom, pan): (f32, Vec2), others: &[(Vec2, Color)]) {
+        let Pose { pos: player, heading } = player;
         draw_rectangle(0.0, 0.0, screen_width(), screen_height(), Color::from_rgba(8, 4, 20, 235));
         let base = screen_height().min(screen_width()) * 0.95;
         let px_per_m = base / self.map_size * zoom;
@@ -298,7 +371,7 @@ impl Hud {
         let tl = to_screen(self.map_min);
         let sz = self.map_size * px_per_m;
         if px_per_m >= VECTOR_SCALE {
-            self.draw_vector(r, 0.0, 0.0, screen_width(), screen_height(), centre_world, px_per_m);
+            self.draw_vector(r, Rect::new(0.0, 0.0, screen_width(), screen_height()), centre_world, px_per_m);
         } else {
             draw_texture_ex(&self.map_tex, tl.x, tl.y, WHITE, DrawTextureParams { dest_size: Some(vec2(sz, sz)), ..Default::default() });
         }
@@ -315,7 +388,11 @@ impl Hud {
             .collect();
         let ps = to_screen(player);
         reserved.push((ps, ps, 28.0));
-        self.street_labels(world, px_per_m, &to_screen, reserved);
+        // the street names are laid out and drawn again only when the view changes
+        let view = key((px_per_m.to_bits(), centre_world.x.to_bits(), centre_world.y.to_bits(), ps.x.to_bits(), ps.y.to_bits(), screen_width().to_bits(), screen_height().to_bits()));
+        let names = if self.cache.layer_is(view) { Vec::new() } else { self.place_street_names(world, px_per_m, &to_screen, reserved) };
+        let font = self.font.as_ref();
+        self.cache.draw_layer(view, || names.iter().for_each(|n| n.draw(font)));
         for (name, s, w) in &districts {
             self.neon(name, s.x - w * 0.5, s.y, 18.0, CYAN);
         }
@@ -330,8 +407,9 @@ impl Hud {
         self.text("Map data: © OpenStreetMap contributors (ODbL)", 20.0, screen_height() - 16.0, 16.0, Color::from_rgba(200, 180, 230, 255));
     }
 
-    /// Street names along the streets; shown progressively as the map is zoomed in.
-    fn street_labels(&self, world: &World, px_per_m: f32, to_screen: &dyn Fn(Vec2) -> Vec2, reserved: Vec<(Vec2, Vec2, f32)>) {
+    /// Street names along the streets, shown progressively as the map is zoomed in, kept clear
+    /// of each other and of the `reserved` screen segments (with their half widths).
+    fn place_street_names(&self, world: &World, px_per_m: f32, to_screen: &dyn Fn(Vec2) -> Vec2, reserved: Vec<(Vec2, Vec2, f32)>) -> Vec<StreetName> {
         let (sw, sh) = (screen_width(), screen_height());
         // px per metre at which each road class starts being labelled
         let min_scale = |k: RoadKind| match k {
@@ -343,6 +421,7 @@ impl Hud {
         let reserved_count = reserved.len();
         let mut placed = reserved;
         let mut shown: Vec<(u32, Vec2)> = Vec::new();
+        let mut names = Vec::new();
         for l in &world.labels {
             if px_per_m < min_scale(l.kind) {
                 continue;
@@ -379,19 +458,41 @@ impl Hud {
             shown.push((l.name, c));
 
             let perp = vec2(-dir.y, dir.x);
-            let start = c - dir * (w * 0.5) + perp * (size * 0.33);
-            let rotation = dir.y.atan2(dir.x);
-            let text = if self.font.is_some() { name.clone() } else { ascii(name) };
-            let params = TextParams { font: self.font.as_ref(), font_size: size as u16, rotation, color: Color::from_rgba(10, 4, 24, 235), ..Default::default() };
-            for o in [vec2(-1.2, 0.0), vec2(1.2, 0.0), vec2(0.0, -1.2), vec2(0.0, 1.2), vec2(-0.9, -0.9), vec2(0.9, 0.9), vec2(-0.9, 0.9), vec2(0.9, -0.9)] {
-                draw_text_ex(&text, start.x + o.x, start.y + o.y, params.clone());
-            }
-            let col = if l.kind == RoadKind::Major { Color::from_rgba(255, 200, 235, 255) } else { Color::from_rgba(225, 240, 255, 255) };
-            draw_text_ex(&text, start.x, start.y, TextParams { color: col, ..params });
+            names.push(StreetName {
+                text: self.displayable(name),
+                start: c - dir * (w * 0.5) + perp * (size * 0.33),
+                rotation: dir.y.atan2(dir.x),
+                size,
+                major: l.kind == RoadKind::Major,
+            });
             if placed.len() - reserved_count >= 500 {
                 break;
             }
         }
+        names
+    }
+}
+
+/// A street name placed on the full map.
+struct StreetName {
+    text: String,
+    /// start of the baseline (screen)
+    start: Vec2,
+    rotation: f32,
+    size: f32,
+    major: bool,
+}
+
+impl StreetName {
+    /// Light text with a dark outline.
+    fn draw(&self, font: Option<&Font>) {
+        let params = TextParams { font, font_size: self.size as u16, rotation: self.rotation, color: Color::from_rgba(10, 4, 24, 235), ..Default::default() };
+        let (x, y) = (self.start.x, self.start.y);
+        for o in [vec2(-1.2, 0.0), vec2(1.2, 0.0), vec2(0.0, -1.2), vec2(0.0, 1.2), vec2(-0.9, -0.9), vec2(0.9, 0.9), vec2(-0.9, 0.9), vec2(0.9, -0.9)] {
+            draw_text_ex(&self.text, x + o.x, y + o.y, params.clone());
+        }
+        let col = if self.major { Color::from_rgba(255, 200, 235, 255) } else { Color::from_rgba(225, 240, 255, 255) };
+        draw_text_ex(&self.text, x, y, TextParams { color: col, ..params });
     }
 }
 
@@ -431,10 +532,10 @@ const FONTS: [&str; 12] = [
 
 fn load_font(candidates: &[&str]) -> Option<Font> {
     for c in candidates {
-        if let Ok(bytes) = std::fs::read(c) {
-            if let Ok(f) = load_ttf_font_from_bytes(&bytes) {
-                return Some(f);
-            }
+        if let Ok(bytes) = std::fs::read(c)
+            && let Ok(f) = load_ttf_font_from_bytes(&bytes)
+        {
+            return Some(f);
         }
     }
     None

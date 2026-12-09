@@ -2,6 +2,7 @@
 //! and the sky, colour grade and city lights blend between four neon palettes
 //! (pastel Miami day, peach dawn, pink-orange dusk and violet night).
 
+use crate::geom::smoothstep;
 use crate::render::Env;
 use macroquad::prelude::{Vec2, Vec3};
 
@@ -100,11 +101,6 @@ fn mix_pal(a: &Palette, b: &Palette, t: f32) -> Palette {
         light: mix3(a.light, b.light, t),
         saturation: a.saturation + (b.saturation - a.saturation) * t,
     }
-}
-
-fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
-    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
 }
 
 /// Direction towards the sun (x east, y up, z south) at a solar time in hours.

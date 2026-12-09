@@ -31,6 +31,11 @@ pub fn unproject(p: Vec2) -> (f64, f64) {
 
 pub type Tags = HashMap<String, String>;
 
+/// The value of tag `k`, or "" if it is not set.
+pub fn tag<'a>(t: &'a Tags, k: &str) -> &'a str {
+    t.get(k).map(|s| s.as_str()).unwrap_or("")
+}
+
 #[derive(Deserialize)]
 struct RawFile {
     elements: Vec<RawElement>,
@@ -89,19 +94,19 @@ pub struct MapData {
 }
 
 fn is_area_tagged(tags: &Tags) -> bool {
-    if tags.get("area").map(|s| s == "yes").unwrap_or(false) {
+    if tags.get("area").is_some_and(|s| s == "yes") {
         return true;
     }
     if tags.contains_key("building") || tags.contains_key("landuse") || tags.contains_key("leisure") {
         return true;
     }
-    if tags.get("amenity").map(|s| s == "parking").unwrap_or(false) {
+    if tags.get("amenity").is_some_and(|s| s == "parking") {
         return true;
     }
     if let Some(n) = tags.get("natural") {
         return !matches!(n.as_str(), "tree_row" | "coastline" | "cliff" | "ridge" | "valley" | "earth_bank");
     }
-    if tags.get("waterway").map(|s| s == "riverbank" || s == "dock").unwrap_or(false) {
+    if tags.get("waterway").is_some_and(|s| s == "riverbank" || s == "dock") {
         return true;
     }
     false
@@ -191,7 +196,7 @@ pub fn load(path: &str) -> Result<MapData, String> {
                 }
                 let closed = pts.len() >= 4 && nodes.first() == nodes.last() && !nodes.is_empty();
                 let line_first = tags.contains_key("barrier") && !tags.contains_key("building");
-                if closed && !line_first && is_area_tagged(&tags) && !(tags.contains_key("highway") && tags.get("area").map(|a| a != "yes").unwrap_or(true)) {
+                if closed && !line_first && is_area_tagged(&tags) && !(tags.contains_key("highway") && tags.get("area").is_none_or(|a| a != "yes")) {
                     data.areas.push(Area { outer: pts, holes: Vec::new(), tags });
                 } else if is_line_tagged(&tags) {
                     data.ways.push(Way { nodes: ids, pts, tags });
@@ -233,4 +238,16 @@ pub fn load(path: &str) -> Result<MapData, String> {
         }
     }
     Ok(data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tag_lookup() {
+        let t: Tags = [("name".to_string(), "Rynek".to_string())].into_iter().collect();
+        assert_eq!(tag(&t, "name"), "Rynek");
+        assert_eq!(tag(&t, "highway"), "");
+    }
 }

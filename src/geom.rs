@@ -37,6 +37,29 @@ pub fn point_in_polygon(p: Vec2, poly: &[Vec2]) -> bool {
     inside
 }
 
+/// Bounding box (min, max) of points (inverted, MAX..MIN, if there are none).
+pub fn bounds_of(points: impl IntoIterator<Item = Vec2>) -> (Vec2, Vec2) {
+    points.into_iter().fold((Vec2::splat(f32::MAX), Vec2::splat(f32::MIN)), |(lo, hi), p| (lo.min(p), hi.max(p)))
+}
+
+/// Bounding box (min, max) of a polygon or polyline.
+pub fn bounds(poly: &[Vec2]) -> (Vec2, Vec2) {
+    bounds_of(poly.iter().copied())
+}
+
+/// The polyline shifted sideways by `d` (to the right of its direction, x/z), each point along
+/// the normal of the segment that starts there (the last one along the last segment's).
+pub fn offset_polyline(pts: &[Vec2], d: f32) -> Vec<Vec2> {
+    let n = pts.len();
+    (0..n)
+        .map(|i| {
+            let dir = if i + 1 < n { pts[i + 1] - pts[i] } else { pts[i] - pts[i - 1] };
+            let dir = dir.normalize_or_zero();
+            pts[i] + Vec2::new(-dir.y, dir.x) * d
+        })
+        .collect()
+}
+
 pub fn centroid(poly: &[Vec2]) -> Vec2 {
     let mut s = Vec2::ZERO;
     for p in poly {
@@ -108,6 +131,17 @@ pub fn min_area_obb(poly: &[Vec2]) -> (Vec2, Vec2, f32, f32) {
     best
 }
 
+/// 0 below `e0`, 1 above `e1` and a smooth S-curve in between.
+pub fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Smallest and largest projection of the points onto `axis`.
+pub fn extent<'a>(pts: impl IntoIterator<Item = &'a Vec2>, axis: Vec2) -> (f32, f32) {
+    pts.into_iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| (lo.min(p.dot(axis)), hi.max(p.dot(axis))))
+}
+
 /// Cheap deterministic hash -> [0,1)
 pub fn hash01(x: f32, y: f32, seed: u32) -> f32 {
     let mut h = (x * 73.13).to_bits() ^ (y * 19.71).to_bits().rotate_left(13) ^ seed.wrapping_mul(0x9E37_79B9);
@@ -157,5 +191,92 @@ impl Grid {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn square() -> Vec<Vec2> {
+        vec![Vec2::new(0.0, 0.0), Vec2::new(10.0, 0.0), Vec2::new(10.0, 10.0), Vec2::new(0.0, 10.0)]
+    }
+
+    #[test]
+    fn area_and_rings() {
+        assert_eq!(signed_area(&square()), 100.0);
+        let mut closed = square();
+        closed.push(closed[0]);
+        assert_eq!(open_ring(&closed), square());
+        assert_eq!(centroid(&square()), Vec2::splat(5.0));
+    }
+
+    #[test]
+    fn point_in_polygon_inside_and_out() {
+        assert!(point_in_polygon(Vec2::new(5.0, 5.0), &square()));
+        assert!(!point_in_polygon(Vec2::new(15.0, 5.0), &square()));
+        assert!(!point_in_polygon(Vec2::new(5.0, -0.1), &square()));
+    }
+
+    #[test]
+    fn bounds_and_extent() {
+        assert_eq!(bounds(&square()), (Vec2::ZERO, Vec2::splat(10.0)));
+        let (lo, hi) = bounds(&[]);
+        assert!(lo.x > hi.x, "no points: an empty (inverted) box");
+        assert_eq!(extent(&square(), Vec2::X), (0.0, 10.0));
+        let (lo, hi) = extent(&square(), Vec2::new(1.0, 1.0).normalize());
+        assert!(lo.abs() < 1e-5 && (hi - 200f32.sqrt()).abs() < 1e-4);
+    }
+
+    #[test]
+    fn closest_point() {
+        let (q, t) = closest_point_on_segment(Vec2::new(5.0, 3.0), Vec2::ZERO, Vec2::new(10.0, 0.0));
+        assert_eq!((q, t), (Vec2::new(5.0, 0.0), 0.5));
+        let (q, t) = closest_point_on_segment(Vec2::new(-5.0, 3.0), Vec2::ZERO, Vec2::new(10.0, 0.0));
+        assert_eq!((q, t), (Vec2::ZERO, 0.0));
+    }
+
+    #[test]
+    fn offset_to_the_right() {
+        // heading east (+x) with z (stored in y) pointing south: right is +z
+        let pts = [Vec2::ZERO, Vec2::new(10.0, 0.0), Vec2::new(20.0, 0.0)];
+        assert_eq!(offset_polyline(&pts, 2.0), vec![Vec2::new(0.0, 2.0), Vec2::new(10.0, 2.0), Vec2::new(20.0, 2.0)]);
+    }
+
+    #[test]
+    fn triangulation_covers_the_area() {
+        let hole = vec![Vec2::new(4.0, 4.0), Vec2::new(6.0, 4.0), Vec2::new(6.0, 6.0), Vec2::new(4.0, 6.0)];
+        let tris = triangulate(&square(), &[hole]);
+        let area: f32 = tris.iter().map(|t| signed_area(t).abs()).sum();
+        assert!((area - 96.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn smoothstep_and_hash() {
+        assert_eq!(smoothstep(1.0, 3.0, 0.0), 0.0);
+        assert_eq!(smoothstep(1.0, 3.0, 2.0), 0.5);
+        assert_eq!(smoothstep(1.0, 3.0, 9.0), 1.0);
+        for k in 0..100 {
+            let h = hash01(k as f32 * 1.7, k as f32 * -3.1, 5);
+            assert!((0.0..1.0).contains(&h));
+            assert_eq!(h, hash01(k as f32 * 1.7, k as f32 * -3.1, 5));
+        }
+    }
+
+    #[test]
+    fn grid_finds_what_overlaps() {
+        let mut g = Grid::new(10.0);
+        g.insert_segment(Vec2::new(0.0, 0.0), Vec2::new(25.0, 0.0), 1);
+        g.insert_aabb(Vec2::new(50.0, 50.0), Vec2::new(55.0, 55.0), 2);
+        let found = |lo: Vec2, hi: Vec2| {
+            let mut v = Vec::new();
+            g.query(lo, hi, |id| v.push(id));
+            v.sort();
+            v.dedup();
+            v
+        };
+        assert_eq!(found(Vec2::new(21.0, -1.0), Vec2::new(22.0, 1.0)), vec![1]);
+        assert_eq!(found(Vec2::new(51.0, 51.0), Vec2::new(52.0, 52.0)), vec![2]);
+        assert!(found(Vec2::new(30.0, 30.0), Vec2::new(31.0, 31.0)).is_empty());
     }
 }

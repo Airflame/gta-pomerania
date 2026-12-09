@@ -60,10 +60,10 @@ impl Hints {
         let jamno = data
             .points
             .iter()
-            .find(|p| p.tags.get("name").map(|n| n == "Jamno").unwrap_or(false) && p.tags.contains_key("place"))
+            .find(|p| p.tags.get("name").is_some_and(|n| n == "Jamno") && p.tags.contains_key("place"))
             .map(|p| p.pos);
-        let is_roof = |a: &Area| a.tags.get("building").map(|s| s == "roof").unwrap_or(false);
-        let is_amph = |a: &Area| is_roof(a) && a.tags.get("name").map(|n| n.contains("Amfiteatr")).unwrap_or(false);
+        let is_roof = |a: &Area| a.tags.get("building").is_some_and(|s| s == "roof");
+        let is_amph = |a: &Area| is_roof(a) && a.tags.get("name").is_some_and(|n| n.contains("Amfiteatr"));
         let amph = data.areas.iter().find(|a| is_amph(a));
         // the stage roof is an unnamed building=roof (Piastowska 7) overlapping the audience roof's stage edge
         let amph_stage = amph.and_then(|am| {
@@ -88,24 +88,24 @@ fn identify(a: &Area, hints: &Hints) -> Option<Kind> {
     if church && name.contains("Katedra") && name.contains("Niepokalanego") {
         return Some(Kind::Cathedral);
     }
-    if t.get("amenity").map(|s| s == "townhall").unwrap_or(false) && name.contains("Urząd Miejski w Koszalinie") {
+    if t.get("amenity").is_some_and(|s| s == "townhall") && name.contains("Urząd Miejski w Koszalinie") {
         return Some(Kind::TownHall);
     }
     if name.contains("Gertrudy") {
         return Some(Kind::Gertrude);
     }
-    if t.get("man_made").map(|s| s == "tower").unwrap_or(false) && t.get("tower:type").map(|s| s == "observation").unwrap_or(false) {
+    if t.get("man_made").is_some_and(|s| s == "tower") && t.get("tower:type").is_some_and(|s| s == "observation") {
         return Some(Kind::ObservationTower);
     }
     if name.contains("Amfiteatr") && b == "roof" {
         return Some(Kind::Amphitheatre);
     }
-    if hints.amph_stage.as_ref().map(|s| *s == a.outer).unwrap_or(false) {
+    if hints.amph_stage.as_ref().is_some_and(|s| *s == a.outer) {
         return Some(Kind::AmphitheatreStage);
     }
     if church {
         let c = geom::centroid(&a.outer);
-        let in_jamno = hints.jamno.map(|j| j.distance(c) < 1500.0).unwrap_or(false);
+        let in_jamno = hints.jamno.is_some_and(|j| j.distance(c) < 1500.0);
         let historic = t.contains_key("historic") || t.contains_key("heritage") || in_jamno;
         let small = geom::signed_area(&a.outer).abs() < 160.0 || b == "chapel";
         return Some(Kind::Church { orthodox: name.contains("Sobór") || name.contains("prawosław"), brick: historic, tower: !small });
@@ -515,7 +515,7 @@ fn ring_dist(p: Vec2, ring: &[Vec2]) -> f32 {
 }
 
 /// Collision walls around an oriented box (see `obox`).
-fn obox_walls(walls_out: &mut Vec<(Vec2, Vec2)>, c: Vec2, ax: Vec2, hl: f32, hw: f32) {
+pub(crate) fn obox_walls(walls_out: &mut Vec<(Vec2, Vec2)>, c: Vec2, ax: Vec2, hl: f32, hw: f32) {
     let s = perp(ax);
     let r = [c - ax * hl - s * hw, c + ax * hl - s * hw, c + ax * hl + s * hw, c - ax * hl + s * hw];
     for i in 0..4 {
@@ -644,7 +644,7 @@ fn amphitheatre(mb: &mut MeshBuilder, walls_out: &mut Vec<(Vec2, Vec2)>, outer: 
         obox_walls(walls_out, p, u, 2.6, 3.2);
     }
     // eight tie-rods per arch down to anchor blocks; pylons (post and strut) under the back arch
-    let in_stage = |p: Vec2| stage.map(|s| geom::point_in_polygon(p, s) || ring_dist(p, s) < 2.0).unwrap_or(false);
+    let in_stage = |p: Vec2| stage.is_some_and(|s| geom::point_in_polygon(p, s) || ring_dist(p, s) < 2.0);
     for (front_arch, crown) in [(false, shell.crown_b), (true, shell.crown_f)] {
         for k in 0..8 {
             let t = (k as f32 + 0.5) / 8.0;
@@ -693,8 +693,8 @@ fn amphitheatre(mb: &mut MeshBuilder, walls_out: &mut Vec<(Vec2, Vec2)>, outer: 
         geom::point_in_polygon(p, outer)
             && ring_dist(p, outer) > 0.8
             && !in_stage(p)
-            && stage.map(|s| ring_dist(p, s) > 2.5).unwrap_or(true)
-            && shell.height_at(p).map(|h| h - y > 3.2).unwrap_or(false)
+            && stage.is_none_or(|s| ring_dist(p, s) > 2.5)
+            && shell.height_at(p).is_some_and(|h| h - y > 3.2)
     };
     // cells: per row an angular step of about 1.4 m
     let cells: Vec<(usize, f32, Vec<bool>)> = (0..rows)
@@ -708,12 +708,10 @@ fn amphitheatre(mb: &mut MeshBuilder, walls_out: &mut Vec<(Vec2, Vec2)>, outer: 
         .collect();
     let phi_of = |dphi: f32, jj: usize| -std::f32::consts::PI + jj as f32 * dphi;
     let (mut lo, mut hi) = (f32::MAX, f32::MIN);
-    for (n, dphi, kept) in &cells {
-        for jj in 0..*n {
-            if kept[jj] {
-                lo = lo.min(phi_of(*dphi, jj));
-                hi = hi.max(phi_of(*dphi, jj + 1));
-            }
+    for (_, dphi, kept) in &cells {
+        for jj in kept.iter().enumerate().filter(|(_, k)| **k).map(|(jj, _)| jj) {
+            lo = lo.min(phi_of(*dphi, jj));
+            hi = hi.max(phi_of(*dphi, jj + 1));
         }
     }
     if lo > hi {

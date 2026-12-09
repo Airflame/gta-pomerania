@@ -22,11 +22,11 @@
 
 use crate::buildings::{out_normal, BuildingStyle};
 use crate::campus::{glyph, lettering};
-use crate::geom::{self, Grid};
-use crate::landmarks::{obox, Frame};
-use crate::osm::{self, Area, MapData, Tags};
+use crate::geom;
+use crate::landmarks::{obox, obox_walls, Frame};
+use crate::osm::{self, tag, Area, MapData, Tags};
 use crate::render::{shade, v3, Env, Facade, MeshBuilder, MAT_ADD, MAT_GLOW, MAT_WATER};
-use crate::world::{join_chains, perp, pick, scale, Chunks, RoadKind, RoadSeg};
+use crate::world::{join_chains, perp, pick, scale, Chunks, RoadKind, Roads};
 use macroquad::math::{Vec2, Vec3};
 use std::f32::consts::TAU;
 
@@ -76,19 +76,14 @@ const BILLBOARDS: [(&str, &str); 12] = [
 
 // ------------------------------------------------------------------ the resort zone
 
-fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
-    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
 /// How much a point belongs to the resort: 1 in Mielno and on the spit up to the east end of
 /// Unieście, fading to 0 within 150 m outside.
 pub fn zone(p: Vec2) -> f32 {
     // the spit's centre line, halfway between the coast and the lake, and the town south of it
     let (a, b) = (osm::project(54.2567, 16.0380), osm::project(54.2759, 16.1180));
     let (q, _) = geom::closest_point_on_segment(p, a, b);
-    let spit = 1.0 - smoothstep(430.0, 580.0, q.distance(p));
-    let town = 1.0 - smoothstep(700.0, 850.0, p.distance(osm::project(54.2560, 16.0540)));
+    let spit = 1.0 - geom::smoothstep(430.0, 580.0, q.distance(p));
+    let town = 1.0 - geom::smoothstep(700.0, 850.0, p.distance(osm::project(54.2560, 16.0540)));
     spit.max(town)
 }
 
@@ -117,10 +112,6 @@ pub fn mood(env: &mut Env, k: f32) {
 }
 
 // ------------------------------------------------------------------ helpers
-
-fn tag<'a>(t: &'a Tags, k: &str) -> &'a str {
-    t.get(k).map(|s| s.as_str()).unwrap_or("")
-}
 
 fn h01(p: Vec2, seed: u32) -> f32 {
     geom::hash01(p.x, p.y, seed)
@@ -718,33 +709,12 @@ pub fn road_palms(ch: &mut Chunks, pts: &[Vec2], hw: f32, blocked: &dyn Fn(Vec2)
 
 // ------------------------------------------------------------------ the deptak and the set pieces
 
-fn near_drivable(segs: &[RoadSeg], grid: &Grid, p: Vec2, r: f32) -> bool {
-    let mut hit = false;
-    grid.query(p - Vec2::splat(r), p + Vec2::splat(r), |i| {
-        let s = &segs[i as usize];
-        if hit || !matches!(s.kind, RoadKind::Major | RoadKind::Minor | RoadKind::Living | RoadKind::Service) {
-            return;
-        }
-        let (q, _) = geom::closest_point_on_segment(p, s.a, s.b);
-        hit = q.distance_squared(p) < r * r;
-    });
-    hit
-}
-
-fn box_walls(walls: &mut Vec<(Vec2, Vec2)>, c: Vec2, ax: Vec2, hl: f32, hw: f32) {
-    let s = perp(ax);
-    let r = [c - ax * hl - s * hw, c + ax * hl - s * hw, c + ax * hl + s * hw, c - ax * hl + s * hw];
-    for i in 0..4 {
-        walls.push((r[i], r[(i + 1) % 4]));
-    }
-}
-
 /// Builds the resort's set pieces. `in_building` tests building footprints. Returns the number of props.
-pub fn build(ch: &mut Chunks, data: &MapData, segs: &[RoadSeg], grid: &Grid, walls: &mut Vec<(Vec2, Vec2)>, in_building: &dyn Fn(Vec2) -> bool) -> usize {
+pub fn build(ch: &mut Chunks, data: &MapData, roads: Roads, walls: &mut Vec<(Vec2, Vec2)>, in_building: &dyn Fn(Vec2) -> bool) -> usize {
     let mut count = 0;
     let clear = |p: Vec2, ax: Vec2, hl: f32, hw: f32| {
         let s = perp(ax);
-        in_resort(p) && !near_drivable(segs, grid, p, hl.max(hw) + 1.0) && [p, p + ax * hl + s * hw, p - ax * hl + s * hw, p + ax * hl - s * hw, p - ax * hl - s * hw].iter().all(|q| !in_building(*q))
+        in_resort(p) && !roads.any_near(p, hl.max(hw) + 1.0, RoadKind::drivable) && [p, p + ax * hl + s * hw, p - ax * hl + s * hw, p + ax * hl - s * hw, p - ax * hl - s * hw].iter().all(|q| !in_building(*q))
     };
 
     // ---- the deptak: ul. Kościuszki, the promenades and the other pedestrian streets
@@ -756,7 +726,7 @@ pub fn build(ch: &mut Chunks, data: &MapData, segs: &[RoadSeg], grid: &Grid, wal
             continue;
         }
         let hw = if hwy == "pedestrian" { 3.0 } else { 1.1 };
-        count += string_lights(ch, &w.pts, hw, &|p| in_building(p) || near_drivable(segs, grid, p, 1.5));
+        count += string_lights(ch, &w.pts, hw, &|p| in_building(p) || roads.any_near(p, 1.5, RoadKind::drivable));
         count += stalls(ch, walls, &w.pts, hw, &clear);
     }
 
@@ -767,20 +737,20 @@ pub fn build(ch: &mut Chunks, data: &MapData, segs: &[RoadSeg], grid: &Grid, wal
             continue;
         }
         let name = tag(t, "name");
-        let face = nearest_path_normal(segs, grid, p.pos);
+        let face = roads.facing(p.pos, 40.0).unwrap_or(Vec2::X);
         let mut mb = MeshBuilder::new();
         let mut glow = MeshBuilder::new();
         if name == "Mielno" {
             big_letters(&mut mb, &mut glow, walls, p.pos, face, "MIELNO");
         } else if name.starts_with("Mors") {
             walrus(&mut mb, &mut glow, p.pos, face);
-            box_walls(walls, p.pos, face, 1.6, 1.6);
+            obox_walls(walls, p.pos, face, 1.6, 1.6);
         } else if name.contains("Królowa") {
             queen(&mut mb, &mut glow, p.pos, face);
-            box_walls(walls, p.pos, face, 1.4, 1.4);
+            obox_walls(walls, p.pos, face, 1.4, 1.4);
         } else {
             gold_sculpture(&mut mb, &mut glow, p.pos);
-            box_walls(walls, p.pos, face, 1.2, 1.2);
+            obox_walls(walls, p.pos, face, 1.2, 1.2);
         }
         ch.at(p.pos).append(&mb);
         ch.glow_at(p.pos).append(&glow);
@@ -810,7 +780,7 @@ pub fn build(ch: &mut Chunks, data: &MapData, segs: &[RoadSeg], grid: &Grid, wal
         count += billboards(ch, &w.pts, &clear);
     }
     for (lat, lon, k) in [(54.2500, 16.0596, 0u32), (54.2530, 16.0385, 1), (54.2755, 16.1125, 2)] {
-        if let Some((q, d)) = nearest_major(segs, grid, osm::project(lat, lon), 160.0) {
+        if let Some((q, d, _)) = roads.nearest(osm::project(lat, lon), 160.0, |k| k == RoadKind::Major) {
             let mut mb = MeshBuilder::new();
             let mut glow = MeshBuilder::new();
             arch(&mut mb, &mut glow, walls, q, d, k);
@@ -823,38 +793,6 @@ pub fn build(ch: &mut Chunks, data: &MapData, segs: &[RoadSeg], grid: &Grid, wal
     // ---- the beach: lifeguard towers, beach bars and inflatables along the coast
     count += coast(ch, data, walls, in_building);
     count
-}
-
-/// The unit normal of the nearest street or path at `p`, pointing towards `p` (the direction a
-/// statue there should face); east if there is none.
-fn nearest_path_normal(segs: &[RoadSeg], grid: &Grid, p: Vec2) -> Vec2 {
-    let r = 40.0;
-    let mut best: Option<(f32, Vec2)> = None;
-    grid.query(p - Vec2::splat(r), p + Vec2::splat(r), |i| {
-        let s = &segs[i as usize];
-        let (q, _) = geom::closest_point_on_segment(p, s.a, s.b);
-        let d = q.distance(p);
-        if d > 0.3 && best.map(|b| d < b.0).unwrap_or(true) {
-            best = Some((d, (q - p) / d));
-        }
-    });
-    best.map(|b| b.1).unwrap_or(Vec2::X)
-}
-
-fn nearest_major(segs: &[RoadSeg], grid: &Grid, p: Vec2, r: f32) -> Option<(Vec2, Vec2)> {
-    let mut best: Option<(f32, Vec2, Vec2)> = None;
-    grid.query(p - Vec2::splat(r), p + Vec2::splat(r), |i| {
-        let s = &segs[i as usize];
-        if s.kind != RoadKind::Major {
-            return;
-        }
-        let (q, _) = geom::closest_point_on_segment(p, s.a, s.b);
-        let d = q.distance(p);
-        if d < r && best.map(|b| d < b.0).unwrap_or(true) {
-            best = Some((d, q, (s.b - s.a).normalize_or_zero()));
-        }
-    });
-    best.map(|b| (b.1, b.2))
 }
 
 /// Strings of coloured bulbs across the deptak every 8 m, sagging between two posts.
@@ -916,7 +854,7 @@ fn stalls(ch: &mut Chunks, walls: &mut Vec<(Vec2, Vec2)>, pts: &[Vec2], hw: f32,
         stall(&mut mb, &mut glow, c, d, -n, h01(c, 91));
         ch.at(c).append(&mb);
         ch.glow_at(c).append(&glow);
-        box_walls(walls, c, d, 1.5, 1.1);
+        obox_walls(walls, c, d, 1.5, 1.1);
         placed += 1;
     }
     placed
@@ -956,7 +894,7 @@ fn big_letters(mb: &mut MeshBuilder, glow: &mut MeshBuilder, walls: &mut Vec<(Ve
     let start = p - dir * half;
     obox(mb, p, dir, half + 0.8, 1.0, 0.0, 0.5, MARBLE, None);
     led_strip(mb, p - dir * (half + 0.8), p + dir * (half + 0.8), face, 1.02, 0.15, 0.35, PINK, AQUA);
-    box_walls(walls, p, dir, half + 0.8, 1.0);
+    obox_walls(walls, p, dir, half + 0.8, 1.0);
     let mut x0 = 0.0;
     for ch in text.chars() {
         let rows = glyph(ch);
@@ -1072,7 +1010,7 @@ fn ferris_wheel(mb: &mut MeshBuilder, glow: &mut MeshBuilder, walls: &mut Vec<(V
             let foot = f.p(x * r * 0.55, side * 3.4);
             mb.beam(v3(foot, 0.0), hub + s3 * (side * 2.2), 0.28, [240, 240, 246]);
             obox(mb, foot, f.e, 0.8, 0.8, 0.0, 0.6, MARBLE, None);
-            box_walls(walls, foot, f.e, 0.8, 0.8);
+            obox_walls(walls, foot, f.e, 0.8, 0.8);
         }
     }
     mb.beam(hub - s3 * 2.4, hub + s3 * 2.4, 0.4, STEEL);
@@ -1107,7 +1045,7 @@ fn ferris_wheel(mb: &mut MeshBuilder, glow: &mut MeshBuilder, walls: &mut Vec<(V
     let booth = f.p(0.0, 5.2);
     obox(mb, booth, f.e, 1.6, 1.0, 0.0, 2.6, PINK, None);
     sign_text(mb, glow, booth + f.s * 1.05, f.s, 1.55, 2.0, 0.5, "LUNAPARK", [255, 255, 240]);
-    box_walls(walls, booth, f.e, 1.6, 1.0);
+    obox_walls(walls, booth, f.e, 1.6, 1.0);
     glow.glow_fan(hub, e3 * (r + 6.0), Vec3::Y * (r + 6.0), [40, 18, 40], MAT_ADD);
     glow.glow_fan(v3(f.c, 0.45), e3 * (r + 4.0), s3 * 8.0, [50, 30, 40], MAT_ADD);
 }
@@ -1162,7 +1100,7 @@ fn arch(mb: &mut MeshBuilder, glow: &mut MeshBuilder, walls: &mut Vec<(Vec2, Vec
         obox(mb, p, d, 0.95, 0.95, 0.0, 0.8, MARBLE, None);
         obox(mb, p, d, 0.95, 0.95, 9.0, 9.4, MARBLE, None);
         potted_palm(mb, p, 9.4, 4.2, 0.3 + s * 0.2);
-        box_walls(walls, p, d, 0.95, 0.95);
+        obox_walls(walls, p, d, 0.95, 0.95);
         glow.glow_fan(v3(p, 4.5), Vec3::new(n.x, 0.0, n.y) * 2.5, Vec3::Y * 5.5, [80, 60, 20], MAT_ADD);
     }
     // the sign beam with letters on both faces and LED edges
@@ -1279,19 +1217,19 @@ fn coast(ch: &mut Chunks, data: &MapData, walls: &mut Vec<(Vec2, Vec2)>, in_buil
             let mut mb = MeshBuilder::new();
             let mut glow = MeshBuilder::new();
             let at = p + inland * 16.0;
-            if k % 2 == 0 && !in_building(at) {
+            if k.is_multiple_of(2) && !in_building(at) {
                 lifeguard_tower(&mut mb, &mut glow, at, inland);
-                box_walls(walls, at, d, 1.6, 1.6);
+                obox_walls(walls, at, d, 1.6, 1.6);
                 placed += 1;
             } else if k % 4 == 1 && !in_building(at) {
                 beach_bar(&mut mb, &mut glow, at, d, inland, k);
-                box_walls(walls, at - inland * 1.2, d, 3.2, 0.5);
+                obox_walls(walls, at - inland * 1.2, d, 3.2, 0.5);
                 placed += 1;
             }
             // inflatable flamingos and rings bobbing in the surf
             let sea = p - inland * (10.0 + h01(p, 98) * 14.0);
             let dir = Vec2::new((h01(p, 99) * TAU).cos(), (h01(p, 99) * TAU).sin());
-            if k % 3 == 0 {
+            if k.is_multiple_of(3) {
                 float_ring(&mut mb, sea, 1.0, pick(&LOUD, h01(p, 100)));
                 flamingo(&mut mb, sea, dir, 2.2, -0.8);
             } else {

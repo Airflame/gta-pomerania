@@ -1,6 +1,10 @@
 //! GTA Pomerania
 //! built from real OpenStreetMap data.
 
+// The mesh primitives take a shape's dimensions as plain numbers (centre, axes, half sizes,
+// heights, colours), which reads better at the hundreds of call sites than parameter structs.
+#![allow(clippy::too_many_arguments)]
+
 mod buildings;
 mod campus;
 mod daynight;
@@ -10,9 +14,11 @@ mod hud;
 mod landmarks;
 mod mielno;
 mod osm;
+mod par;
 mod props;
 mod render;
 mod terrain;
+mod text_cache;
 mod vehicle;
 mod world;
 
@@ -20,6 +26,26 @@ use macroquad::prelude::*;
 use render::{GpuMesh, Renderer};
 use vehicle::{forward, lerp_angle, Ai, FlyEvent, FlyInput, Input, Kind, Vehicle, KINDS};
 use world::World;
+
+/// Arrow keys or WASD held down.
+#[derive(Clone, Copy)]
+struct Arrows {
+    left: bool,
+    right: bool,
+    up: bool,
+    down: bool,
+}
+
+impl Arrows {
+    fn read() -> Arrows {
+        Arrows {
+            left: is_key_down(KeyCode::A) || is_key_down(KeyCode::Left),
+            right: is_key_down(KeyCode::D) || is_key_down(KeyCode::Right),
+            up: is_key_down(KeyCode::W) || is_key_down(KeyCode::Up),
+            down: is_key_down(KeyCode::S) || is_key_down(KeyCode::Down),
+        }
+    }
+}
 
 const LANDMARKS: [(&str, f64, f64); 10] = [
     ("Rynek Staromiejski", 54.19086, 16.18165),
@@ -153,11 +179,11 @@ fn parse_args() -> Args {
 
 fn find_map_file() -> Option<String> {
     let mut c = vec!["assets/koszalin.json".to_string()];
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(d) = exe.parent() {
-            c.push(d.join("assets/koszalin.json").to_string_lossy().into_owned());
-            c.push(d.join("../../assets/koszalin.json").to_string_lossy().into_owned());
-        }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(d) = exe.parent()
+    {
+        c.push(d.join("assets/koszalin.json").to_string_lossy().into_owned());
+        c.push(d.join("../../assets/koszalin.json").to_string_lossy().into_owned());
     }
     c.into_iter().find(|p| std::path::Path::new(p).exists())
 }
@@ -365,7 +391,27 @@ impl Game {
     }
 
     fn update(&mut self, dt: f32) {
-        // ---------------- toggles
+        self.handle_toggles();
+        self.advance_clock(dt);
+        self.greet_resort();
+        self.handle_spawn_keys();
+        self.handle_mouse(dt);
+        let arrows = Arrows::read();
+        self.walk(arrows, dt);
+        self.move_vehicles(arrows, dt);
+        self.drive_traffic(dt);
+        self.collide_vehicles();
+        self.manage_traffic();
+        if let Some((_, t)) = self.msg.as_mut() {
+            *t -= dt;
+            if *t <= 0.0 {
+                self.msg = None;
+            }
+        }
+    }
+
+    /// Map, help, camera mode, getting in and out, teleports.
+    fn handle_toggles(&mut self) {
         if is_key_pressed(KeyCode::M) {
             self.show_map = !self.show_map;
             self.map_pan = Vec2::ZERO;
@@ -390,7 +436,10 @@ impl Game {
                 self.teleport(k);
             }
         }
-        // ---------------- time of day (P: pause, hold T: fast-forward, also while paused)
+    }
+
+    /// Time of day (P: pause, hold T: fast-forward, also while paused).
+    fn advance_clock(&mut self, dt: f32) {
         if is_key_pressed(KeyCode::P) {
             self.time_paused = !self.time_paused;
             self.message(if self.time_paused { "Time paused (P to resume)" } else { "Time resumed" });
@@ -398,7 +447,10 @@ impl Game {
         let rate = daynight::MINUTES_PER_SECOND
             * if is_key_down(KeyCode::T) { daynight::FAST_FORWARD } else if self.time_paused { 0.0 } else { 1.0 };
         self.clock = (self.clock + dt * rate / 60.0).rem_euclid(24.0);
-        // welcome to the resort
+    }
+
+    /// A message when the player arrives in the resort.
+    fn greet_resort(&mut self) {
         let resort = mielno::zone(self.player_pos().0);
         if resort > 0.6 && !self.in_resort {
             self.in_resort = true;
@@ -406,12 +458,15 @@ impl Game {
         } else if resort < 0.3 {
             self.in_resort = false;
         }
-        if is_key_pressed(KeyCode::R) {
-            if let Some(i) = self.player_idx() {
-                if self.reset_to_road(i) {
-                    self.message("Vehicle reset to the nearest road");
-                }
-            }
+    }
+
+    /// R: back to the road, N: a new car, J: a new plane.
+    fn handle_spawn_keys(&mut self) {
+        if is_key_pressed(KeyCode::R)
+            && let Some(i) = self.player_idx()
+            && self.reset_to_road(i)
+        {
+            self.message("Vehicle reset to the nearest road");
         }
         if is_key_pressed(KeyCode::N) {
             // spawn a fresh car next to the player
@@ -423,8 +478,10 @@ impl Game {
             self.spawn_in_front(Kind::Plane, 10.0);
             self.message("A plane appeared in front of you (F to get in, H for flight controls)");
         }
+    }
 
-        // ---------------- mouse: camera orbit / map pan / zoom
+    /// Mouse: camera orbit and zoom, or map pan and zoom.
+    fn handle_mouse(&mut self, dt: f32) {
         let mouse = Vec2::from(mouse_position());
         let md = mouse - self.last_mouse;
         self.last_mouse = mouse;
@@ -449,12 +506,11 @@ impl Game {
                 self.cam.orbit = lerp_angle(self.cam.orbit, 0.0, (1.5 * dt).min(1.0));
             }
         }
+    }
 
-        // ---------------- player
-        let up = is_key_down(KeyCode::W) || is_key_down(KeyCode::Up);
-        let down = is_key_down(KeyCode::S) || is_key_down(KeyCode::Down);
-        let left = is_key_down(KeyCode::A) || is_key_down(KeyCode::Left);
-        let right = is_key_down(KeyCode::D) || is_key_down(KeyCode::Right);
+    /// The player on foot.
+    fn walk(&mut self, arrows: Arrows, dt: f32) {
+        let Arrows { left, right, up, down } = arrows;
         if let Some(f) = self.foot.as_mut() {
             let speed = if is_key_down(KeyCode::LeftShift) { 8.0 } else { 4.2 };
             let turn = (right as i32 - left as i32) as f32;
@@ -477,6 +533,11 @@ impl Game {
                 }
             }
         }
+    }
+
+    /// Physics of the player's vehicle and the free (parked) cars and planes.
+    fn move_vehicles(&mut self, arrows: Arrows, dt: f32) {
+        let Arrows { left, right, up, down } = arrows;
         let inp = Input {
             throttle: (up as i32 as f32).max(self.auto.0),
             brake: down as i32 as f32,
@@ -494,7 +555,6 @@ impl Game {
         };
         let fly_idle = FlyInput { throttle: 0.0, pitch: 0.0, roll: 0.0, brake: true };
 
-        // ---------------- vehicles physics (player and free/parked cars and planes)
         let mut event = FlyEvent::None;
         let mut crashed = None;
         for (k, v) in self.vehicles.iter_mut().enumerate().filter(|(_, v)| v.ai.is_none()) {
@@ -532,8 +592,10 @@ impl Game {
             FlyEvent::Crash => self.message("Crash! The plane was towed to the nearest road"),
             _ => {}
         }
+    }
 
-        // ---------------- AI traffic
+    /// AI traffic: each car follows its route and stops for what is in front of it.
+    fn drive_traffic(&mut self, dt: f32) {
         let snapshot: Vec<(Vec2, Vec2, bool, f32)> = self.vehicles.iter().map(|v| (v.pos, forward(v.heading), v.alt() < vehicle::AIRBORNE, v.y)).collect();
         let foot_pos = self.foot.as_ref().map(|f| (f.pos, f.y));
         for i in 0..self.vehicles.len() {
@@ -557,10 +619,10 @@ impl Game {
                 let lat = rel.dot(right).abs();
                 if along > 0.5 && along < look && lat < 2.3 {
                     // ignore oncoming traffic that is already beside us
-                    if let Some(of) = other_fwd {
-                        if of.dot(fwd) < -0.5 && lat > 1.6 {
-                            return;
-                        }
+                    if let Some(of) = other_fwd
+                        && of.dot(fwd) < -0.5 && lat > 1.6
+                    {
+                        return;
                     }
                     blocked = true;
                 }
@@ -575,8 +637,10 @@ impl Game {
             }
             self.vehicles[i].ai_step(dt, &self.world, blocked);
         }
+    }
 
-        // ---------------- vehicle-vehicle collisions
+    /// Vehicles push each other apart (AI cars are not pushed, unless hit hard).
+    fn collide_vehicles(&mut self) {
         let n = self.vehicles.len();
         for i in 0..n {
             for j in (i + 1)..n {
@@ -634,8 +698,10 @@ impl Game {
                 }
             }
         }
+    }
 
-        // ---------------- traffic spawn / despawn
+    /// Removes vehicles far from the player and spawns traffic around them.
+    fn manage_traffic(&mut self) {
         let (pp, _) = self.player_pos();
         self.vehicles.retain(|v| {
             if v.is_player {
@@ -649,13 +715,6 @@ impl Game {
             let initial = ai_count < TRAFFIC_TARGET / 3;
             for _ in 0..if initial { 8 } else { 1 } {
                 self.spawn_traffic(pp, if initial { 25.0 } else { SPAWN_MIN });
-            }
-        }
-
-        if let Some((_, t)) = self.msg.as_mut() {
-            *t -= dt;
-            if *t <= 0.0 {
-                self.msg = None;
             }
         }
     }
@@ -939,6 +998,7 @@ impl Game {
     fn draw_hud(&mut self) {
         let (sw, sh) = (screen_width(), screen_height());
         let (pp, ph) = self.player_pos();
+        let player = hud::Pose { pos: pp, heading: ph };
         let others: Vec<(Vec2, Color)> = self
             .vehicles
             .iter()
@@ -947,116 +1007,117 @@ impl Game {
             .collect();
 
         if self.show_map {
-            self.hud.full_map(&self.renderer, &self.world, pp, ph, self.map_zoom, self.map_pan, &others);
+            self.hud.full_map(&self.renderer, &self.world, player, (self.map_zoom, self.map_pan), &others);
+            self.hud.end_frame();
             return;
         }
 
         // minimap bottom-left
         let ms = (sh * 0.27).clamp(160.0, 300.0);
-        self.hud.minimap(&self.renderer, 24.0, sh - ms - 24.0, ms, pp, ph, 260.0, &others);
+        self.hud.minimap(&self.renderer, (24.0, sh - ms - 24.0, ms), player, 260.0, &others);
 
         hud::vignette();
 
         self.hud.logo(22.0, 92.0, 1.0);
         self.hud.neon(&format!("{:.0} FPS", self.fps), 26.0, 124.0, 16.0, hud::LAVENDER);
-        let hint = "H: help   M: map";
-        let w = self.hud.measure(hint, 18.0);
-        self.hud.neon(hint, sw - w - 22.0, 34.0, 18.0, hud::CYAN);
+        self.hud.neon_right("H: help   M: map", sw - 22.0, 34.0, 18.0, hud::CYAN);
         let clock = daynight::clock_text(self.clock);
-        let w = self.hud.measure(&clock, 34.0);
-        self.hud.neon(&clock, sw - w - 22.0, 76.0, 34.0, if self.time_paused { hud::LAVENDER } else { hud::PINK });
+        self.hud.neon_right(&clock, sw - 22.0, 76.0, 34.0, if self.time_paused { hud::LAVENDER } else { hud::PINK });
         if self.time_paused {
-            let pw = self.hud.measure("paused", 16.0);
-            self.hud.neon("paused", sw - pw - 22.0, 98.0, 16.0, hud::CYAN);
+            self.hud.neon_right("paused", sw - 22.0, 98.0, 16.0, hud::CYAN);
         }
-
-        // location (bottom right)
-        let street = self.world.street_at(pp).unwrap_or("").to_string();
-        let district = match self.world.district_at(pp) {
-            Some((d, true)) => format!("{d}, Koszalin"),
-            Some((d, false)) => d.to_string(),
-            None => "Koszalin".to_string(),
-        };
-        let mut y = sh - 28.0;
-        let dw = self.hud.measure(&district, 22.0);
-        let district_col = if mielno::in_resort(pp) { hud::SUNSET } else { hud::CYAN };
-        self.hud.neon(&district, sw - dw - 26.0, y, 22.0, district_col);
-        y -= 36.0;
-        if !street.is_empty() {
-            let sw2 = self.hud.measure(&street, 34.0);
-            self.hud.neon(&street, sw - sw2 - 26.0, y, 34.0, hud::PINK);
-            y -= 46.0;
-        }
-        // speedometer
-        if let Some(i) = self.player_idx() {
-            let v = &self.vehicles[i];
-            // planes show the airspeed
-            let speed = v.flight.as_ref().map(|f| f.speed).unwrap_or(v.speed());
-            let kmh = (speed * 3.6).abs();
-            let s = format!("{kmh:.0}");
-            let w = self.hud.measure(&s, 68.0);
-            self.hud.neon(&s, sw - w - 96.0, y, 68.0, hud::CYAN);
-            self.hud.neon("km/h", sw - 84.0, y, 24.0, hud::PINK);
-            let name = v.kind.spec().name;
-            let w = self.hud.measure(name, 18.0);
-            self.hud.neon(name, sw - w - 26.0, y - 68.0, 18.0, hud::LAVENDER);
-            if let Some(f) = &v.flight {
-                let s = format!("ALT {:.0} m   THR {:.0}%", f.alt, f.throttle * 100.0);
-                let w = self.hud.measure(&s, 22.0);
-                self.hud.neon(&s, sw - w - 26.0, y - 96.0, 22.0, hud::CYAN);
-                if f.alt > 0.0 && f.speed < vehicle::STALL_SPEED * 1.1 && (get_time() * 3.0).fract() < 0.6 {
-                    let w = self.hud.measure("STALL", 26.0);
-                    self.hud.neon("STALL", sw - w - 26.0, y - 128.0, 26.0, hud::PINK);
-                }
-            }
-        } else {
-            let s = "on foot - press F near a car to get in";
-            let w = self.hud.measure(s, 20.0);
-            self.hud.neon(s, sw - w - 26.0, y, 20.0, hud::LAVENDER);
-        }
+        let y = self.draw_location(pp, sw - 26.0, sh - 28.0);
+        self.draw_speed(sw - 26.0, y);
 
         if let Some((m, t)) = &self.msg {
             let a = t.min(1.0);
             let w = self.hud.measure(m, 28.0);
             self.hud.neon(m, (sw - w) * 0.5, sh * 0.18, 28.0, Color::new(hud::SUNSET.r, hud::SUNSET.g, hud::SUNSET.b, a));
         }
-
         if self.show_help {
-            let lines = [
-                "CONTROLS",
-                "W / S, arrows   accelerate / brake, reverse",
-                "A / D           steer",
-                "Space           handbrake",
-                "F / Enter       get in / out of a car (take any car)",
-                "Shift           sprint (on foot)",
-                "V / C           camera mode     mouse drag: look around",
-                "Mouse wheel     camera distance",
-                "M               map of Koszalin",
-                "N / J           spawn a car / a plane in front of you",
-                "R               reset car to the nearest road",
-                "T (hold) / P    fast-forward / pause the time of day",
-                "1-0             teleport: Rynek, Dworzec PKP, Amfiteatr, Politechnika,",
-                "                Góra Chełmska, Teatr, Os. Unii Eur., Katedra, Jamno, Mielno",
-                "FLYING",
-                "W / S           throttle up / down (S also brakes on the ground)",
-                "A / D           bank and turn (steer on the ground)",
-                "Space / Down    pull up (take off above 72 km/h)",
-                "Shift / Up      push the nose down",
-            ];
-            let bw = 640.0;
-            let bh = lines.len() as f32 * 26.0 + 30.0;
-            let (bx, by) = ((sw - bw) * 0.5, (sh - bh) * 0.5);
-            draw_rectangle(bx, by, bw, bh, Color::from_rgba(18, 6, 36, 225));
-            hud::neon_rect(bx, by, bw, bh, hud::PINK);
-            for (i, l) in lines.iter().enumerate() {
-                if i == 0 || *l == "FLYING" {
-                    self.hud.neon(l, bx + 24.0, by + 36.0, 21.0, hud::CYAN);
-                } else {
-                    self.hud.text(l, bx + 24.0, by + 36.0 + i as f32 * 26.0, 19.0, Color::from_rgba(245, 235, 255, 255));
-                }
-            }
+            self.draw_help();
         }
         self.hud.text("© OpenStreetMap contributors", 24.0 + ms + 14.0, sh - 26.0, 14.0, Color::from_rgba(220, 200, 240, 170));
+        self.hud.end_frame();
+    }
+
+    /// District and street, right-aligned to `right` upwards from `y`. Returns the y above them.
+    fn draw_location(&mut self, p: Vec2, right: f32, y: f32) -> f32 {
+        let street = self.world.street_at(p).unwrap_or("").to_string();
+        let district = match self.world.district_at(p) {
+            Some((d, true)) => format!("{d}, Koszalin"),
+            Some((d, false)) => d.to_string(),
+            None => "Koszalin".to_string(),
+        };
+        let district_col = if mielno::in_resort(p) { hud::SUNSET } else { hud::CYAN };
+        self.hud.neon_right(&district, right, y, 22.0, district_col);
+        let mut y = y - 36.0;
+        if !street.is_empty() {
+            self.hud.neon_right(&street, right, y, 34.0, hud::PINK);
+            y -= 46.0;
+        }
+        y
+    }
+
+    /// Speedometer and vehicle name (with altitude and throttle when flying), right-aligned.
+    fn draw_speed(&mut self, right: f32, y: f32) {
+        let Some(i) = self.player_idx() else {
+            self.hud.neon_right("on foot - press F near a car to get in", right, y, 20.0, hud::LAVENDER);
+            return;
+        };
+        let v = &self.vehicles[i];
+        // planes show the airspeed
+        let speed = v.flight.as_ref().map_or(v.speed(), |f| f.speed);
+        self.hud.neon_right(&format!("{:.0}", (speed * 3.6).abs()), right - 70.0, y, 68.0, hud::CYAN);
+        self.hud.neon("km/h", right - 58.0, y, 24.0, hud::PINK);
+        self.hud.neon_right(v.kind.spec().name, right, y - 68.0, 18.0, hud::LAVENDER);
+        if let Some(f) = &v.flight {
+            let (alt, throttle, stalling) = (f.alt, f.throttle, f.alt > 0.0 && f.speed < vehicle::STALL_SPEED * 1.1);
+            self.hud.neon_right(&format!("ALT {alt:.0} m   THR {:.0}%", throttle * 100.0), right, y - 96.0, 22.0, hud::CYAN);
+            if stalling && (get_time() * 3.0).fract() < 0.6 {
+                self.hud.neon_right("STALL", right, y - 128.0, 26.0, hud::PINK);
+            }
+        }
+    }
+
+    /// The controls, in a box in the middle of the screen.
+    fn draw_help(&mut self) {
+        const HEADINGS: [&str; 2] = ["CONTROLS", "FLYING"];
+        let lines = [
+            "CONTROLS",
+            "W / S, arrows   accelerate / brake, reverse",
+            "A / D           steer",
+            "Space           handbrake",
+            "F / Enter       get in / out of a car (take any car)",
+            "Shift           sprint (on foot)",
+            "V / C           camera mode     mouse drag: look around",
+            "Mouse wheel     camera distance",
+            "M               map of Koszalin",
+            "N / J           spawn a car / a plane in front of you",
+            "R               reset car to the nearest road",
+            "T (hold) / P    fast-forward / pause the time of day",
+            "1-0             teleport: Rynek, Dworzec PKP, Amfiteatr, Politechnika,",
+            "                Góra Chełmska, Teatr, Os. Unii Eur., Katedra, Jamno, Mielno",
+            "FLYING",
+            "W / S           throttle up / down (S also brakes on the ground)",
+            "A / D           bank and turn (steer on the ground)",
+            "Space / Down    pull up (take off above 72 km/h)",
+            "Shift / Up      push the nose down",
+        ];
+        let (sw, sh) = (screen_width(), screen_height());
+        let bw = 640.0;
+        let bh = lines.len() as f32 * 26.0 + 30.0;
+        let (bx, by) = ((sw - bw) * 0.5, (sh - bh) * 0.5);
+        draw_rectangle(bx, by, bw, bh, Color::from_rgba(18, 6, 36, 225));
+        hud::neon_rect(bx, by, bw, bh, hud::PINK);
+        for (i, l) in lines.iter().enumerate() {
+            let y = by + 36.0 + i as f32 * 26.0;
+            if HEADINGS.contains(l) {
+                self.hud.neon(l, bx + 24.0, y, 21.0, hud::CYAN);
+            } else {
+                self.hud.text(l, bx + 24.0, y, 19.0, Color::from_rgba(245, 235, 255, 255));
+            }
+        }
     }
 }
 
@@ -1099,13 +1160,14 @@ async fn main() {
     };
     // the lie of the land (flat without the elevation file)
     let dem = std::path::Path::new(&path).with_file_name("koszalin_dem.bin");
-    if let Err(e) = terrain::init(&dem.to_string_lossy(), &data, &props::sea(&data)) {
+    let sea = props::sea(&data);
+    if let Err(e) = terrain::init(&dem.to_string_lossy(), &data, &sea) {
         eprintln!("No elevation data ({e}): the terrain is flat. Run tools/dem to build it.");
     }
     let t_load = t0.elapsed().as_secs_f32();
     loading.show(&["Loading AI slop..."]).await;
     let renderer = Renderer::new();
-    let world = world::build(&data, &renderer);
+    let world = world::build(&data, &sea, &renderer);
     drop(data);
     println!("Loaded in {:.2}s, built in {:.2}s: {}", t_load, t0.elapsed().as_secs_f32() - t_load, world.stats);
     let hud = hud::Hud::new(&world, &renderer, loading.fonts);
@@ -1185,17 +1247,17 @@ async fn main() {
         game.draw_hud();
 
         frame += 1;
-        if let Some(path) = &args.screenshot {
-            if frame == args.frames {
-                let img = get_screen_data();
-                let mut flipped = img.clone();
-                for px in flipped.bytes.chunks_mut(4) {
-                    px[3] = 255;
-                }
-                flipped.export_png(path);
-                println!("Screenshot saved to {path}");
-                break;
+        if let Some(path) = &args.screenshot
+            && frame == args.frames
+        {
+            let img = get_screen_data();
+            let mut flipped = img.clone();
+            for px in flipped.bytes.chunks_mut(4) {
+                px[3] = 255;
             }
+            flipped.export_png(path);
+            println!("Screenshot saved to {path}");
+            break;
         }
         next_frame().await;
     }

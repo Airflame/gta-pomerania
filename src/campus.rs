@@ -94,10 +94,10 @@ fn identify(a: &Area) -> Option<Part> {
         return Some(Part::SportsHall);
     }
     if rel(54.1863, 16.1950).length() < 170.0 {
-        if let Some(n) = RACLAWICKA.iter().find(|n| **n == name) {
-            if b == "university" || matches!(name, "H" | "J" | "L") {
-                return Some(Part::Raclawicka(n));
-            }
+        if let Some(n) = RACLAWICKA.iter().find(|n| **n == name)
+            && (b == "university" || matches!(name, "H" | "J" | "L"))
+        {
+            return Some(Part::Raclawicka(n));
         }
         if b == "university" && name.is_empty() {
             return Some(Part::Raclawicka(""));
@@ -229,7 +229,7 @@ fn facing_edge(ring: &[Vec2], dir: Vec2) -> (Vec2, Vec2) {
 fn front_span(ring: &[Vec2], dir: Vec2) -> (Vec2, Vec2) {
     let m = ring.iter().map(|p| p.dot(dir)).fold(f32::MIN, f32::max);
     let side = perp(dir);
-    let (lo, hi) = ring.iter().filter(|p| p.dot(dir) > m - 0.6).fold((f32::MAX, f32::MIN), |(lo, hi), p| (lo.min(p.dot(side)), hi.max(p.dot(side))));
+    let (lo, hi) = geom::extent(ring.iter().filter(|p| p.dot(dir) > m - 0.6), side);
     let (a, b) = (dir * m + side * lo, dir * m + side * hi);
     if out_normal(a, b).dot(dir) > 0.0 { (a, b) } else { (b, a) }
 }
@@ -265,7 +265,7 @@ fn wall_axis(ring: &[Vec2]) -> Vec2 {
     let ang = acc.y.atan2(acc.x) / 4.0;
     let u = Vec2::new(ang.cos(), ang.sin());
     let extent = |v: Vec2| {
-        let (lo, hi) = ring.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| (lo.min(p.dot(v)), hi.max(p.dot(v))));
+        let (lo, hi) = geom::extent(ring, v);
         hi - lo
     };
     if extent(u) >= extent(perp(u)) { u } else { perp(u) }
@@ -430,7 +430,7 @@ fn main_building(mb: &mut MeshBuilder, glow: &mut MeshBuilder, outer: &[Vec2]) {
         ax = -ax;
     }
     let ay = perp(ax); // points west-south-west, the front with the entrance plaza
-    let (lo, hi) = outer.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| (lo.min(p.dot(ax)), hi.max(p.dot(ax))));
+    let (lo, hi) = geom::extent(outer, ax);
     let (t1, t2) = (lo + 39.2, hi - 38.25);
     let part_c = clip(outer, ax, t1);
     let part_a = clip(outer, -ax, -t2);

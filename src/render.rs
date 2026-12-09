@@ -122,7 +122,6 @@ impl Place {
     }
 }
 
-#[derive(Default)]
 pub struct MeshBuilder {
     pub v: Vec<Vtx>,
     pub i: Vec<u32>,
@@ -130,6 +129,13 @@ pub struct MeshBuilder {
     pub max: Vec3,
     /// placement of vertices added from now on
     pub place: Place,
+}
+
+impl Default for MeshBuilder {
+    /// An empty mesh with an empty (inverted) bounding box, so the first vertex sets it.
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl MeshBuilder {
@@ -179,6 +185,19 @@ impl MeshBuilder {
         for k in 0..n {
             self.i.extend_from_slice(&[base, base + 1 + k, base + 1 + (k + 1) % n]);
         }
+    }
+
+    pub fn with_capacity(vertices: usize, indices: usize) -> Self {
+        MeshBuilder { v: Vec::with_capacity(vertices), i: Vec::with_capacity(indices), ..Self::new() }
+    }
+
+    /// Appends another mesh as it is (already placed).
+    pub fn extend(&mut self, o: &MeshBuilder) {
+        let base = self.v.len() as u32;
+        self.v.extend_from_slice(&o.v);
+        self.i.extend(o.i.iter().map(|i| i + base));
+        self.min = self.min.min(o.min);
+        self.max = self.max.max(o.max);
     }
 
     /// Appends another mesh (placed by this mesh's `place`).
@@ -1125,11 +1144,10 @@ impl Renderer {
         gl.flush();
         let ctx = gl.quad_context;
         ctx.begin_default_pass(PassAction::Nothing);
-        let (fw, fh) = framebuffer_size();
+        let (_, fh) = framebuffer_size();
         let s = macroquad::prelude::screen_dpi_scale();
         let (vx, vw, vh) = ((x * s) as i32, (w * s) as i32, (h * s) as i32);
         let vy = fh - ((y * s) as i32 + vh);
-        let _ = fw;
         ctx.apply_viewport(vx, vy, vw, vh);
         ctx.apply_scissor_rect(vx, vy, vw, vh);
         ctx.apply_pipeline(&self.flat_pipeline);
@@ -1175,5 +1193,29 @@ impl Renderer {
     pub fn end(&self) {
         let gl = unsafe { get_internal_gl() };
         gl.quad_context.end_render_pass();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounds_start_empty_and_grow() {
+        for mut mb in [MeshBuilder::new(), MeshBuilder::default(), MeshBuilder::with_capacity(3, 3)] {
+            mb.tri(Vec3::new(5.0, 1.0, 5.0), Vec3::new(6.0, 1.0, 5.0), Vec3::new(5.0, 2.0, 6.0), [9, 9, 9]);
+            assert_eq!((mb.min, mb.max), (Vec3::new(5.0, 1.0, 5.0), Vec3::new(6.0, 2.0, 6.0)));
+        }
+    }
+
+    #[test]
+    fn extend_offsets_the_indices() {
+        let mut a = MeshBuilder::new();
+        a.tri(Vec3::ZERO, Vec3::X, Vec3::Z, [1, 1, 1]);
+        let mut b = MeshBuilder::new();
+        b.tri(Vec3::Y, Vec3::X + Vec3::Y, Vec3::Z + Vec3::Y, [2, 2, 2]);
+        a.extend(&b);
+        assert_eq!(a.i, vec![0, 1, 2, 3, 4, 5]);
+        assert_eq!((a.min, a.max), (Vec3::ZERO, Vec3::ONE));
     }
 }

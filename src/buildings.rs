@@ -6,7 +6,7 @@
 use crate::geom;
 use crate::osm::Tags;
 use crate::render::{shade, v3, Facade, MeshBuilder, MAT_ADD, MAT_GLOW};
-use crate::world::{near_street, parse_colour, parse_num, perp, pick, scale, Chunks, Map2D, RoadSeg, NEON};
+use crate::world::{parse_colour, parse_num, perp, pick, scale, Chunks, Map2D, RoadKind, Roads, NEON};
 use macroquad::math::{Vec2, Vec3};
 
 pub struct BuildingStyle {
@@ -21,12 +21,6 @@ pub struct BuildingStyle {
     pub solid: bool,
     pub roof_only: bool,
     pub house: bool,
-}
-
-/// Context needed to place street-facing details.
-pub struct Ctx<'a> {
-    pub segs: &'a [RoadSeg],
-    pub seg_grid: &'a geom::Grid,
 }
 
 const BRICK: [[u8; 3]; 5] = [[160, 70, 50], [142, 62, 48], [172, 92, 64], [126, 58, 46], [196, 158, 112]];
@@ -146,11 +140,8 @@ pub fn building_style(tags: &Tags, area: f32, rectness: f32, seed: f32, seed2: f
     let roof = tags.get("roof:colour").and_then(|c| parse_colour(c)).unwrap_or_else(|| {
         if pitched.is_some() { pick(&tiles, seed2) } else { pick(&flats, seed2 * 0.7 + seed * 0.3) }
     });
-    let mut height = height;
-    if pitched.is_some() && height_tag.is_some() {
-        // tagged height includes the roof: walls lower
-        height = (height * 0.72).max(2.6);
-    }
+    // a tagged height includes the roof: the walls are lower
+    let height = if pitched.is_some() && height_tag.is_some() { (height * 0.72).max(2.6) } else { height };
 
     BuildingStyle {
         height,
@@ -221,12 +212,13 @@ pub fn facade_walls(mb: &mut MeshBuilder, ring: &[Vec2], y0: f32, h: f32, wall: 
     }
 }
 
-pub fn add_building(ch: &mut Chunks, ctx: &Ctx, outer: &[Vec2], holes: &[Vec<Vec2>], tags: &Tags, walls_out: &mut Vec<(Vec2, Vec2)>, map: &mut Map2D) {
+pub fn add_building(ch: &mut Chunks, roads: Roads, outer: &[Vec2], holes: &[Vec<Vec2>], tags: &Tags, walls_out: &mut Vec<(Vec2, Vec2)>, map: &mut Map2D) {
     let Some((outer, holes, area)) = normalise(outer, holes) else { return };
     let c = geom::centroid(&outer);
     let (oc, ou, oa, ob) = geom::min_area_obb(&outer);
     let rectness = if holes.is_empty() { area / (4.0 * oa * ob).max(1e-3) } else { 0.0 };
     let (seed, seed2) = (geom::hash01(c.x, c.y, 1), geom::hash01(c.x, c.y, 2));
+    let tris = geom::triangulate(&outer, &holes);
     let mut style = building_style(tags, area, rectness, seed, seed2, c);
     if let Some((facade, wall)) = crate::campus::street_look(tags, seed) {
         style.facade = facade;
@@ -234,7 +226,6 @@ pub fn add_building(ch: &mut Chunks, ctx: &Ctx, outer: &[Vec2], holes: &[Vec<Vec
     }
     let look = if crate::mielno::in_resort(c) { crate::mielno::restyle(&mut style, tags, area, seed, seed2) } else { crate::mielno::Look::Plain };
     let h = style.height;
-    let tris = geom::triangulate(&outer, &holes);
     // the resort's buildings are gold on the map
     let map_col = if look == crate::mielno::Look::Plain { [70, 48, 100] } else { [128, 92, 44] };
     for t in &tris {
@@ -274,108 +265,155 @@ pub fn add_building(ch: &mut Chunks, ctx: &Ctx, outer: &[Vec2], holes: &[Vec<Vec
     let shop_style = matches!(style.facade, Facade::Tenement | Facade::Prefab | Facade::Brick | Facade::Storefront | Facade::Modernist);
     let street_facing = |a: Vec2, b: Vec2| -> bool {
         let mid = (a + b) * 0.5 + out_normal(a, b) * 2.0;
-        a.distance(b) > 5.0 && near_street(ctx.segs, ctx.seg_grid, mid, 13.0)
+        a.distance(b) > 5.0 && roads.any_near(mid, 13.0, RoadKind::street)
     };
     let shop_of = |a: Vec2, b: Vec2| shop_style && style.levels >= 2.0 && street_facing(a, b);
     facade_walls(mb, &outer, 0.0, h, style.wall, style.facade, style.windows, floor_h, &shop_of);
     for hole in &holes {
         facade_walls(mb, hole, 0.0, h, style.wall, style.facade, style.windows, floor_h, &|_, _| false);
     }
-
-    let flat = style.pitched.is_none();
-    let n = outer.len();
-
-    // Parapet around flat roofs (double-sided quad, plain)
-    if flat && !matches!(style.facade, Facade::House | Facade::Timber | Facade::Gothic) && area > 60.0 {
-        let pc = scale(style.wall, 0.86);
-        for i in 0..n {
-            let (a, b) = (outer[i], outer[(i + 1) % n]);
-            let nrm = out_normal(a, b);
-            mb.quad([v3(a, h), v3(b, h), v3(b, h + 0.8), v3(a, h + 0.8)], shade(pc, Vec3::new(nrm.x, 0.0, nrm.y)));
-        }
-    }
-
-    // Cornice on tenements and brick buildings
-    if matches!(style.facade, Facade::Tenement | Facade::Brick) && style.levels >= 2.0 {
-        let cc = scale(style.wall, if style.facade == Facade::Brick { 1.3 } else { 1.12 });
-        let top = if flat { h } else { h - 0.15 };
-        for i in 0..n {
-            let (a, b) = (outer[i], outer[(i + 1) % n]);
-            let nrm = out_normal(a, b);
-            let d = (b - a).normalize_or_zero();
-            let (ao, bo) = (a + nrm * 0.3 - d * 0.3, b + nrm * 0.3 + d * 0.3);
-            mb.quad([v3(ao, top - 0.5), v3(bo, top - 0.5), v3(bo, top), v3(ao, top)], shade(cc, Vec3::new(nrm.x, 0.0, nrm.y)));
-            mb.quad([v3(a, top), v3(b, top), v3(bo, top), v3(ao, top)], shade(cc, Vec3::Y));
-            mb.quad([v3(a, top - 0.5), v3(b, top - 0.5), v3(bo, top - 0.5), v3(ao, top - 0.5)], shade(cc, -Vec3::Y));
-        }
-    }
-
-    // Balconies on prefab and some modernist blocks
-    let balcony_style = style.facade == Facade::Prefab || (style.facade == Facade::Modernist && seed2 < 0.35);
-    if balcony_style && style.levels >= 3.0 && !style.house {
-        let accent = pick(&TENEMENT, geom::hash01(c.x, c.y, 13));
-        let cell = style.facade.cell();
-        let mut count = 0;
-        for i in 0..n {
-            let (a, b) = (outer[i], outer[(i + 1) % n]);
-            let len = a.distance(b);
-            if len < 9.0 || count > 240 {
-                continue;
-            }
-            // not every facade has balconies
-            if geom::hash01(a.x, a.y, 14) < 0.35 {
-                continue;
-            }
-            let nrm = out_normal(a, b);
-            let d = (b - a) / len;
-            let u0 = (len % cell) * 0.5;
-            let mut k = 0;
-            let mut s = u0 + cell * 0.5;
-            while s < len - cell * 0.5 {
-                if k % 2 == 1 {
-                    let p = a + d * s;
-                    for f in 1..style.levels as i32 {
-                        balcony(mb, p, d, nrm, f as f32 * floor_h, accent);
-                        count += 1;
-                    }
-                }
-                k += 1;
-                s += cell;
-            }
-        }
-    }
-
-    // Striped awnings over some shop fronts
+    let fp = Footprint { outer, area, tris, c, oc, ou, oa, ob, seed, seed2 };
+    parapet(mb, &fp, &style);
+    cornice(mb, &fp, &style);
+    balconies(mb, &fp, &style, floor_h);
     if shop_style && style.levels >= 2.0 {
-        for i in 0..n {
-            let (a, b) = (outer[i], outer[(i + 1) % n]);
-            let len = a.distance(b);
-            if !(4.0..=40.0).contains(&len) || geom::hash01(a.x, b.y, 15) > 0.4 || !street_facing(a, b) {
-                continue;
+        awnings(mb, &fp.outer, floor_h, &street_facing);
+    }
+    roof(mb, &mut glow, &fp, &style);
+    neon_trim(mb, &mut glow, &fp, &style, look);
+    crate::mielno::dress(mb, &mut glow, &fp.outer, look, &style, h, floor_h, area, &street_facing);
+    if !glow.i.is_empty() {
+        ch.glow_at(c).append(&glow);
+    }
+}
+
+
+/// A footprint made ready for building on, and what is derived from it.
+struct Footprint {
+    outer: Vec<Vec2>,
+    area: f32,
+    tris: Vec<[Vec2; 3]>,
+    /// centroid
+    c: Vec2,
+    /// minimum-area bounding box: centre, unit axis, half length and half width
+    oc: Vec2,
+    ou: Vec2,
+    oa: f32,
+    ob: f32,
+    /// per-building random numbers
+    seed: f32,
+    seed2: f32,
+}
+
+/// Parapet around flat roofs (double-sided quad, plain).
+fn parapet(mb: &mut MeshBuilder, fp: &Footprint, style: &BuildingStyle) {
+    let (outer, h, n) = (&fp.outer, style.height, fp.outer.len());
+    let (flat, area) = (style.pitched.is_none(), fp.area);
+    if !(flat && !matches!(style.facade, Facade::House | Facade::Timber | Facade::Gothic) && area > 60.0) {
+        return;
+    }
+    let pc = scale(style.wall, 0.86);
+    for i in 0..n {
+        let (a, b) = (outer[i], outer[(i + 1) % n]);
+        let nrm = out_normal(a, b);
+        mb.quad([v3(a, h), v3(b, h), v3(b, h + 0.8), v3(a, h + 0.8)], shade(pc, Vec3::new(nrm.x, 0.0, nrm.y)));
+    }
+}
+
+/// Cornice on tenements and brick buildings.
+fn cornice(mb: &mut MeshBuilder, fp: &Footprint, style: &BuildingStyle) {
+    let (outer, h, n) = (&fp.outer, style.height, fp.outer.len());
+    let flat = style.pitched.is_none();
+    if !(matches!(style.facade, Facade::Tenement | Facade::Brick) && style.levels >= 2.0) {
+        return;
+    }
+    let cc = scale(style.wall, if style.facade == Facade::Brick { 1.3 } else { 1.12 });
+    let top = if flat { h } else { h - 0.15 };
+    for i in 0..n {
+        let (a, b) = (outer[i], outer[(i + 1) % n]);
+        let nrm = out_normal(a, b);
+        let d = (b - a).normalize_or_zero();
+        let (ao, bo) = (a + nrm * 0.3 - d * 0.3, b + nrm * 0.3 + d * 0.3);
+        mb.quad([v3(ao, top - 0.5), v3(bo, top - 0.5), v3(bo, top), v3(ao, top)], shade(cc, Vec3::new(nrm.x, 0.0, nrm.y)));
+        mb.quad([v3(a, top), v3(b, top), v3(bo, top), v3(ao, top)], shade(cc, Vec3::Y));
+        mb.quad([v3(a, top - 0.5), v3(b, top - 0.5), v3(bo, top - 0.5), v3(ao, top - 0.5)], shade(cc, -Vec3::Y));
+    }
+}
+
+/// Balconies on prefab and some modernist blocks.
+fn balconies(mb: &mut MeshBuilder, fp: &Footprint, style: &BuildingStyle, floor_h: f32) {
+    let (outer, n, c, seed2) = (&fp.outer, fp.outer.len(), fp.c, fp.seed2);
+    let balcony_style = style.facade == Facade::Prefab || (style.facade == Facade::Modernist && seed2 < 0.35);
+    if !(balcony_style && style.levels >= 3.0 && !style.house) {
+        return;
+    }
+    let accent = pick(&TENEMENT, geom::hash01(c.x, c.y, 13));
+    let cell = style.facade.cell();
+    let mut count = 0;
+    for i in 0..n {
+        let (a, b) = (outer[i], outer[(i + 1) % n]);
+        let len = a.distance(b);
+        if len < 9.0 || count > 240 {
+            continue;
+        }
+        // not every facade has balconies
+        if geom::hash01(a.x, a.y, 14) < 0.35 {
+            continue;
+        }
+        let nrm = out_normal(a, b);
+        let d = (b - a) / len;
+        let u0 = (len % cell) * 0.5;
+        let mut k = 0;
+        let mut s = u0 + cell * 0.5;
+        while s < len - cell * 0.5 {
+            if k % 2 == 1 {
+                let p = a + d * s;
+                for f in 1..style.levels as i32 {
+                    balcony(mb, p, d, nrm, f as f32 * floor_h, accent);
+                    count += 1;
+                }
             }
-            let nrm = out_normal(a, b);
-            let d = (b - a) / len;
-            let col = pick(&AWNING, geom::hash01(b.x, a.y, 16));
-            let (yw, yo) = (floor_h * 0.86, floor_h * 0.7);
-            let stripes = (len / 0.9).floor().max(1.0) as i32;
-            let w = len / stripes as f32;
-            let sn = Vec3::new(nrm.x, 1.6, nrm.y);
-            for k in 0..stripes {
-                let (s0, s1) = (a + d * (k as f32 * w), a + d * ((k + 1) as f32 * w));
-                let cc = if k % 2 == 0 { col } else { [242, 238, 230] };
-                mb.quad([v3(s0 + nrm * 0.05, yw), v3(s1 + nrm * 0.05, yw), v3(s1 + nrm * 1.4, yo), v3(s0 + nrm * 1.4, yo)], shade(cc, sn));
-            }
-            // valance
-            mb.quad([v3(a + nrm * 1.4, yo), v3(b + nrm * 1.4, yo), v3(b + nrm * 1.4, yo - 0.25), v3(a + nrm * 1.4, yo - 0.25)], shade(col, Vec3::new(nrm.x, 0.0, nrm.y)));
+            k += 1;
+            s += cell;
         }
     }
+}
 
-    // Roof
+/// Striped awnings over some shop fronts.
+fn awnings(mb: &mut MeshBuilder, outer: &[Vec2], floor_h: f32, street_facing: &dyn Fn(Vec2, Vec2) -> bool) {
+    let n = outer.len();
+    for i in 0..n {
+        let (a, b) = (outer[i], outer[(i + 1) % n]);
+        let len = a.distance(b);
+        if !(4.0..=40.0).contains(&len) || geom::hash01(a.x, b.y, 15) > 0.4 || !street_facing(a, b) {
+            continue;
+        }
+        let nrm = out_normal(a, b);
+        let d = (b - a) / len;
+        let col = pick(&AWNING, geom::hash01(b.x, a.y, 16));
+        let (yw, yo) = (floor_h * 0.86, floor_h * 0.7);
+        let stripes = (len / 0.9).floor().max(1.0) as i32;
+        let w = len / stripes as f32;
+        let sn = Vec3::new(nrm.x, 1.6, nrm.y);
+        for k in 0..stripes {
+            let (s0, s1) = (a + d * (k as f32 * w), a + d * ((k + 1) as f32 * w));
+            let cc = if k % 2 == 0 { col } else { [242, 238, 230] };
+            mb.quad([v3(s0 + nrm * 0.05, yw), v3(s1 + nrm * 0.05, yw), v3(s1 + nrm * 1.4, yo), v3(s0 + nrm * 1.4, yo)], shade(cc, sn));
+        }
+        // valance
+        mb.quad([v3(a + nrm * 1.4, yo), v3(b + nrm * 1.4, yo), v3(b + nrm * 1.4, yo - 0.25), v3(a + nrm * 1.4, yo - 0.25)], shade(col, Vec3::new(nrm.x, 0.0, nrm.y)));
+    }
+}
+
+/// Flat roof with rooftop clutter, or a gable or hipped roof with a chimney.
+fn roof(mb: &mut MeshBuilder, glow: &mut MeshBuilder, fp: &Footprint, style: &BuildingStyle) {
+    let &Footprint { ref outer, ref tris, area, c, oc, ou, oa, ob, seed, seed2, .. } = fp;
+    let h = style.height;
     let v = perp(ou);
     match style.pitched {
         None => {
             let rc = shade(style.roof, Vec3::Y);
-            for t in &tris {
+            for t in tris {
                 mb.tri(v3(t[0], h), v3(t[1], h), v3(t[2], h), rc);
             }
             // rooftop clutter: machine rooms, AC units, aerials
@@ -385,7 +423,7 @@ pub fn add_building(ch: &mut Chunks, ctx: &Ctx, outer: &[Vec2], holes: &[Vec<Vec
                     let r1 = geom::hash01(c.x, c.y, 20 + j as u32) * 2.0 - 1.0;
                     let r2 = geom::hash01(c.x, c.y, 30 + j as u32) * 2.0 - 1.0;
                     let p = oc + ou * (r1 * oa * 0.55) + v * (r2 * ob * 0.55);
-                    if !geom::point_in_polygon(p, &outer) {
+                    if !geom::point_in_polygon(p, outer) {
                         continue;
                     }
                     let sz = 1.2 + geom::hash01(p.x, p.y, 21) * 3.0;
@@ -437,7 +475,7 @@ pub fn add_building(ch: &mut Chunks, ctx: &Ctx, outer: &[Vec2], holes: &[Vec<Vec
                 roof_tri(mb, v3(corner(1.0, -1.0), eh), v3(corner(1.0, 1.0), eh), r1, style.roof);
             }
             let rc = shade(style.roof, -Vec3::Y);
-            for t in &tris {
+            for t in tris {
                 mb.tri(v3(t[0], h - 0.05), v3(t[1], h - 0.05), v3(t[2], h - 0.05), rc);
             }
             // chimney
@@ -448,40 +486,41 @@ pub fn add_building(ch: &mut Chunks, ctx: &Ctx, outer: &[Vec2], holes: &[Vec<Vec
             }
         }
     }
+}
 
-    // Neon trim along the top of the facade, with a soft additive halo
+/// Neon trim along the top of the facade, with a soft additive halo.
+fn neon_trim(mb: &mut MeshBuilder, glow: &mut MeshBuilder, fp: &Footprint, style: &BuildingStyle, look: crate::mielno::Look) {
+    let (outer, n, c, area, h) = (&fp.outer, fp.outer.len(), fp.c, fp.area, style.height);
+    let flat = style.pitched.is_none();
     let trim_seed = geom::hash01(c.x, c.y, 11);
     let tall = h >= 8.0;
     let trims_ok = style.windows && !matches!(style.facade, Facade::Gothic | Facade::Timber) && look != crate::mielno::Look::Lux;
     let glass_tower = style.facade == Facade::Glass && h > 14.0;
-    if trims_ok && (glass_tower || (tall && trim_seed < 0.55) || (!tall && trim_seed < 0.08)) {
-        let col = NEON[(geom::hash01(c.x, c.y, 12) * NEON.len() as f32) as usize % NEON.len()];
-        let base = if flat && area > 60.0 && !matches!(style.facade, Facade::House) { h + 0.8 } else { h };
-        let (y0, y1) = if style.pitched.is_some() { (h - 0.42, h - 0.2) } else { (base - 0.5, base - 0.22) };
-        for i in 0..n {
-            let (a, b) = (outer[i], outer[(i + 1) % n]);
-            let len = a.distance(b);
-            if len < 0.5 {
-                continue;
-            }
-            let o = out_normal(a, b) * 0.08;
-            let e = (b - a) / len * 0.08;
-            let (a2, b2) = (a + o - e, b + o + e);
-            mb.quad_m([v3(a2, y0), v3(b2, y0), v3(b2, y1), v3(a2, y1)], [col; 4], MAT_GLOW);
-            let (ga, gb) = (a2 + o * 0.5, b2 + o * 0.5);
-            let hc = scale(col, 0.3);
-            glow.quad_m([v3(ga, y1), v3(gb, y1), v3(gb, y1 + 0.45), v3(ga, y1 + 0.45)], [hc, hc, [0; 3], [0; 3]], MAT_ADD);
-            glow.quad_m([v3(ga, y0), v3(gb, y0), v3(gb, y0 - 0.9), v3(ga, y0 - 0.9)], [hc, hc, [0; 3], [0; 3]], MAT_ADD);
-            // vertical neon edges on glass towers
-            if glass_tower && trim_seed < 0.5 {
-                let o2 = out_normal(a, b) * 0.1;
-                mb.quad_m([v3(a + o2, 0.5), v3(a + o2 + (b - a) / len * 0.25, 0.5), v3(a + o2 + (b - a) / len * 0.25, y0), v3(a + o2, y0)], [col; 4], MAT_GLOW);
-            }
-        }
+    if !(trims_ok && (glass_tower || (tall && trim_seed < 0.55) || (!tall && trim_seed < 0.08))) {
+        return;
     }
-    crate::mielno::dress(mb, &mut glow, &outer, look, &style, h, floor_h, area, &street_facing);
-    if !glow.i.is_empty() {
-        ch.glow_at(c).append(&glow);
+    let col = NEON[(geom::hash01(c.x, c.y, 12) * NEON.len() as f32) as usize % NEON.len()];
+    let base = if flat && area > 60.0 && !matches!(style.facade, Facade::House) { h + 0.8 } else { h };
+    let (y0, y1) = if style.pitched.is_some() { (h - 0.42, h - 0.2) } else { (base - 0.5, base - 0.22) };
+    for i in 0..n {
+        let (a, b) = (outer[i], outer[(i + 1) % n]);
+        let len = a.distance(b);
+        if len < 0.5 {
+            continue;
+        }
+        let o = out_normal(a, b) * 0.08;
+        let e = (b - a) / len * 0.08;
+        let (a2, b2) = (a + o - e, b + o + e);
+        mb.quad_m([v3(a2, y0), v3(b2, y0), v3(b2, y1), v3(a2, y1)], [col; 4], MAT_GLOW);
+        let (ga, gb) = (a2 + o * 0.5, b2 + o * 0.5);
+        let hc = scale(col, 0.3);
+        glow.quad_m([v3(ga, y1), v3(gb, y1), v3(gb, y1 + 0.45), v3(ga, y1 + 0.45)], [hc, hc, [0; 3], [0; 3]], MAT_ADD);
+        glow.quad_m([v3(ga, y0), v3(gb, y0), v3(gb, y0 - 0.9), v3(ga, y0 - 0.9)], [hc, hc, [0; 3], [0; 3]], MAT_ADD);
+        // vertical neon edges on glass towers
+        if glass_tower && trim_seed < 0.5 {
+            let o2 = out_normal(a, b) * 0.1;
+            mb.quad_m([v3(a + o2, 0.5), v3(a + o2 + (b - a) / len * 0.25, 0.5), v3(a + o2 + (b - a) / len * 0.25, y0), v3(a + o2, y0)], [col; 4], MAT_GLOW);
+        }
     }
 }
 

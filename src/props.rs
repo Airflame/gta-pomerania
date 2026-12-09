@@ -2,32 +2,15 @@
 //! traffic lights, bus shelters, benches, fountains, memorials, city walls and hedges,
 //! piers and groynes, lattice masts, boats on large lakes and beach umbrellas.
 
-use crate::geom::{self, Grid};
-use crate::osm::{Area, MapData, Tags};
+use crate::geom;
+use crate::osm::{tag, Area, MapData};
 use crate::render::{shade, v3, MeshBuilder, MAT_ADD, MAT_GLOW, MAT_WATER};
-use crate::world::{parse_num, perp, Chunks, RoadKind, RoadSeg};
+use crate::world::{parse_num, perp, Chunks, RoadKind, Roads};
 use macroquad::math::{Vec2, Vec3};
 
 const WOOD: [u8; 3] = [150, 110, 82];
 const METAL: [u8; 3] = [70, 68, 82];
 const STONE: [u8; 3] = [178, 172, 180];
-
-/// Nearest drivable road segment within `r`: (closest point, unit direction, kind).
-fn nearest_road(segs: &[RoadSeg], grid: &Grid, p: Vec2, r: f32) -> Option<(Vec2, Vec2, RoadKind)> {
-    let mut best: Option<(f32, Vec2, Vec2, RoadKind)> = None;
-    grid.query(p - Vec2::splat(r), p + Vec2::splat(r), |i| {
-        let s = &segs[i as usize];
-        if !matches!(s.kind, RoadKind::Major | RoadKind::Minor | RoadKind::Living | RoadKind::Service) {
-            return;
-        }
-        let (q, _) = geom::closest_point_on_segment(p, s.a, s.b);
-        let d = q.distance(p);
-        if d < r && best.map(|b| d < b.0).unwrap_or(true) {
-            best = Some((d, q, (s.b - s.a).normalize_or_zero(), s.kind));
-        }
-    });
-    best.map(|(_, q, d, k)| (q, d, k))
-}
 
 fn half_width(k: RoadKind) -> f32 {
     match k {
@@ -35,10 +18,6 @@ fn half_width(k: RoadKind) -> f32 {
         RoadKind::Minor => 3.3,
         _ => 2.6,
     }
-}
-
-fn tag<'a>(t: &'a Tags, k: &str) -> &'a str {
-    t.get(k).map(|s| s.as_str()).unwrap_or("")
 }
 
 /// Triangles of the sea north of the coastline (the coast here runs roughly west-east).
@@ -111,7 +90,7 @@ pub fn lattice(mb: &mut MeshBuilder, glow: &mut MeshBuilder, c: Vec2, h: f32, ma
     }
 }
 
-pub fn build(ch: &mut Chunks, data: &MapData, segs: &[RoadSeg], grid: &Grid, walls: &mut Vec<(Vec2, Vec2)>) -> usize {
+pub fn build(ch: &mut Chunks, data: &MapData, roads: Roads, walls: &mut Vec<(Vec2, Vec2)>) -> usize {
     let mut count = 0;
     // ---- point features
     for p in &data.points {
@@ -121,13 +100,13 @@ pub fn build(ch: &mut Chunks, data: &MapData, segs: &[RoadSeg], grid: &Grid, wal
         let mut glow = MeshBuilder::new();
         match (tag(t, "highway"), tag(t, "amenity"), tag(t, "historic"), tag(t, "man_made")) {
             ("traffic_signals", _, _, _) => {
-                let Some((q, d, k)) = nearest_road(segs, grid, p.pos, 12.0) else { continue };
+                let Some((q, d, k)) = roads.nearest(p.pos, 12.0, RoadKind::drivable) else { continue };
                 let side = perp(d);
                 let pole = q + side * (half_width(k) + 0.8);
                 traffic_light(&mut mb, &mut glow, pole, -side, d, h);
             }
             ("bus_stop", _, _, _) => {
-                let Some((q, d, k)) = nearest_road(segs, grid, p.pos, 15.0) else { continue };
+                let Some((q, d, k)) = roads.nearest(p.pos, 15.0, RoadKind::drivable) else { continue };
                 let side = perp(d);
                 let at = if (p.pos - q).dot(side) >= 0.0 { 1.0 } else { -1.0 };
                 let pos = q + side * at * (half_width(k) + 2.4);
@@ -394,11 +373,7 @@ fn groyne(ch: &mut Chunks, pts: &[Vec2]) {
 
 /// Sailboats and motorboats scattered on a large lake, with mast-top lights.
 fn boats(ch: &mut Chunks, a: &Area, area: f32) -> usize {
-    let (mut lo, mut hi) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
-    for p in &a.outer {
-        lo = lo.min(*p);
-        hi = hi.max(*p);
-    }
+    let (lo, hi) = geom::bounds(&a.outer);
     let want = ((area / 1.0e6) * 2.5).min(60.0) as usize;
     let mut placed = 0;
     let mut tries = 0;
