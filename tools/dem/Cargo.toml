@@ -1,0 +1,11 @@
+[package]
+name = "dem"
+version = "0.1.0"
+edition = "2024"
+description = "Builds the elevation grid (assets/koszalin_dem.bin) from the public Terrarium elevation tiles"
+
+[dependencies]
+image = { version = "0.24", default-features = false, features = ["png"] }
+
+[profile.release]
+debug = false
