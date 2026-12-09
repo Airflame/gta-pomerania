@@ -2,15 +2,11 @@
 
 use macroquad::math::Vec2;
 
+/// Area of a polygon, positive when counter-clockwise in x/y. Taken about its first point:
+/// with world coordinates in the thousands the textbook sum would lose whole square metres.
 pub fn signed_area(poly: &[Vec2]) -> f32 {
-    let n = poly.len();
-    let mut a = 0.0;
-    for i in 0..n {
-        let p = poly[i];
-        let q = poly[(i + 1) % n];
-        a += p.x * q.y - q.x * p.y;
-    }
-    a * 0.5
+    let Some(&o) = poly.first() else { return 0.0 };
+    poly.windows(2).map(|w| (w[0] - o).perp_dot(w[1] - o)).sum::<f32>() * 0.5
 }
 
 /// Removes a duplicated closing point (OSM rings repeat the first node).
@@ -209,6 +205,10 @@ mod tests {
         closed.push(closed[0]);
         assert_eq!(open_ring(&closed), square());
         assert_eq!(centroid(&square()), Vec2::splat(5.0));
+        // far from the origin (the Jamno spit is ~13 km out): still exact, not rounded away
+        let far: Vec<Vec2> = [(0.0, 0.0), (1.5, 0.0), (1.5, 1.0), (0.0, 1.0)].iter().map(|&(x, y)| Vec2::new(1371.3 + x, -13218.7 + y)).collect();
+        assert!((signed_area(&far) - 1.5).abs() < 1e-3, "{}", signed_area(&far));
+        assert!((signed_area(&far.iter().rev().copied().collect::<Vec<_>>()) + 1.5).abs() < 1e-3);
     }
 
     #[test]

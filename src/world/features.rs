@@ -310,11 +310,12 @@ pub(super) fn linear_features(cx: &LinesCtx) -> (LinesPart, Vec<Chunks>) {
 /// Builds all areas on all cores. Returns what they add to the world apart from the meshes,
 /// and the meshes of each part (in area order).
 pub(super) fn area_features(data: &MapData, site: &Site, hints: &landmarks::Hints) -> (AreasPart, Vec<Chunks>) {
+    let lifts = layer_lifts(data);
     let mut areas = AreasPart::default();
     let mut meshes = Vec::new();
     for mut part in par::map_ranges(data.areas.len(), |r| {
         let mut out = AreasPart::default();
-        data.areas[r].iter().for_each(|a| area_feature(&mut out, a, site, hints));
+        r.for_each(|i| area_feature(&mut out, &data.areas[i], lifts[i], site, hints));
         out
     }) {
         meshes.push(std::mem::take(&mut part.ch));
@@ -323,8 +324,70 @@ pub(super) fn area_features(data: &MapData, site: &Site, hints: &landmarks::Hint
     (areas, meshes)
 }
 
-/// Area `a`: a building, or a ground layer (land use, water) with trees scattered over it.
-fn area_feature(out: &mut AreasPart, a: &Area, site: &Site, hints: &landmarks::Hints) {
+/// Is `p` inside the area (and not in one of its holes)?
+fn in_area(p: Vec2, a: &Area) -> bool {
+    geom::point_in_polygon(p, &a.outer) && !a.holes.iter().any(|h| geom::point_in_polygon(p, h))
+}
+
+/// Do two areas overlap? (corners and edge midpoints of each tested against the other; areas
+/// that only share a border may count as overlapping, which costs nothing)
+fn overlap(a: &Area, b: &Area) -> bool {
+    let probe = |x: &Area, y: &Area| x.outer.windows(2).any(|w| in_area(w[0], y) || in_area((w[0] + w[1]) * 0.5, y));
+    probe(a, b) || probe(b, a)
+}
+
+/// Extra height (under 1 cm) for each ground layer. The land-use classes share heights
+/// (`area_style`), and two layers at one height z-fight where they overlap (a church's
+/// `religious` plot inside `residential`, `farmland` over `residential`, `wetland` on `grassland`).
+/// So the smaller area goes on top: one sub-layer above the highest larger area of the same
+/// height that it overlaps. Sub-layers converge on, but never reach, the next class 1 cm up.
+fn layer_lifts(data: &MapData) -> Vec<f32> {
+    struct Layer {
+        i: usize,
+        y: f32,
+        size: f32,
+        lo: Vec2,
+        hi: Vec2,
+    }
+    let mut layers: Vec<Layer> = data
+        .areas
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| a.outer.len() >= 4 && !a.tags.contains_key("building"))
+        .filter_map(|(i, a)| {
+            let (_, y, _) = area_style(&a.tags)?;
+            let (lo, hi) = geom::bounds(&a.outer);
+            Some(Layer { i, y, size: geom::signed_area(&a.outer).abs(), lo, hi })
+        })
+        .collect();
+    // by height, then largest first (index for ties: the result must not depend on the run)
+    layers.sort_by(|a, b| a.y.total_cmp(&b.y).then(b.size.total_cmp(&a.size)).then(a.i.cmp(&b.i)));
+    let mut level = vec![0u32; data.areas.len()];
+    let mut start = 0;
+    while start < layers.len() {
+        let end = start + layers[start..].iter().position(|l| l.y != layers[start].y).unwrap_or(layers.len() - start);
+        // each height on its own: the larger areas already placed are in the grid
+        let mut grid = Grid::new(256.0);
+        for (k, l) in layers[start..end].iter().enumerate() {
+            let mut top = None;
+            grid.query(l.lo, l.hi, |j| {
+                let o = &layers[start + j as usize];
+                let under = level[o.i];
+                if top.is_none_or(|t| under > t) && o.lo.cmple(l.hi).all() && l.lo.cmple(o.hi).all() && overlap(&data.areas[l.i], &data.areas[o.i]) {
+                    top = Some(under);
+                }
+            });
+            level[l.i] = top.map_or(0, |t| t + 1);
+            grid.insert_aabb(l.lo, l.hi, k as u32);
+        }
+        start = end;
+    }
+    level.iter().map(|&k| 0.01 * (1.0 - 0.5f32.powi(k.min(8) as i32))).collect()
+}
+
+/// Area `a`: a building, or a ground layer (land use, water) with trees scattered over it,
+/// `lift` above its class's height (see `layer_lifts`).
+fn area_feature(out: &mut AreasPart, a: &Area, lift: f32, site: &Site, hints: &landmarks::Hints) {
     let ch = &mut out.ch;
     if a.tags.contains_key("building") {
         out.buildings += 1;
@@ -334,6 +397,7 @@ fn area_feature(out: &mut AreasPart, a: &Area, site: &Site, hints: &landmarks::H
         return;
     }
     let Some((col, y, spacing)) = area_style(&a.tags) else { return };
+    let y = y + lift;
     let outer = geom::open_ring(&a.outer);
     if outer.len() < 3 {
         return;
@@ -389,5 +453,36 @@ fn area_feature(out: &mut AreasPart, a: &Area, site: &Site, hints: &landmarks::H
             out.trees += 1;
         }
         y0 += spacing;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn area(tag: (&str, &str), x0: f32, y0: f32, size: f32) -> Area {
+        let outer = vec![Vec2::new(x0, y0), Vec2::new(x0 + size, y0), Vec2::new(x0 + size, y0 + size), Vec2::new(x0, y0 + size), Vec2::new(x0, y0)];
+        Area { outer, holes: Vec::new(), tags: [(tag.0.to_string(), tag.1.to_string())].into() }
+    }
+
+    /// Overlapping layers of one height are stacked smallest on top, under the next class.
+    #[test]
+    fn same_height_layers_are_stacked() {
+        let data = MapData {
+            ways: Vec::new(),
+            points: Vec::new(),
+            areas: vec![
+                area(("landuse", "religious"), 1400.0, -13200.0, 40.0),   // church plot in the estate
+                area(("landuse", "residential"), 1300.0, -13300.0, 500.0), // the estate
+                area(("landuse", "farmland"), 1700.0, -13000.0, 300.0),    // overlaps the estate's corner
+                area(("landuse", "residential"), 3000.0, -13300.0, 100.0), // elsewhere
+                area(("landuse", "commercial"), 1450.0, -13250.0, 50.0),   // a class of its own
+                area(("building", "yes"), 1410.0, -13190.0, 10.0),
+            ],
+        };
+        let l = layer_lifts(&data);
+        assert_eq!(l[1], 0.0, "the largest stays at its class's height");
+        assert!(l[0] > 0.0 && l[2] > 0.0 && l[0] < 0.01 && l[2] < 0.01, "{l:?}");
+        assert_eq!((l[3], l[4], l[5]), (0.0, 0.0, 0.0), "no overlap at the same height: {l:?}");
     }
 }

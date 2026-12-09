@@ -277,10 +277,13 @@ impl Terrain {
         }
         let mut world = Vec::with_capacity(8);
         for poly in polys {
-            world.clear();
-            world.extend(poly.iter().map(|q| *q * CELL + self.origin));
-            let area: f32 = (0..world.len()).map(|k| world[k].perp_dot(world[(k + 1) % world.len()])).sum();
+            // twice the area (m²), taken about a corner: with world coordinates in the
+            // thousands the products would lose whole square metres and drop real pieces
+            let o = poly[0];
+            let area: f32 = poly.windows(2).skip(1).map(|w| (w[0] - o).perp_dot(w[1] - o)).sum::<f32>() * CELL * CELL;
             if area.abs() > 1e-4 {
+                world.clear();
+                world.extend(poly.iter().map(|q| *q * CELL + self.origin));
                 emit(&world);
             }
         }
@@ -511,6 +514,30 @@ fn patch(mb: &mut MeshBuilder, p0: Vec2, nx: usize, nz: usize, step: f32, skirts
             mb.vert_m(Vec3::new(q.x, yq - drop, q.y), c, MAT_TINT, GROUND_UV);
             mb.vert_m(Vec3::new(p.x, yp - drop, p.y), c, MAT_TINT, GROUND_UV);
             mb.i.extend_from_slice(&[k, k + 1, k + 2, k, k + 2, k + 3]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Pieces cut from a triangle cover it exactly, also far from the origin (Jamno lies 13 km
+    /// out, where a careless area test dropped metre-sized pieces and left holes in the ground).
+    #[test]
+    fn conform_covers_the_triangle_far_out() {
+        let (w, h) = (16, 16);
+        let hts = (0..w * h).map(|k| ((k * 7919) % 13) as f32 * 0.5).collect();
+        let t = Terrain { origin: Vec2::new(1300.0, -13300.0), w, h, hts, block_max: Vec::new(), bw: 0 };
+        let area = |p: &[Vec2]| (1..p.len() - 1).map(|k| (p[k] - p[0]).perp_dot(p[k + 1] - p[0]) as f64).sum::<f64>().abs() * 0.5;
+        for k in 0..200 {
+            let a = Vec2::new(1340.0 + (k % 20) as f32 * 3.7, -13250.0 + (k / 20) as f32 * 4.1);
+            let s = 1.0 + (k % 7) as f32 * 2.3;
+            let tri = [a, a + Vec2::new(s, 0.3 * s), a + Vec2::new(0.2 * s, 0.9 * s)];
+            let mut sum = 0.0;
+            t.conform(tri, &mut |q: &[Vec2]| sum += area(&q.iter().map(|p| *p - a).collect::<Vec<_>>()), 0);
+            let want = area(&tri.map(|p| p - a));
+            assert!((sum - want).abs() < 1e-3 * want.max(1.0), "triangle {k}: pieces {sum} m², triangle {want} m²");
         }
     }
 }
