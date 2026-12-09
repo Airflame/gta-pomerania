@@ -242,6 +242,12 @@ pub struct Ai {
 pub struct Vehicle {
     pub kind: Kind,
     pub pos: Vec2,
+    /// height of the wheels (the ground, a bridge, or in the air)
+    pub y: f32,
+    /// vertical speed while falling, m/s
+    pub vy: f32,
+    /// lean following the ground: nose up, right side down (rad)
+    pub tilt: (f32, f32),
     pub heading: f32,
     pub vel: Vec2,
     pub steer: f32,
@@ -258,7 +264,7 @@ pub struct Vehicle {
 /// Flight state of a plane.
 #[derive(Default)]
 pub struct Flight {
-    /// height of the wheels above the road, m
+    /// height of the wheels above the ground (or road) below, m
     pub alt: f32,
     /// nose up, rad
     pub pitch: f32,
@@ -371,12 +377,15 @@ pub struct Input {
 }
 
 impl Vehicle {
-    /// A parked vehicle, not driven by anyone.
-    pub fn new(kind: Kind, pos: Vec2, heading: f32, color: [f32; 3], glow: [f32; 3]) -> Vehicle {
+    /// A parked vehicle, not driven by anyone, standing at height `y`.
+    pub fn new(kind: Kind, pos: Vec2, y: f32, heading: f32, color: [f32; 3], glow: [f32; 3]) -> Vehicle {
         let plane = kind == Kind::Plane;
         Vehicle {
             kind,
             pos,
+            y,
+            vy: 0.0,
+            tilt: (0.0, 0.0),
             heading,
             vel: Vec2::ZERO,
             steer: 0.0,
@@ -395,15 +404,46 @@ impl Vehicle {
         self.flight.as_ref().map(|f| f.alt).unwrap_or(0.0)
     }
 
-    /// Model transform: position, heading and, for planes, altitude, pitch and roll.
+    /// Model transform: position, heading and the lean on the ground or, for planes in the
+    /// air, pitch and roll.
     pub fn transform(&self) -> Mat4 {
         let yaw = Quat::from_rotation_y(-self.heading);
-        match &self.flight {
-            Some(f) => Mat4::from_rotation_translation(
-                yaw * Quat::from_rotation_z(f.pitch) * Quat::from_rotation_x(f.roll),
-                Vec3::new(self.pos.x, 0.36 + f.alt, self.pos.y),
-            ),
-            None => Mat4::from_rotation_translation(yaw, Vec3::new(self.pos.x, 0.36, self.pos.y)),
+        let (pitch, roll) = match &self.flight {
+            Some(f) if f.alt > 0.0 => (f.pitch, f.roll),
+            Some(f) => (self.tilt.0 + f.pitch, self.tilt.1 + f.roll),
+            None => self.tilt,
+        };
+        Mat4::from_rotation_translation(yaw * Quat::from_rotation_z(pitch) * Quat::from_rotation_x(roll), Vec3::new(self.pos.x, self.y + 0.36, self.pos.y))
+    }
+
+    /// Keeps the wheels on what is below: the ground, a bridge or a ramp. Off an edge, the
+    /// vehicle falls. Also leans it with the slope.
+    pub fn follow_ground(&mut self, world: &World, dt: f32) {
+        let g = world.ground_y(self.pos, self.y);
+        let grounded = if self.y <= g + 0.3 && self.vy <= 0.5 {
+            self.y = g;
+            self.vy = 0.0;
+            true
+        } else {
+            self.vy -= G * dt;
+            self.y += self.vy * dt;
+            if self.y <= g {
+                self.y = g;
+                self.vy = 0.0;
+            }
+            false
+        };
+        if grounded {
+            let s = self.kind.spec();
+            let f = forward(self.heading);
+            let r = Vec2::new(-f.y, f.x);
+            let (hl, hw) = (s.wheelbase * 0.5, s.width * 0.5);
+            let at = |p: Vec2| world.ground_y(p, self.y);
+            let pitch = ((at(self.pos + f * hl) - at(self.pos - f * hl)) / s.wheelbase).atan();
+            let roll = ((at(self.pos - r * hw) - at(self.pos + r * hw)) / s.width).atan();
+            let k = (12.0 * dt).min(1.0);
+            self.tilt.0 += (pitch.clamp(-0.5, 0.5) - self.tilt.0) * k;
+            self.tilt.1 += (roll.clamp(-0.5, 0.5) - self.tilt.1) * k;
         }
     }
 
@@ -473,16 +513,24 @@ impl Vehicle {
 
         let fwd2 = forward(self.heading);
         let right2 = Vec2::new(-fwd2.y, fwd2.x);
+        // gravity along a slope (only when it is steep enough to matter)
+        let slope = self.tilt.0.sin();
+        if slope.abs() > 0.02 && (inp.throttle > 0.0 || inp.brake > 0.0 || vf.abs() > 1.0) {
+            vf -= G * slope * 0.6 * dt;
+        }
         self.vel = fwd2 * vf + right2 * vr;
         self.pos += self.vel * dt;
-        self.collide_world(world)
+        let impact = self.collide_world(world);
+        self.follow_ground(world, dt);
+        impact
     }
 
     /// Arcade flight model for planes: throttle, pitch and bank; turns follow the bank angle.
     /// Below the stall speed the plane sinks and drops its nose.
     pub fn fly(&mut self, inp: &FlyInput, dt: f32, world: &World) -> FlyEvent {
+        let ground_here = world.ground_y(self.pos, self.y);
         let Some(f) = self.flight.as_mut() else { return FlyEvent::None };
-        let on_ground = f.alt <= 0.0;
+        let on_ground = self.y <= ground_here + 0.02;
         f.throttle = (f.throttle + inp.throttle * 0.5 * dt).clamp(0.0, 1.0);
         let spin = if self.is_player { 14.0 + 50.0 * f.throttle } else { 0.0 };
         f.prop = (f.prop + spin * dt) % std::f32::consts::TAU;
@@ -526,13 +574,21 @@ impl Vehicle {
         }
 
         let climb = f.speed * f.pitch.sin() - f.sink;
-        f.alt = (f.alt + climb * dt).min(CEILING);
-        if f.alt >= CEILING {
-            f.pitch = f.pitch.min(0.0);
-        }
+        self.y += climb * dt;
         let fwd = forward(self.heading);
         self.vel = fwd * f.speed * f.pitch.cos();
         self.pos += self.vel * dt;
+        let g = world.ground_y(self.pos, self.y);
+        // taxiing down a slope keeps the wheels on the ground
+        if on_ground && climb <= 0.05 && self.y - g < 1.0 {
+            self.y = g;
+        }
+        f.alt = self.y - g;
+        if f.alt >= CEILING {
+            self.y = g + CEILING;
+            f.alt = CEILING;
+            f.pitch = f.pitch.min(0.0);
+        }
 
         let mut ev = FlyEvent::None;
         if f.alt <= 0.0 {
@@ -547,13 +603,19 @@ impl Vehicle {
                 }
             }
             f.alt = 0.0;
+            self.y = g;
+            self.vy = 0.0;
             f.sink = 0.0;
             f.pitch = f.pitch.max(0.0);
         } else if on_ground {
             ev = FlyEvent::TakeOff;
         }
 
-        if f.alt < AIRBORNE {
+        let low = f.alt < AIRBORNE;
+        if f.alt <= 0.0 {
+            self.lean_on_ground(world, 0.02);
+        }
+        if low {
             // low down: walls push back like for cars
             let impact = self.collide_world(world);
             let Some(f) = self.flight.as_mut() else { return ev };
@@ -566,13 +628,26 @@ impl Vehicle {
                 f.speed = self.vel.dot(fwd).max(0.0);
             }
         } else {
-            // higher up: anything taller than the plane in the way is a crash
+            // higher up: anything taller than the plane in the way is a crash, and so is
+            // the ground rising in front of it
+            let Some(f) = self.flight.as_ref() else { return ev };
             let nose = self.pos + fwd * 3.3;
-            if [self.pos, nose].iter().any(|p| f.alt + 0.6 < world.skyline.at(*p)) {
+            if [self.pos, nose].iter().any(|p| self.y + 0.6 < world.ground_y(*p, self.y) + world.skyline.at(*p)) {
+                return FlyEvent::Crash;
+            }
+            if f.alt < 3.0 && world.ground_y(self.pos + fwd * 8.0, self.y) > self.y + 1.0 {
                 return FlyEvent::Crash;
             }
         }
         ev
+    }
+
+    /// Lean with the ground while standing or rolling on it.
+    fn lean_on_ground(&mut self, world: &World, dt: f32) {
+        let (y, vy) = (self.y, self.vy);
+        self.follow_ground(world, dt.max(0.1));
+        self.y = y;
+        self.vy = vy;
     }
 
     /// Resolves collisions with buildings; returns impact speed.
@@ -582,7 +657,7 @@ impl Vehicle {
         let circles = self.circles();
         for c in circles {
             let mut p = c;
-            let n = world.collide_circle(&mut p, r);
+            let n = world.collide_circle(&mut p, r, self.y + 0.5);
             if n != Vec2::ZERO {
                 self.pos += p - c;
                 let vn = self.vel.dot(n);
@@ -676,6 +751,7 @@ impl Vehicle {
         }
         self.vel = mv / dt.max(1e-4);
         self.pos = new_pos;
+        self.follow_ground(world, dt);
     }
 
     fn kind_speed_factor(&self) -> f32 {

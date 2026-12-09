@@ -1,9 +1,11 @@
 //! Converts OpenStreetMap data into renderable chunks, collision data,
 //! a drivable road graph and lookup structures (street names, districts).
 
+use crate::elevation::{self, Barrier, Profile};
 use crate::geom::{self, Grid};
 use crate::osm::{MapData, Tags};
-use crate::render::{shade, v3, GpuMesh, MeshBuilder, Renderer, MAT_ADD, MAT_GLOW, MAT_TINT, MAT_WATER, MAT_WET};
+use crate::render::{shade, v3, GpuMesh, MeshBuilder, Place as MeshPlace, Renderer, MAT_ADD, MAT_GLOW, MAT_TINT, MAT_WATER, MAT_WET};
+use crate::terrain::{self, height, GROUND_UV};
 use crate::{buildings, campus, landmarks, mielno, props};
 use macroquad::math::{Vec2, Vec3};
 use std::collections::HashMap;
@@ -44,6 +46,8 @@ pub struct Edge {
 
 pub struct Node {
     pub pos: Vec2,
+    /// elevation of the road surface
+    pub y: f32,
     pub edges: Vec<Edge>,
 }
 
@@ -80,9 +84,18 @@ pub struct World {
     pub sea: Option<GpuMesh>,
     /// additive light geometry (lamp pools, halos), drawn after the opaque chunks
     pub glow: Vec<GpuMesh>,
-    pub ground: GpuMesh,
+    /// the terrain, in chunks
+    pub ground: Vec<GpuMesh>,
     pub walls: Vec<(Vec2, Vec2)>,
     pub wall_grid: Grid,
+    /// parapets and guard rails on bridges and ramps (they only stop what is at their height)
+    pub barriers: Vec<Barrier>,
+    barrier_grid: Grid,
+    /// raised roads and railways (bridges, ramps): what vehicles can drive on above the ground
+    surfaces: Vec<(Vec<Vec2>, Profile)>,
+    /// (surface, segment, half width)
+    surf_segs: Vec<(u32, u32, f32)>,
+    surf_grid: Grid,
     pub segs: Vec<RoadSeg>,
     pub seg_grid: Grid,
     pub names: Vec<String>,
@@ -148,7 +161,7 @@ pub fn pick<T: Copy>(list: &[T], h: f32) -> T {
 }
 
 /// (half width, colour, y, kind)
-fn road_style(tags: &Tags) -> Option<(f32, [u8; 3], f32, RoadKind)> {
+pub fn road_style(tags: &Tags) -> Option<(f32, [u8; 3], f32, RoadKind)> {
     let hw = tags.get("highway")?.as_str();
     if matches!(tags.get("area").map(|s| s.as_str()), Some("yes")) {
         return None;
@@ -258,11 +271,36 @@ impl Chunks {
     fn key(p: Vec2) -> (i32, i32) {
         ((p.x / CHUNK).floor() as i32, (p.y / CHUNK).floor() as i32)
     }
+    fn get(&mut self, p: Vec2, place: MeshPlace) -> &mut MeshBuilder {
+        let mb = self.map.entry(Self::key(p)).or_insert_with(MeshBuilder::new);
+        mb.place = place;
+        mb
+    }
+    /// Mesh for an object standing on the ground at `p` (heights relative to the ground).
     pub fn at(&mut self, p: Vec2) -> &mut MeshBuilder {
-        self.map.entry(Self::key(p)).or_insert_with(MeshBuilder::new)
+        self.get(p, MeshPlace::Stand(height(p)))
+    }
+    /// Mesh for an object lifted to height `y` (on a bridge or a ramp).
+    pub fn at_y(&mut self, p: Vec2, y: f32) -> &mut MeshBuilder {
+        self.get(p, MeshPlace::Lift(y))
+    }
+    /// Mesh for geometry with absolute heights.
+    pub fn raw(&mut self, p: Vec2) -> &mut MeshBuilder {
+        self.get(p, MeshPlace::Local)
+    }
+    /// Mesh for ground layers draped over the terrain.
+    pub fn drape(&mut self, p: Vec2) -> &mut MeshBuilder {
+        self.get(p, MeshPlace::Drape)
     }
     pub fn glow_at(&mut self, p: Vec2) -> &mut MeshBuilder {
-        self.glow.entry(Self::key(p)).or_insert_with(MeshBuilder::new)
+        let mb = self.glow.entry(Self::key(p)).or_insert_with(MeshBuilder::new);
+        mb.place = MeshPlace::Stand(height(p));
+        mb
+    }
+    pub fn glow_at_y(&mut self, p: Vec2, y: f32) -> &mut MeshBuilder {
+        let mb = self.glow.entry(Self::key(p)).or_insert_with(MeshBuilder::new);
+        mb.place = MeshPlace::Lift(y);
+        mb
     }
 }
 
@@ -271,7 +309,7 @@ pub fn scale(c: [u8; 3], k: f32) -> [u8; 3] {
 }
 
 /// Street lamps along a road: pole, arm, neon head, a halo and a pool of light on the asphalt.
-fn street_lamps(ch: &mut Chunks, pts: &[Vec2], hw: f32, y: f32, spacing: f32, both_sides: bool) {
+fn street_lamps(ch: &mut Chunks, pts: &[Vec2], prof: &Profile, hw: f32, y: f32, spacing: f32, both_sides: bool) {
     let total: f32 = pts.windows(2).map(|w| w[0].distance(w[1])).sum();
     if total < spacing * 0.6 {
         return;
@@ -285,7 +323,7 @@ fn street_lamps(ch: &mut Chunks, pts: &[Vec2], hw: f32, y: f32, spacing: f32, bo
     let mut s = spacing * 0.5;
     let mut k = 0;
     while s < total - 3.0 {
-        let (p, d) = point_at(pts, s);
+        let (p, d, i, t) = point_at_i(pts, s);
         let side = if both_sides && k % 2 == 1 { -1.0 } else { 1.0 };
         let n = perp(d) * side;
         let base = p + n * (hw + 0.7);
@@ -297,21 +335,30 @@ fn street_lamps(ch: &mut Chunks, pts: &[Vec2], hw: f32, y: f32, spacing: f32, bo
             k += 1;
             continue;
         }
+        let yb = prof.at(pts, i, t, base) + y - 0.1;
         {
-            let mb = ch.at(base);
+            let mb = ch.at_y(base, yb);
             mb.cuboid(v3(base, 0.0) - Vec3::new(0.11, 0.0, 0.11), v3(base, ph) + Vec3::new(0.11, 0.0, 0.11), pole_col, true);
             let (lo, hi) = (base.min(head), base.max(head));
             mb.cuboid(Vec3::new(lo.x - 0.07, ph - 0.12, lo.y - 0.07), Vec3::new(hi.x + 0.07, ph, hi.y + 0.07), pole_col, true);
             mb.glow_box(v3(head, ph - 0.28) - Vec3::new(0.35, 0.0, 0.35), v3(head, ph - 0.08) + Vec3::new(0.35, 0.0, 0.35), col);
         }
-        let g = ch.glow_at(head);
+        let g = ch.glow_at_y(head, yb);
         let hp = v3(head, ph - 0.25);
         let hc = scale(col, 0.55);
         g.glow_fan(hp, Vec3::X * 1.5, Vec3::Y * 1.5, hc, MAT_ADD);
         g.glow_fan(hp, Vec3::Z * 1.5, Vec3::Y * 1.5, hc, MAT_ADD);
+        // the pool of light, tilted with the road
         let pool = p + n * (hw * 0.35);
-        let along = Vec3::new(d.x, 0.0, d.y) * 9.0;
-        let across = Vec3::new(n.x, 0.0, n.y) * (hw * 0.95 + 0.8).min(7.0);
+        let yp = prof.at(pts, i, t, pool);
+        let (wa, wc) = (9.0, (hw * 0.95 + 0.8).min(7.0));
+        let rise = |q: Vec2, s2: f32| {
+            let (_, _, i2, t2) = point_at_i(pts, s2.clamp(0.0, total));
+            prof.at(pts, i2, t2, q) - yp
+        };
+        let along = Vec3::new(d.x * wa, (rise(pool + d * wa, s + wa) - rise(pool - d * wa, s - wa)) * 0.5, d.y * wa);
+        let across = Vec3::new(n.x * wc, (prof.at(pts, i, t, pool + n * wc) - prof.at(pts, i, t, pool - n * wc)) * 0.5, n.y * wc);
+        let g = ch.glow_at_y(pool, yp);
         g.glow_fan(v3(pool, y + 0.07), along, across, scale(col, 0.42), MAT_ADD);
         s += spacing;
         k += 1;
@@ -371,20 +418,68 @@ pub fn perp(d: Vec2) -> Vec2 {
     Vec2::new(-d.y, d.x)
 }
 
-fn disc(mb: &mut MeshBuilder, c: Vec2, r: f32, y: f32, col: [u8; 3], mat: u8) {
+/// Round cap at `c`; `y` gives the height at a point.
+fn disc(mb: &mut MeshBuilder, c: Vec2, r: f32, y: impl Fn(Vec2) -> f32, col: [u8; 3], mat: u8) {
     let n = 10;
-    let base = mb.vert_m(v3(c, y), col, mat, [0.0, -1.0]);
+    let base = mb.vert_m(v3(c, y(c)), col, mat, GROUND_UV);
     for k in 0..n {
         let a = k as f32 / n as f32 * std::f32::consts::TAU;
-        mb.vert_m(v3(c + Vec2::new(a.cos(), a.sin()) * r, y), col, mat, [0.0, -1.0]);
+        let p = c + Vec2::new(a.cos(), a.sin()) * r;
+        mb.vert_m(v3(p, y(p)), col, mat, GROUND_UV);
     }
     for k in 0..n as u32 {
         mb.i.extend_from_slice(&[base, base + 1 + k, base + 1 + (k + 1) % n as u32]);
     }
 }
 
-/// Builds a flat ribbon along a polyline, distributing segments into chunks.
-fn ribbon(ch: &mut Chunks, pts: &[Vec2], hw: f32, y: f32, col: [u8; 3], caps: bool, mat: u8) {
+/// A triangle of a ground layer cut along the terrain's triangles (see `terrain::conform`), each
+/// corner at `yf`, so that it lies exactly on the ground.
+fn conformed(mb: &mut MeshBuilder, tri: [Vec2; 3], yf: &dyn Fn(Vec2) -> f32, col: [u8; 3], mat: u8, uv: [f32; 2]) {
+    // the pieces share their corners (keyed to the millimetre)
+    thread_local! {
+        static SEEN: std::cell::RefCell<HashMap<(i32, i32), u32>> = std::cell::RefCell::new(HashMap::new());
+    }
+    SEEN.with_borrow_mut(|seen| {
+        seen.clear();
+        let mut idx = Vec::with_capacity(8);
+        terrain::conform(tri, &mut |poly: &[Vec2]| {
+            idx.clear();
+            for p in poly {
+                let key = ((p.x * 1000.0).round() as i32, (p.y * 1000.0).round() as i32);
+                let i = *seen.entry(key).or_insert_with(|| mb.vert_m(v3(*p, yf(*p)), col, mat, uv));
+                if idx.last() != Some(&i) && idx.first() != Some(&i) {
+                    idx.push(i);
+                }
+            }
+            for k in 1..idx.len().saturating_sub(1) {
+                mb.i.extend_from_slice(&[idx[0], idx[k], idx[k + 1]]);
+            }
+        });
+    });
+}
+
+/// Height `y` above the ground beside segment `a`-`b` whose offsets are `off`, lerped along it.
+fn on_ground(a: Vec2, b: Vec2, off: (f32, f32), y: f32) -> impl Fn(Vec2) -> f32 {
+    let d = b - a;
+    let l2 = d.length_squared().max(1e-6);
+    move |p: Vec2| {
+        let t = ((p - a).dot(d) / l2).clamp(0.0, 1.0);
+        height(p) + off.0 + (off.1 - off.0) * t + y
+    }
+}
+
+/// Quad of a ground layer, heights absolute.
+fn ground_quad(mb: &mut MeshBuilder, p: [Vec3; 4], col: [u8; 3], mat: u8) {
+    let base = mb.v.len() as u32;
+    for q in p {
+        mb.vert_m(q, col, mat, GROUND_UV);
+    }
+    mb.i.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+}
+
+/// Builds a ribbon along a polyline `y` above its elevation profile, distributing segments into
+/// chunks. Long segments are cut into short pieces so the ribbon follows the ground.
+fn ribbon(ch: &mut Chunks, pts: &[Vec2], prof: &Profile, hw: f32, y: f32, col: [u8; 3], caps: bool, mat: u8) {
     let n = pts.len();
     if n < 2 {
         return;
@@ -414,48 +509,105 @@ fn ribbon(ch: &mut Chunks, pts: &[Vec2], hw: f32, y: f32, col: [u8; 3], caps: bo
         if a.distance_squared(b) < 1e-6 {
             continue;
         }
-        let mb = ch.at((a + b) * 0.5);
-        mb.flat_quad_m(a - offs[i], b - offs[i + 1], b + offs[i + 1], a + offs[i], y, col, mat);
+        let mb = ch.raw((a + b) * 0.5);
+        let (la, lb, ra, rb) = (a - offs[i], b - offs[i + 1], a + offs[i], b + offs[i + 1]);
+        if let Some(off) = prof.ground_off(i) {
+            let yf = on_ground(a, b, off, y);
+            conformed(mb, [la, lb, rb], &yf, col, mat, GROUND_UV);
+            conformed(mb, [la, rb, ra], &yf, col, mat, GROUND_UV);
+            continue;
+        }
+        let m = (a.distance(b) / 6.0).ceil().max(1.0) as usize;
+        let edge = |t: f32| {
+            let (l, r) = (la.lerp(lb, t), ra.lerp(rb, t));
+            (v3(l, prof.at(pts, i, t, l) + y), v3(r, prof.at(pts, i, t, r) + y))
+        };
+        let mut prev = edge(0.0);
+        for k in 1..=m {
+            let next = edge(k as f32 / m as f32);
+            ground_quad(mb, [prev.0, next.0, next.1, prev.1], col, mat);
+            prev = next;
+        }
     }
     if caps {
         for i in 0..n {
             if i == 0 || i == n - 1 || sharp[i] {
-                let mb = ch.at(pts[i]);
-                disc(mb, pts[i], hw, y, col, mat);
+                let (s, t) = if i + 1 < n { (i, 0.0) } else { (i - 1, 1.0) };
+                if pts[s].distance_squared(pts[s + 1]) < 1e-6 {
+                    continue;
+                }
+                let mb = ch.raw(pts[i]);
+                match prof.ground_off(s) {
+                    Some(off) => {
+                        let yf = on_ground(pts[s], pts[s + 1], off, y);
+                        let ring: Vec<Vec2> = (0..10).map(|k| pts[i] + Vec2::from_angle(k as f32 / 10.0 * std::f32::consts::TAU) * hw).collect();
+                        for k in 0..10 {
+                            conformed(mb, [pts[i], ring[k], ring[(k + 1) % 10]], &yf, col, mat, GROUND_UV);
+                        }
+                    }
+                    None => disc(mb, pts[i], hw, |p| prof.at(pts, s, t, p) + y, col, mat),
+                }
             }
         }
     }
 }
 
-fn dashed(ch: &mut Chunks, pts: &[Vec2], offset: f32, y: f32, dash: f32, gap: f32, col: [u8; 3], mat: u8) {
+fn dashed(ch: &mut Chunks, pts: &[Vec2], prof: &Profile, offset: f32, y: f32, dash: f32, gap: f32, col: [u8; 3], mat: u8) {
     let total: f32 = pts.windows(2).map(|w| w[0].distance(w[1])).sum();
     if total < 14.0 {
         return;
     }
+    // a point of the line, `offset` to the side, at arc length s
+    let at = |s: f32, side: f32| {
+        let (p, d, i, t) = point_at_i(pts, s);
+        let q = p + perp(d) * (offset + side);
+        v3(q, prof.at(pts, i, t, q) + y)
+    };
     let mut s = 4.0;
     while s + dash < total - 4.0 {
-        let (p0, d0) = point_at(pts, s);
-        let (p1, _) = point_at(pts, s + dash);
-        let n = perp(d0) * offset;
-        let w = perp(d0) * 0.08;
-        let (a, b) = (p0 + n, p1 + n);
-        ch.at(a).flat_quad_m(a - w, b - w, b + w, a + w, y, col, mat);
+        // long dashes in pieces, so they follow the road
+        let m = (dash / 5.0).ceil().max(1.0) as usize;
+        let mb = ch.raw(point_at(pts, s).0);
+        for k in 0..m {
+            let (s0, s1) = (s + dash * k as f32 / m as f32, s + dash * (k + 1) as f32 / m as f32);
+            let (q0, q1) = (at(s0, -0.08), at(s1, -0.08));
+            let (i0, i1) = (point_at_i(pts, s0).2, point_at_i(pts, s1).2);
+            match (prof.ground_off(i0), prof.ground_off(i1)) {
+                (Some(_), Some(_)) => {
+                    // offsets of a ground-following stretch are all but zero: take the dash's own
+                    let o = (q0.y - height(Vec2::new(q0.x, q0.z)) + q1.y - height(Vec2::new(q1.x, q1.z))) * 0.5;
+                    let yf = |p: Vec2| height(p) + o;
+                    let (r0, r1) = (at(s0, 0.08), at(s1, 0.08));
+                    let f = |q: Vec3| Vec2::new(q.x, q.z);
+                    conformed(mb, [f(q0), f(q1), f(r1)], &yf, col, mat, GROUND_UV);
+                    conformed(mb, [f(q0), f(r1), f(r0)], &yf, col, mat, GROUND_UV);
+                }
+                _ => ground_quad(mb, [q0, q1, at(s1, 0.08), at(s0, 0.08)], col, mat),
+            }
+        }
         s += dash + gap;
     }
 }
 
 pub(crate) fn point_at(pts: &[Vec2], s: f32) -> (Vec2, Vec2) {
+    let (p, d, _, _) = point_at_i(pts, s);
+    (p, d)
+}
+
+/// Point and direction at arc length `s`, with the segment index and the fraction along it.
+pub(crate) fn point_at_i(pts: &[Vec2], s: f32) -> (Vec2, Vec2, usize, f32) {
     let mut acc = 0.0;
-    for w in pts.windows(2) {
+    for (i, w) in pts.windows(2).enumerate() {
         let l = w[0].distance(w[1]);
         if acc + l >= s && l > 0.0 {
             let d = (w[1] - w[0]) / l;
-            return (w[0] + d * (s - acc), d);
+            let f = ((s - acc) / l).clamp(0.0, 1.0);
+            return (w[0] + d * (s - acc).max(0.0), d, i, f);
         }
         acc += l;
     }
     let n = pts.len();
-    (pts[n - 1], (pts[n - 1] - pts[n - 2]).normalize_or_zero())
+    (pts[n - 1], (pts[n - 1] - pts[n - 2]).normalize_or_zero(), n - 2, 1.0)
 }
 
 fn tree(mb: &mut MeshBuilder, p: Vec2, h01: f32, h02: f32) {
@@ -547,11 +699,37 @@ pub fn build(data: &MapData, renderer: &Renderer) -> World {
     };
     let hints = landmarks::Hints::find(data);
 
+    // ---- elevations of roads, railways and waterways (bridges, ramps)
+    let elev = elevation::solve(data);
+    let mut barriers: Vec<Barrier> = Vec::new();
+    let mut surfaces: Vec<(Vec<Vec2>, Profile)> = Vec::new();
+    let mut surf_segs: Vec<(u32, u32, f32)> = Vec::new();
+    let mut add_surface = |pts: &[Vec2], prof: &Profile, hw: f32| {
+        if !prof.raised() {
+            return;
+        }
+        for i in 0..pts.len() - 1 {
+            if prof.straight[i] || prof.off[i] > 0.05 || prof.off[i + 1] > 0.05 {
+                surf_segs.push((surfaces.len() as u32, i as u32, hw));
+            }
+        }
+        surfaces.push((pts.to_vec(), prof.clone()));
+    };
+
     // ---- linear features: roads, rails, waterways
     let mut road_count = 0;
     let mut named_lines: HashMap<u32, (RoadKind, Vec<Vec<Vec2>>)> = HashMap::new();
-    for w in &data.ways {
+    for (wi, w) in data.ways.iter().enumerate() {
         let t = &w.tags;
+        let line = elev.line_of(wi);
+        let flat;
+        let prof = match line {
+            Some(l) => &elev.profiles[l],
+            None => {
+                flat = Profile::flat(&w.pts);
+                &flat
+            }
+        };
         if let Some((hw, col, y, kind)) = road_style(t) {
             if matches!(t.get("tunnel").map(|s| s.as_str()), Some("yes" | "building_passage")) && kind != RoadKind::Major && kind != RoadKind::Minor {
                 continue;
@@ -564,30 +742,41 @@ pub fn build(data: &MapData, renderer: &Renderer) -> World {
                 _ => col,
             };
             let mat = if matches!(kind, RoadKind::Major | RoadKind::Minor | RoadKind::Living | RoadKind::Service) { MAT_WET } else { MAT_TINT };
-            ribbon(&mut ch, &w.pts, hw, y, col, true, mat);
-            if matches!(kind, RoadKind::Major | RoadKind::Minor) && urban(w.pts[w.pts.len() / 2]) {
+            ribbon(&mut ch, &w.pts, prof, hw, y, col, true, mat);
+            let pavement = matches!(kind, RoadKind::Major | RoadKind::Minor) && urban(w.pts[w.pts.len() / 2]);
+            if pavement {
                 // pavement on both sides, with a kerb line
-                ribbon(&mut ch, &w.pts, hw + 2.3, 0.31, [176, 160, 176], false, MAT_TINT);
-                ribbon(&mut ch, &w.pts, hw + 0.25, 0.33, [206, 198, 210], false, MAT_TINT);
+                ribbon(&mut ch, &w.pts, prof, hw + 2.3, 0.31, [176, 160, 176], false, MAT_TINT);
+                ribbon(&mut ch, &w.pts, prof, hw + 0.25, 0.33, [206, 198, 210], false, MAT_TINT);
+            }
+            if let Some(l) = line {
+                // decks, ramps and tunnels
+                let deck_hw = if pavement { hw + 2.3 } else { hw };
+                let trim = (kind == RoadKind::Major).then(|| if resort { [255, 196, 70] } else { [255, 70, 180] });
+                elevation::structures(&mut ch, &elev, l, &w.pts, deck_hw, y, trim, &mut barriers);
+                if elev.lines[l].tunnel {
+                    elevation::tunnel(&mut ch, &elev, l, &w.pts, deck_hw, [120, 230, 255]);
+                }
+                add_surface(&w.pts, prof, deck_hw);
             }
             let bridge_or_tunnel = t.get("tunnel").is_some();
             if !bridge_or_tunnel {
                 match kind {
-                    RoadKind::Major if hw >= 3.0 => street_lamps(&mut ch, &w.pts, hw, y, 36.0, hw >= 5.0),
-                    RoadKind::Minor => street_lamps(&mut ch, &w.pts, hw, y, 48.0, false),
+                    RoadKind::Major if hw >= 3.0 => street_lamps(&mut ch, &w.pts, prof, hw, y, 36.0, hw >= 5.0),
+                    RoadKind::Minor => street_lamps(&mut ch, &w.pts, prof, hw, y, 48.0, false),
                     _ => {}
                 }
             }
             let oneway = matches!(t.get("oneway").map(|s| s.as_str()), Some("yes" | "-1" | "true" | "1"))
                 || t.get("junction").map(|j| j == "roundabout").unwrap_or(false);
             if matches!(kind, RoadKind::Major | RoadKind::Minor) && !oneway && hw >= 2.9 {
-                dashed(&mut ch, &w.pts, 0.0, y + 0.04, 3.0, 6.0, [255, 196, 110], MAT_GLOW);
+                dashed(&mut ch, &w.pts, prof, 0.0, y + 0.04, 3.0, 6.0, [255, 196, 110], MAT_GLOW);
             }
             if kind == RoadKind::Major && hw >= 5.0 {
                 // edge lines
                 let edge = if resort { [255, 196, 70] } else { [255, 70, 180] };
-                dashed(&mut ch, &w.pts, hw - 0.4, y + 0.04, 50.0, 0.01, edge, MAT_GLOW);
-                dashed(&mut ch, &w.pts, -(hw - 0.4), y + 0.04, 50.0, 0.01, edge, MAT_GLOW);
+                dashed(&mut ch, &w.pts, prof, hw - 0.4, y + 0.04, 50.0, 0.01, edge, MAT_GLOW);
+                dashed(&mut ch, &w.pts, prof, -(hw - 0.4), y + 0.04, 50.0, 0.01, edge, MAT_GLOW);
             }
             let name = t.get("name").map(|n| {
                 *name_idx.entry(n.clone()).or_insert_with(|| {
@@ -631,7 +820,11 @@ pub fn build(data: &MapData, renderer: &Renderer) -> World {
             if t.get("tunnel").is_some() {
                 continue;
             }
-            ribbon(&mut ch, &w.pts, gauge * 0.5 + 1.2, 0.22, [110, 96, 100], false, MAT_TINT);
+            ribbon(&mut ch, &w.pts, prof, gauge * 0.5 + 1.2, 0.22, [110, 96, 100], false, MAT_TINT);
+            if let Some(l) = line {
+                elevation::structures(&mut ch, &elev, l, &w.pts, gauge * 0.5 + 1.2, 0.22, None, &mut barriers);
+                add_surface(&w.pts, prof, gauge * 0.5 + 1.2);
+            }
             if active {
                 let n = w.pts.len();
                 for side in [-1.0f32, 1.0] {
@@ -641,7 +834,7 @@ pub fn build(data: &MapData, renderer: &Renderer) -> World {
                             w.pts[i] + perp(d.normalize_or_zero()) * side * gauge * 0.5
                         })
                         .collect();
-                    ribbon(&mut ch, &pts, 0.05, 0.38, [150, 140, 170], false, MAT_TINT);
+                    ribbon(&mut ch, &pts, prof, 0.05, 0.38, [150, 140, 170], false, MAT_TINT);
                 }
             }
             for s in w.pts.windows(2) {
@@ -658,7 +851,7 @@ pub fn build(data: &MapData, renderer: &Renderer) -> World {
             if t.get("tunnel").is_some() || t.get("culvert").is_some() {
                 continue;
             }
-            ribbon(&mut ch, &w.pts, hw, 0.21, WATER, true, MAT_WATER);
+            ribbon(&mut ch, &w.pts, prof, hw, 0.21, WATER, true, MAT_WATER);
             for s in w.pts.windows(2) {
                 map.lines.push((s[0], s[1], (hw * 2.0).max(3.0), [40, 190, 240]));
             }
@@ -707,7 +900,7 @@ pub fn build(data: &MapData, renderer: &Renderer) -> World {
         let tris = geom::triangulate(&outer, &holes);
         let c = geom::centroid(&outer);
         {
-            let mb = ch.at(c);
+            let mb = ch.drape(c);
             let mat = if col == WATER { MAT_WATER } else if col == PARKING { MAT_WET } else { MAT_TINT };
             // ground pattern: crop rows on farmland, mowing stripes on lawns (direction per area)
             let g = |k: &str| a.tags.get(k).map(|s| s.as_str());
@@ -716,14 +909,12 @@ pub fn build(data: &MapData, renderer: &Renderer) -> World {
             } else if matches!(g("leisure"), Some("park" | "garden" | "pitch")) || matches!(g("landuse"), Some("grass" | "meadow" | "village_green" | "recreation_ground")) {
                 -3.0
             } else {
-                -1.0
+                GROUND_UV[1]
             };
             let uv = [geom::hash01(c.x, c.y, 17) * std::f32::consts::PI, pattern];
+            // `drape` adds the ground height to every corner
             for t in &tris {
-                let i0 = mb.vert_m(v3(t[0], y), col, mat, uv);
-                let i1 = mb.vert_m(v3(t[1], y), col, mat, uv);
-                let i2 = mb.vert_m(v3(t[2], y), col, mat, uv);
-                mb.i.extend_from_slice(&[i0, i1, i2]);
+                conformed(mb, *t, &|_| y, col, mat, uv);
             }
         }
         let lighten = |c: [u8; 3]| [(c[0] as u16 + 255) as u8 / 2 + 20, (c[1] as u16 + 255) as u8 / 2 + 20, (c[2] as u16 + 255) as u8 / 2 + 20];
@@ -845,7 +1036,7 @@ pub fn build(data: &MapData, renderer: &Renderer) -> World {
         let mut idx = Vec::with_capacity(w.nodes.len());
         for (k, id) in w.nodes.iter().enumerate() {
             let i = *node_of.entry(*id).or_insert_with(|| {
-                nodes.push(Node { pos: w.pts[k], edges: Vec::new() });
+                nodes.push(Node { pos: w.pts[k], y: elev.node_elev(*id, w.pts[k]), edges: Vec::new() });
                 (nodes.len() - 1) as u32
             });
             idx.push(i);
@@ -895,12 +1086,19 @@ pub fn build(data: &MapData, renderer: &Renderer) -> World {
         }
     }
 
-    // ---- ground
-    let mut gmb = MeshBuilder::new();
-    let gc = [96, 128, 92];
-    let (glo, ghi) = (min - Vec2::splat(4000.0), max + Vec2::splat(4000.0));
-    gmb.flat_quad(glo, Vec2::new(ghi.x, glo.y), ghi, Vec2::new(glo.x, ghi.y), 0.0, gc);
-    let ground = renderer.upload(&gmb).unwrap();
+    // ---- ground: the full terrain grid around the city, coarser beyond
+    let ground = terrain::ground_meshes(renderer, min - Vec2::splat(1500.0), max + Vec2::splat(1500.0), 6000.0);
+
+    let mut barrier_grid = Grid::new(24.0);
+    for (i, b) in barriers.iter().enumerate() {
+        barrier_grid.insert_segment(b.a, b.b, i as u32);
+    }
+    let mut surf_grid = Grid::new(30.0);
+    for (k, (li, si, hw)) in surf_segs.iter().enumerate() {
+        let pts = &surfaces[*li as usize].0;
+        let (a, b) = (pts[*si as usize], pts[*si as usize + 1]);
+        surf_grid.insert_aabb(a.min(b) - Vec2::splat(*hw + 1.0), a.max(b) + Vec2::splat(*hw + 1.0), k as u32);
+    }
 
     // ---- skyline raster for aircraft (from the opaque geometry, before it goes to the GPU)
     let mut skyline = Skyline::new(min, max);
@@ -928,14 +1126,15 @@ pub fn build(data: &MapData, renderer: &Renderer) -> World {
     }
 
     let stats = format!(
-        "{} buildings, {} road ways, {} trees, {} props, {} chunks, {:.1}M vertices, {} graph nodes",
+        "{} buildings, {} road ways, {} trees, {} props, {} chunks, {:.1}M vertices, {} graph nodes, {} raised lines",
         building_count,
         road_count,
         tree_count,
         prop_count,
         chunks.len(),
         verts as f32 / 1e6,
-        nodes.len()
+        nodes.len(),
+        surfaces.len()
     );
 
     World {
@@ -945,6 +1144,11 @@ pub fn build(data: &MapData, renderer: &Renderer) -> World {
         ground,
         walls,
         wall_grid,
+        barriers,
+        barrier_grid,
+        surfaces,
+        surf_segs,
+        surf_grid,
         segs,
         seg_grid,
         names,
@@ -1080,8 +1284,8 @@ pub fn near_street(segs: &[RoadSeg], grid: &Grid, p: Vec2, r: f32) -> bool {
 }
 
 /// Coarse height raster of the solid scenery (buildings, landmarks, structures with collision
-/// walls): the top of the tallest geometry in each cell, in whole metres. Aircraft that dip
-/// below it crash.
+/// walls): the top of the tallest geometry in each cell above the ground, in whole metres.
+/// Aircraft that dip below it crash.
 pub struct Skyline {
     origin: Vec2,
     w: usize,
@@ -1137,7 +1341,8 @@ impl Skyline {
         let step = Self::CELL * 0.5;
         for t in mb.i.chunks_exact(3) {
             let v = [t[0], t[1], t[2]].map(|k| Vec3::from(mb.v[k as usize].pos));
-            let top = v[0].y.max(v[1].y).max(v[2].y);
+            // heights above the ground
+            let top = v.iter().map(|q| q.y - height(Vec2::new(q.x, q.z))).fold(f32::MIN, f32::max);
             if top < Self::MIN_TOP {
                 continue;
             }
@@ -1199,8 +1404,8 @@ impl Skyline {
         }
     }
 
-    /// Height of the tallest scenery of any kind (trees and lamps too) within about `r` of `p`.
-    /// Outside the raster, tall trees are assumed.
+    /// Height above the ground of the tallest scenery of any kind (trees and lamps too) within
+    /// about `r` of `p`. Outside the raster, tall trees are assumed.
     pub fn tallest_near(&self, p: Vec2, r: f32) -> f32 {
         const OUTSIDE: u8 = 30;
         if self.cw == 0 {
@@ -1222,22 +1427,22 @@ impl Skyline {
         top as f32
     }
 
-    /// Height of the solid scenery at `p` (0 outside the raster).
+    /// Height of the solid scenery above the ground at `p` (0 outside the raster).
     pub fn at(&self, p: Vec2) -> f32 {
         self.cell(p).map(|i| self.top[i] as f32).unwrap_or(0.0)
     }
 }
 
 impl World {
-    /// Push a circle out of building walls. Returns accumulated push normal (zero if none).
-    pub fn collide_circle(&self, p: &mut Vec2, r: f32) -> Vec2 {
+    /// Push a circle at height `y` out of building walls and the barriers at that height.
+    /// Returns accumulated push normal (zero if none).
+    pub fn collide_circle(&self, p: &mut Vec2, r: f32, y: f32) -> Vec2 {
         let mut total = Vec2::ZERO;
         for _ in 0..2 {
             let mut pushed = false;
             let q0 = *p;
             let mut best: Option<(f32, Vec2)> = None;
-            self.wall_grid.query(q0 - Vec2::splat(r), q0 + Vec2::splat(r), |i| {
-                let (a, b) = self.walls[i as usize];
+            let mut test = |a: Vec2, b: Vec2| {
                 let (c, _) = geom::closest_point_on_segment(q0, a, b);
                 let d = q0 - c;
                 let dist = d.length();
@@ -1247,6 +1452,16 @@ impl World {
                     if best.map(|(bp, _)| pen > bp).unwrap_or(true) {
                         best = Some((pen, n));
                     }
+                }
+            };
+            self.wall_grid.query(q0 - Vec2::splat(r), q0 + Vec2::splat(r), |i| {
+                let (a, b) = self.walls[i as usize];
+                test(a, b);
+            });
+            self.barrier_grid.query(q0 - Vec2::splat(r), q0 + Vec2::splat(r), |i| {
+                let b = &self.barriers[i as usize];
+                if y >= b.lo && y <= b.hi {
+                    test(b.a, b.b);
                 }
             });
             if let Some((pen, n)) = best {
@@ -1259,6 +1474,27 @@ impl World {
             }
         }
         total.normalize_or_zero()
+    }
+
+    /// Height of what can be stood or driven on at `p`, for something now at height `y`: the
+    /// ground, or a bridge or ramp at most a step above `y` (so the road under a bridge stays
+    /// under it).
+    pub fn ground_y(&self, p: Vec2, y: f32) -> f32 {
+        let mut best = height(p);
+        self.surf_grid.query(p, p, |k| {
+            let (li, si, hw) = self.surf_segs[k as usize];
+            let (pts, prof) = &self.surfaces[li as usize];
+            let (a, b) = (pts[si as usize], pts[si as usize + 1]);
+            let (q, t) = geom::closest_point_on_segment(p, a, b);
+            if q.distance_squared(p) > (hw + 0.6) * (hw + 0.6) {
+                return;
+            }
+            let e = prof.at(pts, si as usize, t, p);
+            if e <= y + 1.2 && e > best {
+                best = e;
+            }
+        });
+        best
     }
 
     /// Fraction along a->b of the first building wall hit (1.0 if none).

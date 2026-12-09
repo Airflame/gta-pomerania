@@ -24,6 +24,11 @@ pub fn project(lat: f64, lon: f64) -> Vec2 {
     Vec2::new(x as f32, z as f32)
 }
 
+/// World (x east, z south) in metres back to (lat, lon).
+pub fn unproject(p: Vec2) -> (f64, f64) {
+    (ORIGIN_LAT - p.y as f64 / M_PER_DEG_LAT, ORIGIN_LON + p.x as f64 / m_per_deg_lon())
+}
+
 pub type Tags = HashMap<String, String>;
 
 #[derive(Deserialize)]

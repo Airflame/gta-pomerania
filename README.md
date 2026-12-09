@@ -5,7 +5,9 @@ It is loosely inspired by GTA, but it is not a clone: you drive around a faithfu
 3D model of the real city, take any car you like and explore.
 
 The whole city is built from real **OpenStreetMap** data, so the streets, building
-footprints, parks, forests, lakes, railway lines and district names all match the real Koszalin.
+footprints, parks, forests, lakes, railway lines and district names all match the real Koszalin. The ground
+follows a real elevation model, so Góra Chełmska rises 137 m above the city, roads climb and dip with the
+hills, and bridges, viaducts and underpasses are lifted or sunk to match.
 
 ## Running
 
@@ -40,6 +42,21 @@ If the Overpass servers time out on the full query, it can be downloaded in tile
 ```sh
 python scripts/fetch_tiles.py 3     # 3×3 tiles, merged into assets/koszalin.json
 ```
+
+The elevation model (`assets/koszalin_dem.bin`, about 2 MB) is included too. The `tools/dem` tool rebuilds it from
+the public [Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) on AWS (Terrarium PNGs, z13 averaged to a
+grid of about 22 m). It reads the bounding box from `scripts/query.overpassql`, adds a 3 km margin and caches the
+tiles in `target/dem-tiles`; `--preview relief.png` also writes a shaded relief picture. If the file is missing,
+the game prints a note and the world is flat.
+
+```sh
+cargo run --release --manifest-path tools/dem/Cargo.toml
+```
+
+In the game the heights are smoothed onto a 20 m grid, the sea is set to sea level and each lake is levelled to its
+shore. Roads and railways tagged as bridges get straight decks with piers, slab sides and parapets; the lines they
+pass over keep their ground level, and the approaches rise on grass embankments with guard rails. Roads in tunnels
+stay at ground level, the line above is raised over them and the passage under it gets walls, a light strip and a roof.
 
 ## Controls
 
@@ -108,12 +125,14 @@ cargo run --release --manifest-path tools/loading_art/Cargo.toml
 
 ## Limitations
 
-* The terrain is flat. Real Koszalin is hilly (Góra Chełmska is 137 m high), so the observation tower stands on level ground.
-  Adding elevation would need a DEM data source.
+* The elevation model has a resolution of about 20 m, so small cuttings, dykes and kerb-level detail are smoothed away,
+  and tree canopy can make wooded ground a few metres too high.
 * Landmark shapes follow published descriptions and photos, not measured drawings, so proportions and roof colours are approximate.
 * The Politechnika buildings are not measured. Their heights come from storey counts, and the window rhythm is the
   generic facade pattern.
-* Bridges and tunnels are drawn at ground level.
+* Bridge heights are worked out from OSM tags (`bridge`, `tunnel`, `layer`) and the network, not from surveyed
+  clearances, so interchange ramps are approximate. Long tunnels are not modelled as cut-and-cover tubes under a hill;
+  their road just stays on the ground.
 * There are no pedestrians, police or missions; this version is purely about driving and exploring.
 
 ## Code layout
@@ -121,6 +140,8 @@ cargo run --release --manifest-path tools/loading_art/Cargo.toml
 | File | Purpose |
 |---|---|
 | `src/osm.rs` | loads Overpass JSON, projects lat/lon to local metres, assembles multipolygons |
+| `src/terrain.rs` | elevation model: loads the DEM, smooths it, levels the sea and lakes, builds the ground mesh |
+| `src/elevation.rs` | bridges and tunnels: finds crossings, solves the height of each road and railway, builds decks, piers, embankments and tunnel portals |
 | `src/geom.rs` | 2D geometry: triangulation (earcut), OBB, spatial hash grid |
 | `src/world.rs` | builds the city: road ribbons, pavements, land use, trees, the sea, collision walls, skyline for planes, road graph |
 | `src/buildings.rs` | generic buildings: style selection, facade styles, roofs, balconies, awnings, rooftop details |
@@ -134,18 +155,24 @@ cargo run --release --manifest-path tools/loading_art/Cargo.toml
 | `src/hud.rs` | map overview texture plus vector map for close zoom, minimap, full map with street labels, text |
 | `src/main.rs` | game loop, input, camera, traffic spawning |
 | `tools/pbf2json` | separate tool: converts an `.osm.pbf` extract into the game's Overpass-style JSON |
+| `tools/dem` | separate tool: builds `assets/koszalin_dem.bin` from Terrain Tiles |
 | `tools/loading_art` | separate tool: builds the loading screen collage `assets/loading.png` from photos on Wikimedia Commons |
 
 Debug flags for automated screenshots:
 `--screenshot out.png --frames 120 --at 3 --cam far --yaw 90 --zoom 4 --pitch 20 --throttle 1 --steer 0.3 --map --map-zoom 4`.
 `--at` uses the same numbers as the teleport keys (1–9, 0). `--pos 54.2628,16.0560` starts at the road nearest to a
-latitude and longitude. `--eye lat,lon,height --look lat,lon,height` fixes the camera anywhere, for close-ups.
+latitude and longitude. `--eye lat,lon,height --look lat,lon,height` fixes the camera anywhere, for close-ups;
+both heights are metres above the ground there.
 `--time 12` or `--time 21:30` sets the starting time of day. `--fly 120` starts in a plane flying 120 m up
 (`--fly 0`: parked on the road; `--throttle` then opens the throttle).
 
 ## Licence of the data
 
 Map data © OpenStreetMap contributors, available under the Open Database License (ODbL).
+
+Elevation data from the Terrain Tiles dataset (Mapzen / Amazon Web Services). Europe terrain data produced using
+Copernicus data and information funded by the European Union - EU-DEM layers; global GMTED2010 and SRTM terrain data
+courtesy of the U.S. Geological Survey; global ETOPO1 terrain data U.S. National Oceanic and Atmospheric Administration.
 
 The loading screen picture is based on photos from Wikimedia Commons and is licensed under CC BY-SA 4.0; the
 photographers and licences are listed in [assets/loading-credits.md](assets/loading-credits.md).

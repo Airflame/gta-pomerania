@@ -4,6 +4,7 @@
 mod buildings;
 mod campus;
 mod daynight;
+mod elevation;
 mod geom;
 mod hud;
 mod landmarks;
@@ -11,6 +12,7 @@ mod mielno;
 mod osm;
 mod props;
 mod render;
+mod terrain;
 mod vehicle;
 mod world;
 
@@ -49,6 +51,7 @@ fn window_conf() -> Conf {
 
 struct Foot {
     pos: Vec2,
+    y: f32,
     heading: f32,
     phase: f32,
 }
@@ -242,6 +245,14 @@ impl Game {
         self.vehicles.iter().position(|v| v.is_player)
     }
 
+    /// Height of the player's feet or wheels.
+    fn player_y(&self) -> f32 {
+        if let Some(f) = &self.foot {
+            return f.y;
+        }
+        self.player_idx().map(|i| self.vehicles[i].y).unwrap_or(0.0)
+    }
+
     fn player_pos(&self) -> (Vec2, f32) {
         if let Some(f) = &self.foot {
             return (f.pos, f.heading);
@@ -278,14 +289,18 @@ impl Game {
         }).unwrap_or(0.0);
         let lane = edge.map(|e| e.lane).unwrap_or(0.0);
         let right = Vec2::new(-heading.sin(), heading.cos());
+        let y = self.world.ground_y(pos + right * lane, node.y);
         // clear traffic near the destination
         self.vehicles.retain(|v| v.is_player || v.pos.distance(pos) > 15.0);
         if let Some(f) = self.foot.as_mut() {
             f.pos = pos + right * lane;
+            f.y = y;
             f.heading = heading;
         } else if let Some(i) = self.player_idx() {
             let v = &mut self.vehicles[i];
             v.pos = pos + right * lane;
+            v.y = y;
+            v.vy = 0.0;
             v.heading = heading;
             v.vel = Vec2::ZERO;
             v.steer = 0.0;
@@ -304,7 +319,7 @@ impl Game {
                 .vehicles
                 .iter()
                 .enumerate()
-                .filter(|(_, v)| v.alt() < vehicle::AIRBORNE)
+                .filter(|(_, v)| v.alt() < vehicle::AIRBORNE && (v.y - f.y).abs() < 2.5)
                 .map(|(i, v)| (i, v.pos.distance(f.pos) - v.kind.spec().length * 0.5))
                 .filter(|(_, d)| *d < 3.5)
                 .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
@@ -342,8 +357,10 @@ impl Game {
             let fwd = forward(v.heading);
             let right = Vec2::new(-fwd.y, fwd.x);
             let mut pos = v.pos - right * (v.kind.spec().width * 0.5 + 0.7);
-            self.world.collide_circle(&mut pos, 0.35);
-            self.foot = Some(Foot { pos, heading: v.heading, phase: 0.0 });
+            let y = v.y;
+            self.world.collide_circle(&mut pos, 0.35, y + 0.5);
+            let y = self.world.ground_y(pos, y);
+            self.foot = Some(Foot { pos, y, heading: v.heading, phase: 0.0 });
         }
     }
 
@@ -447,9 +464,10 @@ impl Game {
             if mv != 0.0 {
                 f.phase += dt * speed * 2.2;
             }
-            self.world.collide_circle(&mut f.pos, 0.35);
+            self.world.collide_circle(&mut f.pos, 0.35, f.y + 0.5);
+            f.y = self.world.ground_y(f.pos, f.y);
             // push away from vehicles
-            for v in self.vehicles.iter().filter(|v| v.alt() < vehicle::AIRBORNE) {
+            for v in self.vehicles.iter().filter(|v| v.alt() < vehicle::AIRBORNE && (v.y - f.y).abs() < 2.5) {
                 for c in v.circles() {
                     let d = f.pos - c;
                     let r = v.radius() + 0.35;
@@ -516,8 +534,8 @@ impl Game {
         }
 
         // ---------------- AI traffic
-        let snapshot: Vec<(Vec2, Vec2, bool)> = self.vehicles.iter().map(|v| (v.pos, forward(v.heading), v.alt() < vehicle::AIRBORNE)).collect();
-        let foot_pos = self.foot.as_ref().map(|f| f.pos);
+        let snapshot: Vec<(Vec2, Vec2, bool, f32)> = self.vehicles.iter().map(|v| (v.pos, forward(v.heading), v.alt() < vehicle::AIRBORNE, v.y)).collect();
+        let foot_pos = self.foot.as_ref().map(|f| (f.pos, f.y));
         for i in 0..self.vehicles.len() {
             if self.vehicles[i].ai.is_none() {
                 continue;
@@ -528,7 +546,12 @@ impl Game {
             let spd = v.ai.as_ref().map(|a| a.speed).unwrap_or(0.0);
             let look = 6.0 + v.kind.spec().length * 0.5 + spd * 1.1;
             let mut blocked = false;
-            let mut check = |p: Vec2, other_fwd: Option<Vec2>| {
+            let vy = v.y;
+            let mut check = |p: Vec2, y: f32, other_fwd: Option<Vec2>| {
+                // (not what is on a bridge above or a road below)
+                if (y - vy).abs() > 2.5 {
+                    return;
+                }
                 let rel = p - v.pos;
                 let along = rel.dot(fwd);
                 let lat = rel.dot(right).abs();
@@ -542,13 +565,13 @@ impl Game {
                     blocked = true;
                 }
             };
-            for (j, (p, f, grounded)) in snapshot.iter().enumerate() {
+            for (j, (p, f, grounded, y)) in snapshot.iter().enumerate() {
                 if j != i && *grounded {
-                    check(*p, Some(*f));
+                    check(*p, *y, Some(*f));
                 }
             }
-            if let Some(fp) = foot_pos {
-                check(fp, None);
+            if let Some((fp, fy)) = foot_pos {
+                check(fp, fy, None);
             }
             self.vehicles[i].ai_step(dt, &self.world, blocked);
         }
@@ -564,7 +587,7 @@ impl Game {
                 if self.vehicles[i].alt() >= vehicle::AIRBORNE || self.vehicles[j].alt() >= vehicle::AIRBORNE {
                     continue;
                 }
-                if self.vehicles[i].pos.distance_squared(self.vehicles[j].pos) > 225.0 {
+                if self.vehicles[i].pos.distance_squared(self.vehicles[j].pos) > 225.0 || (self.vehicles[i].y - self.vehicles[j].y).abs() > 2.5 {
                     continue;
                 }
                 let (ci, cj) = (self.vehicles[i].circles(), self.vehicles[j].circles());
@@ -641,7 +664,9 @@ impl Game {
     fn spawn_in_front(&mut self, kind: Kind, dist: f32) {
         let (p, h) = self.player_pos();
         let color = vehicle::random_color(kind);
-        self.vehicles.push(Vehicle::new(kind, p + forward(h) * dist, h, color, vehicle::random_glow()));
+        let pos = p + forward(h) * dist;
+        let y = self.world.ground_y(pos, self.player_y());
+        self.vehicles.push(Vehicle::new(kind, pos, y, h, color, vehicle::random_glow()));
     }
 
     /// Puts vehicle `i` back on the nearest road node, stopped (and landed).
@@ -650,6 +675,8 @@ impl Game {
         let node = &self.world.nodes[n as usize];
         let v = &mut self.vehicles[i];
         v.pos = node.pos;
+        v.y = node.y;
+        v.vy = 0.0;
         v.vel = Vec2::ZERO;
         if let Some(e) = node.edges.first() {
             let d = self.world.nodes[e.to as usize].pos - node.pos;
@@ -686,7 +713,8 @@ impl Game {
         }
         let kind = vehicle::random_kind();
         let speed = edge.speed * 0.6;
-        let mut v = Vehicle::new(kind, pos, d.y.atan2(d.x), vehicle::random_color(kind), vehicle::random_glow());
+        let y = w.ground_y(pos, w.nodes[from as usize].y);
+        let mut v = Vehicle::new(kind, pos, y, d.y.atan2(d.x), vehicle::random_color(kind), vehicle::random_glow());
         v.ai = Some(Ai { from, edge: e, next: None, s: 0.0, speed, stuck: 0.0 });
         self.vehicles.push(v);
     }
@@ -701,18 +729,19 @@ impl Game {
         } else {
             (Vec2::ZERO, 0.0, 4.0, 0.0)
         };
+        let py = self.player_y();
         // in a plane: its model transform, height and pitch
         let plane = self.foot.is_none().then(|| self.player_idx()).flatten().and_then(|i| {
             let v = &self.vehicles[i];
             v.flight.as_ref().map(|f| (v.transform(), f.alt, f.pitch))
         });
-        let (alt, fpitch) = plane.map(|(_, a, p)| (a, p)).unwrap_or((0.0, 0.0));
+        let fpitch = plane.map(|(_, _, p)| p).unwrap_or(0.0);
         // follow heading (reverse: keep looking forward)
         let follow = if self.foot.is_some() { 5.0 } else if speed.abs() > 0.5 { 3.5 } else { 1.0 };
         self.cam.yaw = lerp_angle(self.cam.yaw, h, (follow * dt).min(1.0));
         let yaw = self.cam.yaw + self.cam.orbit;
         let f3 = Vec3::new(yaw.cos(), 0.0, yaw.sin());
-        let base = Vec3::new(p.x, alt, p.y);
+        let base = Vec3::new(p.x, py, p.y);
         // a flying plane drags the eye along before smoothing (so it does not trail far behind)
         if plane.is_some() {
             self.cam.eye += base - self.cam.base;
@@ -758,10 +787,12 @@ impl Game {
         };
         // smooth eye a little (not in hood mode)
         let eye = if self.cam.mode == CamMode::Hood { eye } else { self.cam.eye.lerp(eye, (12.0 * dt).min(1.0)) };
-        let eye = if eye.y < 0.6 { Vec3::new(eye.x, 0.6, eye.z) } else { eye };
+        // above the ground (and when following on foot or by car, not under the deck it is on)
+        let floor = terrain::height(Vec2::new(eye.x, eye.z)).max(if plane.is_some() { f32::MIN } else { py - 0.5 }) + 0.6;
+        let eye = if eye.y < floor { Vec3::new(eye.x, floor, eye.z) } else { eye };
         // keep the camera out of buildings
         // (the check is 2D, so skip it when the camera is high above most roofs)
-        let eye = if matches!(self.cam.mode, CamMode::Chase | CamMode::Far) && eye.y < 14.0 {
+        let eye = if matches!(self.cam.mode, CamMode::Chase | CamMode::Far) && eye.y - terrain::height(Vec2::new(eye.x, eye.z)) < 14.0 {
             let t2 = Vec2::new(target.x, target.z);
             let e2 = Vec2::new(eye.x, eye.z);
             let dir = e2 - t2;
@@ -794,7 +825,9 @@ impl Game {
         mielno::mood(&mut r.env, mielno::zone(Vec2::new(eye.x, eye.z)));
         r.fog_color = [r.env.sky_hor[0], r.env.sky_hor[1], r.env.sky_hor[2]];
         // see much further from up high (unchanged at street level)
-        let h = (eye.y - 20.0).max(0.0);
+        let e2 = Vec2::new(eye.x, eye.z);
+        r.cam_ground = terrain::height(e2);
+        let h = (eye.y - r.cam_ground - 20.0).max(0.0);
         r.fog_start = 220.0 + h * 1.5;
         r.fog_end = (1100.0 + h * 5.0).min(6000.0);
 
@@ -802,14 +835,13 @@ impl Game {
         // made of layers a few centimetres apart, which a near plane at 0.8 m can only keep
         // apart for a few hundred metres (they flicker beyond); from up high that is all of it.
         // 0.5 keeps everything in the view frustum that is at least 2 x near away behind it.
-        let e2 = Vec2::new(eye.x, eye.z);
-        let free = eye.y - self.world.skyline.tallest_near(e2, 600.0) - 4.0;
+        let free = eye.y - terrain::highest_near(e2, 600.0) - self.world.skyline.tallest_near(e2, 600.0) - 4.0;
         let mut near = (0.5 * free.min(600.0)).max(0.8);
         // The player's vehicle may be closer than that: then it gets a pass of its own.
         let mut overlay = None;
         if let Some(i) = player.filter(|_| near > 0.8) {
             let v = &self.vehicles[i];
-            let d = eye.distance(Vec3::new(v.pos.x, v.alt() + 1.5, v.pos.y));
+            let d = eye.distance(Vec3::new(v.pos.x, v.y + 1.5, v.pos.y));
             let reach = v.kind.spec().length.max(10.4) * 0.5 + 1.0;
             if d + reach < near {
                 overlay = Some(i);
@@ -827,7 +859,11 @@ impl Game {
         r.time = get_time() as f32;
         let r = &self.renderer;
         r.begin();
-        r.draw(&self.world.ground, Mat4::IDENTITY, [1.0; 3]);
+        for g in &self.world.ground {
+            if r.visible(g.min, g.max) {
+                r.draw(g, Mat4::IDENTITY, [1.0; 3]);
+            }
+        }
         if let Some(sea) = &self.world.sea {
             r.draw(sea, Mat4::IDENTITY, [1.0; 3]);
         }
@@ -843,10 +879,11 @@ impl Game {
             if let Some(f) = &v.flight {
                 // shadow straight below, squashed by the pitch and the bank
                 if f.alt > 0.3 && f.alt < 150.0 {
+                    let g = self.world.ground_y(v.pos, v.y);
                     let s = Mat4::from_scale_rotation_translation(
                         Vec3::new(f.pitch.cos(), 1.0, f.roll.cos()),
                         Quat::from_rotation_y(-v.heading),
-                        Vec3::new(v.pos.x, 0.42, v.pos.y),
+                        Vec3::new(v.pos.x, g + 0.6, v.pos.y),
                     );
                     r.draw(&self.plane_shadow, s, [1.0; 3]);
                 }
@@ -857,7 +894,7 @@ impl Game {
         }
         if let Some(f) = &self.foot {
             let bob = (f.phase).sin().abs() * 0.06;
-            let m = Mat4::from_rotation_translation(Quat::from_rotation_y(-f.heading), Vec3::new(f.pos.x, 0.3 + bob, f.pos.y));
+            let m = Mat4::from_rotation_translation(Quat::from_rotation_y(-f.heading), Vec3::new(f.pos.x, f.y + 0.3 + bob, f.pos.y));
             r.draw(&self.person, m, [1.0, 0.35, 0.62]);
         }
         // additive lights: lamp pools and halos, headlights, underglow
@@ -1060,6 +1097,11 @@ async fn main() {
             }
         }
     };
+    // the lie of the land (flat without the elevation file)
+    let dem = std::path::Path::new(&path).with_file_name("koszalin_dem.bin");
+    if let Err(e) = terrain::init(&dem.to_string_lossy(), &data, &props::sea(&data)) {
+        eprintln!("No elevation data ({e}): the terrain is flat. Run tools/dem to build it.");
+    }
     let t_load = t0.elapsed().as_secs_f32();
     loading.show(&["Loading AI slop..."]).await;
     let renderer = Renderer::new();
@@ -1098,7 +1140,7 @@ async fn main() {
         auto: (args.throttle, args.steer),
     };
     let kind = if args.fly.is_some() { Kind::Plane } else { Kind::Hatchback };
-    let mut car = Vehicle::new(kind, Vec2::ZERO, 0.0, [1.0, 0.36, 0.66], [0.1, 0.9, 1.0]);
+    let mut car = Vehicle::new(kind, Vec2::ZERO, 0.0, 0.0, [1.0, 0.36, 0.66], [0.1, 0.9, 1.0]);
     car.is_player = true;
     game.vehicles.push(car);
     game.teleport(args.at.unwrap_or(0).min(LANDMARKS.len() - 1));
@@ -1115,6 +1157,7 @@ async fn main() {
         let v = &mut game.vehicles[i];
         if let Some(f) = v.flight.as_mut() {
             f.alt = alt.max(0.0);
+            v.y += f.alt;
             f.speed = if f.alt > 0.0 { 50.0 } else { 0.0 };
             f.throttle = 0.6;
             v.vel = forward(v.heading) * f.speed;
@@ -1132,8 +1175,9 @@ async fn main() {
         let (eye, target, up) = game.update_camera(dt);
         let (eye, target, up) = match (args.eye, args.look) {
             (Some(e), Some(l)) => {
+                // heights above the ground
                 let (pe, pl) = (osm::project(e.0, e.1), osm::project(l.0, l.1));
-                (Vec3::new(pe.x, e.2, pe.y), Vec3::new(pl.x, l.2, pl.y), Vec3::Y)
+                (Vec3::new(pe.x, e.2 + terrain::height(pe), pe.y), Vec3::new(pl.x, l.2 + terrain::height(pl), pl.y), Vec3::Y)
             }
             _ => (eye, target, up),
         };

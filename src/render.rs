@@ -12,7 +12,8 @@ pub struct Vtx {
     pub pos: [f32; 3],
     /// rgb + material code in alpha (see `MAT_*`)
     pub col: [u8; 4],
-    /// uv.x = distance along facade, uv.y = height above ground; uv.y < 0 => no windows
+    /// uv.x = distance along facade, uv.y = height above ground; uv.y < 0 => no windows;
+    /// uv.y <= -1.25: ground layer (-2: crop rows, -3: mowing stripes at angle uv.x)
     pub uv: [f32; 2],
 }
 
@@ -86,17 +87,54 @@ pub fn shade(col: [u8; 3], normal: Vec3) -> [u8; 3] {
     ]
 }
 
+/// How vertices added to a mesh are put on the terrain (heights given relative to the ground).
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub enum Place {
+    /// as given (vehicle models, the map, geometry with absolute heights)
+    #[default]
+    Local,
+    /// draped over the terrain vertex by vertex (ground layers)
+    Drape,
+    /// an object standing on the ground at height `base`: it is lifted rigidly, but its lowest
+    /// metres stretch down (or up) to meet the ground under each vertex, so walls on a slope
+    /// neither float nor hang in the air
+    Stand(f32),
+    /// lifted rigidly by this much (things on bridges and ramps)
+    Lift(f32),
+}
+
+/// Height of the band at the foot of standing objects that follows the ground.
+const STAND_BLEND: f32 = 4.0;
+
+impl Place {
+    pub fn apply(self, p: Vec3) -> Vec3 {
+        let y = match self {
+            Place::Local => return p,
+            Place::Drape => p.y + crate::terrain::height(Vec2::new(p.x, p.z)),
+            Place::Stand(base) => {
+                let g = crate::terrain::height(Vec2::new(p.x, p.z));
+                let w = (1.0 - p.y / STAND_BLEND).clamp(0.0, 1.0);
+                p.y + base + (g - base).clamp(-0.8 * STAND_BLEND, 0.8 * STAND_BLEND) * w
+            }
+            Place::Lift(base) => p.y + base,
+        };
+        Vec3::new(p.x, y, p.z)
+    }
+}
+
 #[derive(Default)]
 pub struct MeshBuilder {
     pub v: Vec<Vtx>,
     pub i: Vec<u32>,
     pub min: Vec3,
     pub max: Vec3,
+    /// placement of vertices added from now on
+    pub place: Place,
 }
 
 impl MeshBuilder {
     pub fn new() -> Self {
-        MeshBuilder { v: Vec::new(), i: Vec::new(), min: Vec3::splat(f32::MAX), max: Vec3::splat(f32::MIN) }
+        MeshBuilder { v: Vec::new(), i: Vec::new(), min: Vec3::splat(f32::MAX), max: Vec3::splat(f32::MIN), place: Place::Local }
     }
 
     pub fn vert(&mut self, p: Vec3, col: [u8; 3], tint: bool, uv: [f32; 2]) -> u32 {
@@ -105,6 +143,7 @@ impl MeshBuilder {
 
     /// Vertex with an explicit material code.
     pub fn vert_m(&mut self, p: Vec3, col: [u8; 3], mat: u8, uv: [f32; 2]) -> u32 {
+        let p = self.place.apply(p);
         self.min = self.min.min(p);
         self.max = self.max.max(p);
         self.v.push(Vtx { pos: p.to_array(), col: [col[0], col[1], col[2], mat], uv });
@@ -128,11 +167,6 @@ impl MeshBuilder {
         self.i.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }
 
-    /// Flat horizontal quad with a material code.
-    pub fn flat_quad_m(&mut self, a: Vec2, b: Vec2, c: Vec2, d: Vec2, y: f32, col: [u8; 3], mat: u8) {
-        self.quad_m([v3(a, y), v3(b, y), v3(c, y), v3(d, y)], [col; 4], mat);
-    }
-
     /// Radial light: a fan from a bright centre to a dark rim (for the additive pass).
     /// `ax`/`ay` span the ellipse plane.
     pub fn glow_fan(&mut self, c: Vec3, ax: Vec3, ay: Vec3, col: [u8; 3], mat: u8) {
@@ -147,16 +181,25 @@ impl MeshBuilder {
         }
     }
 
-    /// Appends another mesh.
+    /// Appends another mesh (placed by this mesh's `place`).
     pub fn append(&mut self, o: &MeshBuilder) {
         if o.i.is_empty() {
             return;
         }
         let base = self.v.len() as u32;
-        self.v.extend_from_slice(&o.v);
+        if self.place == Place::Local {
+            self.v.extend_from_slice(&o.v);
+            self.min = self.min.min(o.min);
+            self.max = self.max.max(o.max);
+        } else {
+            for v in &o.v {
+                let p = self.place.apply(Vec3::from(v.pos));
+                self.min = self.min.min(p);
+                self.max = self.max.max(p);
+                self.v.push(Vtx { pos: p.to_array(), ..*v });
+            }
+        }
         self.i.extend(o.i.iter().map(|i| i + base));
-        self.min = self.min.min(o.min);
-        self.max = self.max.max(o.max);
     }
 
     /// Regular n-sided frustum around a vertical axis (prism if r0 == r1, pyramid if r1 == 0),
@@ -305,6 +348,7 @@ struct Uniforms {
     fog: [f32; 4],
     tint: [f32; 4],
     sun: [f32; 4],
+    view: [f32; 4],
     env: Env,
 }
 
@@ -313,6 +357,7 @@ struct SkyUniforms {
     inv_vp: Mat4,
     cam: [f32; 4],
     sun: [f32; 4],
+    view: [f32; 4],
     env: Env,
 }
 
@@ -332,6 +377,8 @@ pub struct Renderer {
     pub view_proj: Mat4,
     pub time: f32,
     pub cam_pos: Vec3,
+    /// ground height under the camera (the haze horizon dips with the height above it)
+    pub cam_ground: f32,
     pub fog_color: [f32; 3],
     pub fog_start: f32,
     pub fog_end: f32,
@@ -424,6 +471,7 @@ uniform highp mat4 model;
 uniform highp vec4 fog;
 uniform highp vec4 cam;
 uniform highp vec4 sun;
+uniform highp vec4 view;
 
 float hash(vec2 p) {
     return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
@@ -450,7 +498,7 @@ void main() {
     bool glow = abs(m - 128.0) < 8.0;
     bool add = abs(m - 96.0) < 8.0 || abs(m - 192.0) < 8.0;
     float fogk = clamp((dist - fog.w) / (cam.w - fog.w), 0.0, 1.0);
-    vec3 fogc = haze_col(vd, horizon_dip(cam.y, cam.w), sund);
+    vec3 fogc = haze_col(vd, horizon_dip(cam.y - view.x, cam.w), sund);
 
     float lights = env.x;
     float day = env.z;
@@ -611,9 +659,9 @@ void main() {
         }
     }
 
-    // flat ground: large-scale tone variation, crop rows and mowing stripes. Patterns fade to
+    // ground layers (uv.y <= -1.25): large-scale tone variation, crop rows and mowing stripes. Patterns fade to
     // their average once a pixel covers a good part of a period (they would shimmer from afar).
-    if (v_uv.y < -0.5 && v_world.y < 0.45 && !glow && abs(m - 64.0) > 8.0 && abs(m - 32.0) > 8.0) {
+    if (v_uv.y < -1.1 && !glow && abs(m - 64.0) > 8.0 && abs(m - 32.0) > 8.0) {
         vec2 q = v_world.xz;
 #ifdef DYN_SHADE
         float fp = length(fwidth(q));
@@ -670,6 +718,7 @@ varying highp vec2 v_ndc;
 uniform highp mat4 inv_vp;
 uniform highp vec4 cam;
 uniform highp vec4 sun;
+uniform highp vec4 view;
 
 float hash(vec2 p) {
     return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
@@ -745,7 +794,7 @@ void main() {
     vec3 sund = normalize(sun.xyz);
     float t = sun.w;
     // elevation above the lowered horizon (see horizon_dip; cam.w is the fog distance)
-    float dip = horizon_dip(cam.y, cam.w);
+    float dip = horizon_dip(cam.y - view.x, cam.w);
     float hy = d.y + dip;
     vec3 c = haze_col(d, dip, sund);
     float day = env.z;
@@ -876,6 +925,7 @@ impl Renderer {
                     UniformDesc::new("fog", UniformType::Float4),
                     UniformDesc::new("tint", UniformType::Float4),
                     UniformDesc::new("sun", UniformType::Float4),
+                    UniformDesc::new("view", UniformType::Float4),
                 ]),
             },
         };
@@ -928,6 +978,7 @@ impl Renderer {
                     UniformDesc::new("inv_vp", UniformType::Mat4),
                     UniformDesc::new("cam", UniformType::Float4),
                     UniformDesc::new("sun", UniformType::Float4),
+                    UniformDesc::new("view", UniformType::Float4),
                 ]),
             },
         };
@@ -956,6 +1007,7 @@ impl Renderer {
             view_proj: Mat4::IDENTITY,
             time: 0.0,
             cam_pos: Vec3::ZERO,
+            cam_ground: 0.0,
             fog_color: [1.0, 0.40, 0.42],
             fog_start: 220.0,
             fog_end: 1100.0,
@@ -1035,6 +1087,7 @@ impl Renderer {
             inv_vp: self.view_proj.inverse(),
             cam: [self.cam_pos.x, self.cam_pos.y, self.cam_pos.z, self.fog_end],
             sun: self.sun_uniform(),
+            view: [self.cam_ground, 0.0, 0.0, 0.0],
             env: self.env,
         };
         ctx.apply_uniforms(UniformsSource::table(&su));
@@ -1087,7 +1140,7 @@ impl Renderer {
         let gl = unsafe { get_internal_gl() };
         let ctx = gl.quad_context;
         ctx.apply_bindings(&mesh.bindings);
-        let u = Uniforms { mvp, model: Mat4::IDENTITY, cam: [0.0, 1e6, 0.0, 2e9], fog: [0.0, 0.0, 0.0, 1e9], tint: [1.0; 4], sun: [0.0, 1.0, 0.0, 0.0], env: self.flat_env };
+        let u = Uniforms { mvp, model: Mat4::IDENTITY, cam: [0.0, 1e6, 0.0, 2e9], fog: [0.0, 0.0, 0.0, 1e9], tint: [1.0; 4], sun: [0.0, 1.0, 0.0, 0.0], view: [0.0; 4], env: self.flat_env };
         ctx.apply_uniforms(UniformsSource::table(&u));
         ctx.draw(0, mesh.count, 1);
     }
@@ -1112,6 +1165,7 @@ impl Renderer {
             fog: [self.fog_color[0], self.fog_color[1], self.fog_color[2], self.fog_start],
             tint: [tint[0], tint[1], tint[2], 1.0],
             sun: self.sun_uniform(),
+            view: [self.cam_ground, 0.0, 0.0, 0.0],
             env: self.env,
         };
         ctx.apply_uniforms(UniformsSource::table(&u));
