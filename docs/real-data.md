@@ -83,3 +83,12 @@
   the direction of each street. Main roads are labelled first, and residential streets appear as you zoom in.
   Zoomed in, the map and minimap are drawn as vector geometry on the GPU, so they stay sharp down to
   individual building outlines and footpaths. Even the smallest named streets and paths are labelled at maximum zoom.
+
+## Sources for the Politechnika models
+
+* Wikimedia Commons, category "Koszalin University of Technology" (CC licences): "Koszalin University of Technology
+  2010-08.jpg", "Technical University of Koszalin.jpg", "Politechnika koszalińska blok e.jpg", "Politechnika
+  koszalińska tyły.jpg", "Politechnika Koszalińska-ekonomia i zarzadzanie.jpg",
+  "Plomienne ptaki.Wladyslaw.Hasior.Koszalin.JPG" and "Hala widowiskowo-sportowa koszalin.jpg".
+* The university brochure "Koszalin and Its University" (tu.koszalin.pl), with the illustrated plans of all three campuses.
+* "Rozbudowa kampusu Politechniki Koszalińskiej przy ul. Śniadeckich" (tu.koszalin.pl), about the 2007–2012 expansion.
