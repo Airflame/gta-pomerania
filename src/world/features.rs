@@ -6,7 +6,7 @@ use crate::geom::{self, Grid};
 use crate::osm::{Area, MapData};
 use crate::render::{MAT_GLOW, MAT_TINT, MAT_WATER, MAT_WET};
 use crate::terrain::GROUND_UV;
-use crate::{buildings, campus, landmarks, mielno, par};
+use crate::{buildings, campus, landmarks, mielno, par, park};
 use macroquad::math::Vec2;
 use std::collections::HashMap;
 use super::{map2d::{label_rank, Map2D, MapLine}, mesh::{conformed, dashed, palm, ribbon, street_lamps, tree, Chunks}, roads::{hidden_tunnel, oneway, rail_style, road_style, waterway_half_width, RoadKind, RoadSeg, Roads}, style::{area_style, PARKING, WATER}};
@@ -265,6 +265,9 @@ pub struct Site<'a> {
     pub roads: Roads<'a>,
     pub footprints: Vec<&'a [Vec2]>,
     footprint_grid: Grid,
+    /// ponds, lakes and rivers drawn as areas (with their islands)
+    water: Vec<&'a Area>,
+    water_grid: Grid,
 }
 
 impl<'a> Site<'a> {
@@ -275,7 +278,20 @@ impl<'a> Site<'a> {
             let (lo, hi) = geom::bounds(f);
             footprint_grid.insert_aabb(lo, hi, i as u32);
         }
-        Site { roads, footprints, footprint_grid }
+        let water: Vec<&Area> = data.areas.iter().filter(|a| area_style(&a.tags).is_some_and(|s| s.0 == WATER)).collect();
+        let mut water_grid = Grid::new(128.0);
+        for (i, a) in water.iter().enumerate() {
+            let (lo, hi) = geom::bounds(&a.outer);
+            water_grid.insert_aabb(lo, hi, i as u32);
+        }
+        Site { roads, footprints, footprint_grid, water, water_grid }
+    }
+
+    /// Is `p` on water (and not on an island)?
+    pub fn in_water(&self, p: Vec2) -> bool {
+        let mut hit = false;
+        self.water_grid.query(p, p, |i| hit = hit || in_area(p, self.water[i as usize]));
+        hit
     }
 
     /// Is `p` inside a building?
@@ -391,7 +407,7 @@ fn area_feature(out: &mut AreasPart, a: &Area, lift: f32, site: &Site, hints: &l
     let ch = &mut out.ch;
     if a.tags.contains_key("building") {
         out.buildings += 1;
-        if !campus::try_build(ch, a, &mut out.walls, &mut out.map) && !landmarks::try_build(ch, a, &mut out.walls, &mut out.map, hints) {
+        if !park::try_build(ch, a, &mut out.walls, &mut out.map) && !campus::try_build(ch, a, &mut out.walls, &mut out.map) && !landmarks::try_build(ch, a, &mut out.walls, &mut out.map, hints) {
             buildings::add_building(ch, site.roads, &a.outer, &a.holes, &a.tags, &mut out.walls, &mut out.map);
         }
         return;
@@ -441,10 +457,10 @@ fn area_feature(out: &mut AreasPart, a: &Area, lift: f32, site: &Site, hints: &l
             if !geom::point_in_polygon(p, &outer) || holes.iter().any(|h| geom::point_in_polygon(p, h)) {
                 continue;
             }
-            if site.near_road(p, 7.0) || site.in_building(p) {
+            if site.near_road(p, 7.0) || site.in_building(p) || site.in_water(p) {
                 continue;
             }
-            let palm_share = if mielno::in_resort(p) { 0.85 } else { 0.45 };
+            let palm_share = if mielno::in_resort(p) { 0.85 } else { hints.park.palm_share(p, 0.45) };
             if parkish && geom::hash01(p.x, p.y, 9) < palm_share {
                 palm(ch.at(p), p, geom::hash01(p.x, p.y, 3), geom::hash01(p.x, p.y, 4));
             } else {

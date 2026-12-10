@@ -235,7 +235,7 @@ fn front_span(ring: &[Vec2], dir: Vec2) -> (Vec2, Vec2) {
 }
 
 /// Keeps the part of a polygon where `p·n <= d` (Sutherland-Hodgman against one half-plane).
-fn clip(poly: &[Vec2], n: Vec2, d: f32) -> Vec<Vec2> {
+pub(crate) fn clip(poly: &[Vec2], n: Vec2, d: f32) -> Vec<Vec2> {
     let mut out = Vec::new();
     let m = poly.len();
     for i in 0..m {
@@ -272,7 +272,7 @@ fn wall_axis(ring: &[Vec2]) -> Vec2 {
 }
 
 /// Ring moved outwards by `d` (inwards if negative), with mitred corners.
-fn offset_ring(ring: &[Vec2], d: f32) -> Vec<Vec2> {
+pub(crate) fn offset_ring(ring: &[Vec2], d: f32) -> Vec<Vec2> {
     let n = ring.len();
     (0..n)
         .map(|i| {

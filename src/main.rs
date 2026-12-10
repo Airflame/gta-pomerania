@@ -15,6 +15,7 @@ mod landmarks;
 mod mielno;
 mod osm;
 mod par;
+mod park;
 mod props;
 mod render;
 mod terrain;

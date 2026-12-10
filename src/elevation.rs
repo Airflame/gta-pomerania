@@ -132,6 +132,17 @@ impl Profile {
     }
 }
 
+/// A stretch of a raised line, for finding what stands on it.
+struct RaisedSeg {
+    line: u32,
+    a: Vec2,
+    b: Vec2,
+    /// elevations at the ends (a deck) or offsets above the ground (a ramp)
+    ya: f32,
+    yb: f32,
+    straight: bool,
+}
+
 /// A place where one line passes over another.
 pub struct Crossing {
     pub upper: usize,
@@ -154,6 +165,9 @@ pub struct Elevation {
     by_lower: Vec<Vec<usize>>,
     /// elevation of raised OSM nodes (the highest line through them)
     node_elev: HashMap<u64, f32>,
+    /// the raised stretches of all lines, for `on_other`
+    raised: Vec<RaisedSeg>,
+    raised_grid: Grid,
 }
 
 impl Elevation {
@@ -168,6 +182,30 @@ impl Elevation {
 
     /// Margin beside the lower line's corridor that a crossing keeps free (deck, not embankment).
     const SPAN_MARGIN: f32 = 3.0;
+
+    /// Does `p`, at height `y`, lie on the carriageway of another raised line at about that
+    /// height? Parapets and guard rails are left out there: where pavements mapped as their own
+    /// bridges run beside a road bridge, and where ramps meet at a junction, the railing of one
+    /// would otherwise stand across the other.
+    fn on_other(&self, line: usize, p: Vec2, y: f32) -> bool {
+        let mut hit = false;
+        self.raised_grid.query(p - Vec2::splat(Self::REACH), p + Vec2::splat(Self::REACH), |k| {
+            let s = &self.raised[k as usize];
+            if hit || s.line as usize == line {
+                return;
+            }
+            let (q, t) = geom::closest_point_on_segment(p, s.a, s.b);
+            if q.distance(p) > self.lines[s.line as usize].hw + 0.3 {
+                return;
+            }
+            let e = if s.straight { lerp(s.ya, s.yb, t) } else { height(q) + lerp(s.ya, s.yb, t) };
+            hit = (e - y).abs() < 1.5;
+        });
+        hit
+    }
+
+    /// Widest carriageway half width looked for by `on_other`.
+    const REACH: f32 = 14.0;
 
     /// Is `p` over (or beside, within `margin` plus `SPAN_MARGIN`) the corridor of a line that
     /// `line` passes over?
@@ -453,9 +491,26 @@ pub fn solve(data: &MapData) -> Elevation {
             }
         }
     }
-    let raised = profiles.iter().filter(|p| p.raised()).count();
-    println!("elevation: {} lines, {} crossings, {} raised", lines.len(), crossings.len(), raised);
-    Elevation { lines, line_of_way, profiles, crossings, by_upper, by_lower, node_elev }
+    let mut raised = Vec::new();
+    let mut raised_grid = Grid::new(32.0);
+    for (li, (l, prof)) in lines.iter().zip(&profiles).enumerate() {
+        if matches!(l.kind, LineKind::Water(_)) || !prof.raised() {
+            continue;
+        }
+        let pts = &data.ways[l.way].pts;
+        for k in 0..pts.len() - 1 {
+            let straight = prof.straight[k];
+            if !straight && prof.off[k] <= 0.05 && prof.off[k + 1] <= 0.05 {
+                continue;
+            }
+            let (ya, yb) = if straight { (prof.elev[k], prof.elev[k + 1]) } else { (prof.off[k], prof.off[k + 1]) };
+            raised_grid.insert_segment(pts[k], pts[k + 1], raised.len() as u32);
+            raised.push(RaisedSeg { line: li as u32, a: pts[k], b: pts[k + 1], ya, yb, straight });
+        }
+    }
+    let count = profiles.iter().filter(|p| p.raised()).count();
+    println!("elevation: {} lines, {} crossings, {} raised", lines.len(), crossings.len(), count);
+    Elevation { lines, line_of_way, profiles, crossings, by_upper, by_lower, node_elev, raised, raised_grid }
 }
 
 // ---------------------------------------------------------------- structures
@@ -522,6 +577,11 @@ pub fn structures(ch: &mut Chunks, elev: &Elevation, line: usize, pts: &[Vec2], 
                 let (y0, y1) = (e0 + top, e1 + top);
                 for s in [-1.0f32, 1.0] {
                     let (p0, p1) = (c0 + n * s * deck_hw, c1 + n * s * deck_hw);
+                    if railing_blocked(elev, line, [p0, p1], (y0, y1)) {
+                        // another deck carries on beside this one: just the slab edge
+                        wall(mb, p0, p1, (e0 - 0.9, y0 - 0.04), (e1 - 0.9, y1 - 0.04), CONCRETE, n * s);
+                        continue;
+                    }
                     // slab edge and parapet
                     wall(mb, p0, p1, (e0 - 0.9, y0 + 1.0), (e1 - 0.9, y1 + 1.0), CONCRETE, n * s);
                     let (q0, q1) = (p0 - n * s * 0.3, p1 - n * s * 0.3);
@@ -560,7 +620,7 @@ pub fn structures(ch: &mut Chunks, elev: &Elevation, line: usize, pts: &[Vec2], 
                         [Vec3::new(p0.x, e0 + top - 0.06, p0.y), Vec3::new(p1.x, e1 + top - 0.06, p1.y), Vec3::new(q1.x, height(q1) - 0.4, q1.y), Vec3::new(q0.x, height(q0) - 0.4, q0.y)],
                         shade(EMBANKMENT, nrm),
                     );
-                    if o > 1.5 {
+                    if o > 1.5 && !railing_blocked(elev, line, [p0, p1], (e0 + top, e1 + top)) {
                         // guard rail
                         let (g0, g1) = (p0 - n * s * 0.2, p1 - n * s * 0.2);
                         wall(mb, g0, g1, (e0 + top + 0.45, e0 + top + 0.8), (e1 + top + 0.45, e1 + top + 0.8), [196, 196, 206], n * s);
@@ -579,6 +639,11 @@ pub fn structures(ch: &mut Chunks, elev: &Elevation, line: usize, pts: &[Vec2], 
             prev = Some(here);
         }
     }
+}
+
+/// Would a railing from `p[0]` to `p[1]` (at heights `y`) stand on another raised line?
+fn railing_blocked(elev: &Elevation, line: usize, p: [Vec2; 2], y: (f32, f32)) -> bool {
+    [(p[0], y.0), ((p[0] + p[1]) * 0.5, (y.0 + y.1) * 0.5), (p[1], y.1)].iter().any(|&(q, h)| elev.on_other(line, q, h))
 }
 
 fn abutment(mb: &mut MeshBuilder, c: Vec2, n: Vec2, hw: f32, y: f32, o: f32) {

@@ -7,7 +7,7 @@
   way[leisure];
   way[waterway];
   way[railway];
-  way[amenity=parking];
+  way[amenity~"^(parking|fountain)$"];
   way[barrier~"^(city_wall|wall|hedge)$"];
   way[man_made~"^(pier|tower|breakwater|groyne|mast)$"];
   relation[type=multipolygon][landuse];
@@ -19,7 +19,7 @@
   node[railway=station];
   node[man_made~"^(tower|mast|lighthouse)$"];
   node[highway~"^(traffic_signals|bus_stop)$"];
-  node[amenity~"^(bench|fountain)$"];
+  node[amenity~"^(bench|fountain|shelter)$"];
   node[historic~"^(memorial|monument)$"]; node[tourism=artwork];
 );
 out geom;

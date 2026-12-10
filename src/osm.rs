@@ -100,7 +100,7 @@ fn is_area_tagged(tags: &Tags) -> bool {
     if tags.contains_key("building") || tags.contains_key("landuse") || tags.contains_key("leisure") {
         return true;
     }
-    if tags.get("amenity").is_some_and(|s| s == "parking") {
+    if tags.get("amenity").is_some_and(|s| s == "parking" || s == "fountain") {
         return true;
     }
     if let Some(n) = tags.get("natural") {

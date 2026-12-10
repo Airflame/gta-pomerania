@@ -147,6 +147,7 @@ cargo run --release --manifest-path tools/loading_art/Cargo.toml
 | `src/buildings.rs` | generic buildings: style selection, facade styles, roofs, balconies, awnings, rooftop details |
 | `src/landmarks.rs` | hand-modelled landmarks (cathedral, town hall, chapel, amphitheatre, observation tower, churches) |
 | `src/mielno.rs` | the Mielno resort: zone and colour mood, restyled hotels, bungalows and kiosks, lamps and LED palms, the deptak, Ferris wheel, statues, billboards, arches and the beach |
+| `src/park.rs` | Park Książąt Pomorskich (fountains, sculptures, gazebo, lanterns, swans, old trees) and the Filharmonia Koszalińska |
 | `src/campus.rs` | Politechnika Koszalińska: the Śniadeckich, Kwiatkowskiego and Racławicka campuses, the sports hall, Hasior's "Płomienne ptaki" |
 | `src/props.rs` | street furniture, walls, piers, masts, boats, beach umbrellas, sea polygon from the coastline |
 | `src/daynight.rs` | day and night cycle: sun and moon path, sky palettes, colour grade and city lights by time of day |

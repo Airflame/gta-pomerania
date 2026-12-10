@@ -1,9 +1,11 @@
 //! Small world detail built from OSM points and lines: the Baltic Sea (from the coastline),
 //! traffic lights, bus shelters, benches, fountains, memorials, city walls and hedges,
-//! piers and groynes, lattice masts, boats on large lakes and beach umbrellas.
+//! piers and groynes, lattice masts, boats on large lakes and beach umbrellas. Fountain basins,
+//! floating fountains, park lanterns, gazebos, artworks, busts and swans come from `park`.
 
 use crate::geom;
 use crate::osm::{tag, Area, MapData};
+use crate::park::{self, Park, Parks};
 use crate::render::{shade, v3, MeshBuilder, MAT_ADD, MAT_GLOW, MAT_WATER};
 use crate::world::{parse_num, perp, Chunks, RoadKind, Roads};
 use macroquad::math::{Vec2, Vec3};
@@ -90,8 +92,16 @@ pub fn lattice(mb: &mut MeshBuilder, glow: &mut MeshBuilder, c: Vec2, h: f32, ma
     }
 }
 
-pub fn build(ch: &mut Chunks, data: &MapData, roads: Roads, walls: &mut Vec<(Vec2, Vec2)>) -> usize {
+pub fn build(ch: &mut Chunks, data: &MapData, roads: Roads, walls: &mut Vec<(Vec2, Vec2)>, the_park: &Park) -> usize {
     let mut count = 0;
+    // fountains mapped as areas (a node inside one is the same fountain) and the ponds that
+    // carry floating fountains
+    let basins: Vec<&Area> = data.areas.iter().filter(|a| tag(&a.tags, "amenity") == "fountain").collect();
+    let ponds: Vec<&Area> = data
+        .areas
+        .iter()
+        .filter(|a| tag(&a.tags, "natural") == "water" && geom::signed_area(&a.outer).abs() < 2.0e5)
+        .collect();
     // ---- point features
     for p in &data.points {
         let t = &p.tags;
@@ -113,9 +123,17 @@ pub fn build(ch: &mut Chunks, data: &MapData, roads: Roads, walls: &mut Vec<(Vec
                 bus_shelter(&mut mb, &mut glow, pos, d, side * at, h);
             }
             (_, "bench", _, _) => bench(&mut mb, p.pos, h * std::f32::consts::TAU),
+            (_, "fountain", _, _) if basins.iter().any(|a| geom::point_in_polygon(p.pos, &a.outer)) => continue,
+            (_, "fountain", _, _) if park::floating(t, p.pos, &ponds) => park::floating_fountain(&mut mb, &mut glow, p.pos),
             (_, "fountain", _, _) => fountain(&mut mb, &mut glow, p.pos),
+            (_, "shelter", _, _) => {
+                if !park::shelter(&mut mb, p.pos, tag(t, "shelter_type"), h) {
+                    continue;
+                }
+            }
             // Władysław Hasior's "Płomienne ptaki" at the Politechnika (1982)
             (_, _, "memorial", _) if tag(t, "artist_name").contains("Hasior") => crate::campus::hasior_birds(&mut mb, &mut glow, p.pos),
+            (_, _, "memorial" | "monument", _) if park::is_bust(t) => park::bust(&mut mb, &mut glow, p.pos, h),
             (_, _, "memorial" | "monument", _) => memorial(&mut mb, &mut glow, p.pos, h, tag(t, "memorial")),
             (_, _, _, "mast" | "tower") => {
                 let mut height = t.get("height").and_then(|s| parse_num(s)).unwrap_or(0.0);
@@ -131,6 +149,8 @@ pub fn build(ch: &mut Chunks, data: &MapData, roads: Roads, walls: &mut Vec<(Vec
                 let height = if height > 0.0 { height } else { 30.0 };
                 lattice(&mut mb, &mut glow, p.pos, height, height >= 60.0);
             }
+            // artworks in the Mielno resort are its own (see mielno.rs)
+            _ if tag(t, "tourism") == "artwork" && !crate::mielno::in_resort(p.pos) => park::artwork(&mut mb, &mut glow, p.pos, t, h),
             _ => continue,
         }
         ch.at(p.pos).append(&mb);
@@ -152,6 +172,27 @@ pub fn build(ch: &mut Chunks, data: &MapData, roads: Roads, walls: &mut Vec<(Vec
             _ => continue,
         }
         count += 1;
+    }
+
+    // ---- lanterns along the lit paths of parks
+    let parks = Parks::new(data);
+    for w in &data.ways {
+        if let Some(hw) = park::lit_path(&w.tags)
+            && w.pts.len() >= 2
+            && parks.contains(w.pts[w.pts.len() / 2])
+        {
+            count += park::path_lanterns(ch, &w.pts, hw);
+        }
+    }
+
+    // ---- fountain basins, swans on park ponds
+    for a in &basins {
+        count += park::fountain_area(ch, a, the_park, walls);
+    }
+    for a in &ponds {
+        if parks.contains(a.outer[0]) || parks.contains(geom::centroid(&a.outer)) {
+            count += park::pond(ch, a);
+        }
     }
 
     // ---- boats on large lakes, umbrellas on beaches

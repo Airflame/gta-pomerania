@@ -53,6 +53,8 @@ pub struct Hints {
     /// footprints of the amphitheatre's audience roof and of the separate stage roof next to it
     amph_roof: Option<Vec<Vec2>>,
     amph_stage: Option<Vec<Vec2>>,
+    /// Park Książąt Pomorskich, which keeps mostly its old broadleaf trees
+    pub park: crate::park::Park,
 }
 
 impl Hints {
@@ -76,7 +78,7 @@ impl Hints {
                 .min_by(|x, y| x.1.total_cmp(&y.1))
                 .map(|(a, _)| a.outer.clone())
         });
-        Hints { jamno, amph_roof: amph.map(|a| a.outer.clone()), amph_stage }
+        Hints { jamno, amph_roof: amph.map(|a| a.outer.clone()), amph_stage, park: crate::park::Park::find(data) }
     }
 }
 

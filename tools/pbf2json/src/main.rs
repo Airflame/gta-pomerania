@@ -51,7 +51,7 @@ fn is(t: &Tags, k: &str, vals: &[&str]) -> bool {
 /// `way[...]` statements of the query.
 fn way_wanted(t: &Tags) -> bool {
     ["highway", "building", "landuse", "natural", "leisure", "waterway", "railway"].iter().any(|k| has(t, k))
-        || is(t, "amenity", &["parking"])
+        || is(t, "amenity", &["parking", "fountain"])
         || is(t, "barrier", &["city_wall", "wall", "hedge"])
         || is(t, "man_made", &["pier", "tower", "breakwater", "groyne", "mast"])
 }
@@ -68,7 +68,7 @@ fn node_wanted(t: &Tags) -> bool {
         || is(t, "railway", &["station"])
         || is(t, "man_made", &["tower", "mast", "lighthouse"])
         || is(t, "highway", &["traffic_signals", "bus_stop"])
-        || is(t, "amenity", &["bench", "fountain"])
+        || is(t, "amenity", &["bench", "fountain", "shelter"])
         || is(t, "historic", &["memorial", "monument"])
         || is(t, "tourism", &["artwork"])
 }

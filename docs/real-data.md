@@ -24,6 +24,12 @@
     or an onion-domed Orthodox church.
   * **Politechnika Koszalińska**, all three campuses, modelled from photographs and the university's own campus
     illustration on the real OSM footprints (see `src/campus.rs`)
+  * **Filharmonia Koszalińska im. S. Moniuszki** (Piastowska 2, Jacek Bułat's studio, built 2010–2014), from the
+    city's description of the design (see `src/park.rs`). It has four storeys of 3.9 m. The back of house at the
+    southern end is clad in clinker panels. The foyer has fully glazed side walls, and its zinc-titanium front on
+    Piastowska leans out over the glazed entrance, with standing seams, a canopy and the lit name. The zinc roof
+    folds over the front. The concert hall is a faceted body of natural wood with timber battens. It rises above the
+    roof, higher over the stage, and breaks out through the west glass wall to lean over the square by the river.
 * **Politechnika Koszalińska**, all three campuses, modelled from photographs and the university's own campus
   illustration on the real OSM footprints (see `src/campus.rs`):
   * **Śniadeckich 2** (main campus, teleport key 4): the two 8-storey slabs on a red ground floor. The north slab (C)
@@ -42,6 +48,17 @@
     E (with a roof lantern), H, J, L, M and W (with green fins). They are cream, with dark roofs and orange copings,
     and have the storey counts shown in the university's illustration.
   * The prefab blocks of Osiedle Śniadeckich get their pale yellow and peach paint.
+* **Park Książąt Pomorskich** (see `src/park.rs`), laid out from 1817 below the town walls and revitalised in
+  2011–2012:
+  * the main fountain on its OSM outline, built as the project describes it: a low outer bowl and a higher inner
+    basin. Water spills over the inner basin's rim, and it has a central jet with a crown of spray and a ring of jets
+    arcing in from the bowl, lit by coloured LEDs at night;
+  * the floating fountain on the pond, with a tall central jet and a ring of arcs, lit from under the water. The
+    swan island (1933–1934) has a small swan house, and swans swim around it;
+  * the sculptures: Zygmunt Wujek's Syrenka (a mermaid on a rock) and Muza Erato (with a lyre), the bronze bust of
+    Cyprian Kamil Norwid on its pillar, a gazebo, and park lanterns along the lit paths;
+  * mostly broadleaf trees and few palms. The city's oldest tree, a maple that is a natural monument, is a big
+    spreading tree, like the other natural-monument trees.
 * **Mielno and Unieście** (see `src/mielno.rs`), the seaside resort on the spit between Jezioro Jamno and the Baltic,
   have a look of their own: a flashy, over-the-top Polish beach resort, luxurious and a bit trashy. All of it is placed
   from the OSM data:
@@ -61,7 +78,10 @@
   * inside the resort the colour grade turns golden, more saturated and warmer at sunset. The district name turns
     gold, a welcome message appears as you arrive, and the resort's buildings are gold on the map.
 * **Street furniture and details** from OSM points and lines: traffic lights on the real junctions,
-  bus shelters with lit adverts, benches, fountains with lit jets, memorials, city walls with battlements
+  bus shelters with lit adverts, benches, fountains with lit jets (basins mapped as areas get a stone rim on their
+  outline, fountains on ponds float), memorials and busts, artworks (statues on pedestals, Ryszard Moroz's Muzykanci,
+  Hubert Marchlewicz's steel "Organy" pipes, carved stones), gazebos and picnic shelters, lanterns along the lit
+  paths of parks, swans on park ponds with an island, city walls with battlements
   (Koszalin's medieval wall fragments), walls and hedges, and telecom masts. Ordinary mobile-phone masts are grey;
   the 87 m radio and TV tower on Góra Chełmska is red and white with aviation lights. There are also jetties with
   lamps at the marinas on Jezioro Jamno (Unieście, Jamno, Mielno), groynes, sailboats on the lake and striped
@@ -72,8 +92,9 @@
   mowing stripes, cemeteries, allotments, water (Jezioro Jamno, Jezioro Lubiatowo, Dzierżęcinka and other streams),
   the Baltic Sea north of the real coastline, beaches, car parks and railways (including the narrow-gauge line).
   Main streets in built-up areas get pavements.
-* **Trees**: individually mapped trees, plus forests and parks filled procedurally, with conifers, birches,
-  poplars, broadleaf trees, the odd copper beech, and palms for the neon look.
+* **Trees**: individually mapped trees, plus forests and parks filled procedurally (never on water), with conifers,
+  birches, poplars, broadleaf trees, the odd copper beech, and palms for the neon look. Trees that are natural
+  monuments are big old broadleaf trees.
 * **Traffic** drives on the real street graph. It respects one-way streets and roundabouts and keeps
   to the right-hand side (Polish traffic). It brakes for cars ahead and slows down for turns.
   A hard crash knocks a car out of traffic.
@@ -83,6 +104,16 @@
   the direction of each street. Main roads are labelled first, and residential streets appear as you zoom in.
   Zoomed in, the map and minimap are drawn as vector geometry on the GPU, so they stay sharp down to
   individual building outlines and footpaths. Even the smallest named streets and paths are labelled at maximum zoom.
+
+## Sources for the park and the Filharmonia
+
+* "Rewitalizacja Parku Książąt Pomorskich „A" w Koszalinie" (koszalin.pl, EU project card), on the 2011–2012
+  revitalisation: the two-basin fountain with LED-lit jets, the floating fountain lit from under the water, the
+  lighting, gazebos and benches.
+* "Pierwsi goście w Filharmonii Koszalińskiej" and the project card "Filharmonia Koszalińska im. Stanisława Moniuszki
+  w Koszalinie" (koszalin.pl), on the design: the site, the storeys, the layout, the entrance on Piastowska, the
+  materials and the hall breaking out through the glass.
+* OSM: the fountain's outline, the pond and its island, the sculptures, the bust, the gazebo and the trees.
 
 ## Sources for the Politechnika models
 

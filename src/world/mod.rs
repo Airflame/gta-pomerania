@@ -13,7 +13,7 @@ use crate::geom::{self, Grid};
 use crate::osm::MapData;
 use crate::render::{v3, GpuMesh, MeshBuilder, Renderer, MAT_WATER};
 use crate::terrain::{self, height};
-use crate::{landmarks, mielno, par, props};
+use crate::{landmarks, mielno, par, park, props};
 use macroquad::math::Vec2;
 use std::collections::HashMap;
 pub use features::{Surface, SurfaceSeg};
@@ -134,9 +134,11 @@ pub fn build(data: &MapData, sea_tris: &[[Vec2; 3]], renderer: &Renderer) -> Wor
 
     // single trees
     for p in &data.points {
-        if p.tags.get("natural").is_some_and(|s| s == "tree") && !site.near_road(p.pos, 3.5) {
+        if p.tags.get("natural").is_some_and(|s| s == "tree") && !site.near_road(p.pos, 3.5) && !site.in_water(p.pos) {
             let (h1, h2) = (geom::hash01(p.pos.x, p.pos.y, 3), geom::hash01(p.pos.x, p.pos.y, 4));
-            if geom::hash01(p.pos.x, p.pos.y, 9) < 0.7 || mielno::in_resort(p.pos) {
+            if p.tags.get("denotation").is_some_and(|d| d == "natural_monument") {
+                park::old_tree(ch.at(p.pos), p.pos, h1);
+            } else if geom::hash01(p.pos.x, p.pos.y, 9) < hints.park.palm_share(p.pos, 0.7) || mielno::in_resort(p.pos) {
                 palm(ch.at(p.pos), p.pos, h1, h2);
             } else {
                 tree(ch.at(p.pos), p.pos, h1, h2);
@@ -146,7 +148,7 @@ pub fn build(data: &MapData, sea_tris: &[[Vec2; 3]], renderer: &Renderer) -> Wor
     }
 
     // street furniture, walls, piers, masts, boats, beach umbrellas
-    let mut prop_count = props::build(&mut ch, data, roads, &mut walls);
+    let mut prop_count = props::build(&mut ch, data, roads, &mut walls, &hints.park);
 
     // Mielno: palms along the streets, the deptak, the set pieces and the beach
     for w in &data.ways {
@@ -367,22 +369,40 @@ impl World {
     /// Height of what can be stood or driven on at `p`, for something now at height `y`: the
     /// ground, or a bridge or ramp at most a step above `y` (so the road under a bridge stays
     /// under it).
+    ///
+    /// A segment's surface also covers a round cap past its ends, at the height of the end. That
+    /// fills the corners of bends, but on a slope the cap of a segment further on (higher up a
+    /// ramp, or the end of the ramp over a sloping deck) would lift the wheels ahead of the
+    /// surface they are on, a step at every node. So a cap does not count where a surface at
+    /// least as wide passing through its end is nearer: that surface carries on from there.
     pub fn ground_y(&self, p: Vec2, y: f32) -> f32 {
-        let mut best = height(p);
+        const N: usize = 24;
+        // (height, surface, half width, distance, end of the cap or None if beside the segment)
+        let mut hits: [(f32, u32, f32, f32, Option<Vec2>); N] = [(0.0, 0, 0.0, 0.0, None); N];
+        let mut n = 0;
         self.surf_grid.query(p, p, |k| {
             let SurfaceSeg { surface, seg, hw } = self.surface_segs[k as usize];
             let Surface { pts, prof } = &self.surfaces[surface as usize];
             let (a, b) = (pts[seg as usize], pts[seg as usize + 1]);
             let (q, t) = geom::closest_point_on_segment(p, a, b);
-            if q.distance_squared(p) > (hw + 0.6) * (hw + 0.6) {
+            let d = q.distance(p);
+            if d > hw + 0.6 {
                 return;
             }
             let e = prof.at(pts, seg as usize, t, p);
-            if e <= y + 1.2 && e > best {
-                best = e;
+            if e > y + 1.2 {
+                return;
+            }
+            if n < N {
+                hits[n] = (e, surface, hw, d, (t <= 0.0 || t >= 1.0).then_some(q));
+                n += 1;
             }
         });
-        best
+        let hits = &hits[..n];
+        let carried_on = |end: Vec2, hw: f32, d: f32| {
+            hits.iter().any(|&(_, s, hw2, d2, _)| hw2 >= hw - 0.5 && d2 < d - 1e-3 && self.surfaces[s as usize].pts.iter().any(|v| v.distance_squared(end) < 1e-4))
+        };
+        hits.iter().filter(|&&(_, _, hw, d, c)| c.is_none_or(|end| !carried_on(end, hw, d))).fold(height(p), |best, &(e, ..)| best.max(e))
     }
 
     /// Fraction along a->b of the first building wall hit (1.0 if none).
