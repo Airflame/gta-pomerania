@@ -324,7 +324,90 @@ pub(super) fn ribbon(ch: &mut Chunks, pts: &[Vec2], prof: &Profile, hw: f32, y: 
     }
 }
 
-pub(super) fn dashed(ch: &mut Chunks, pts: &[Vec2], prof: &Profile, offset: f32, y: f32, dash: f32, gap: f32, col: [u8; 3], mat: u8) {
+/// The asphalt of other roads at a road's junctions, where its markings stop: stretches of
+/// those roads near the junctions, as bands `r` either side of a segment. A band ends square at
+/// the junction node (`a`) and round elsewhere, so a side road cuts the near edge line of a
+/// through road but not the far one.
+#[derive(Default)]
+pub(super) struct Cuts(Vec<Cut>);
+
+struct Cut {
+    a: Vec2,
+    b: Vec2,
+    r: f32,
+}
+
+impl Cuts {
+    /// Markings stop this far short of another road's edge.
+    const MARGIN: f32 = 0.3;
+
+    /// Adds segment `a`-`b` of another road of half width `hw`, `a` being the junction node.
+    pub(super) fn add(&mut self, a: Vec2, b: Vec2, hw: f32) {
+        if a.distance_squared(b) > 1e-6 {
+            self.0.push(Cut { a, b, r: hw + Self::MARGIN });
+        }
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Is `p` on another road?
+    pub(super) fn hits(&self, p: Vec2) -> bool {
+        self.0.iter().any(|c| {
+            let d = c.b - c.a;
+            let t = (p - c.a).dot(d) / d.length_squared();
+            t >= 0.0 && geom::closest_point_on_segment(p, c.a, c.b).0.distance_squared(p) < c.r * c.r
+        })
+    }
+
+    /// Could any point within `reach` of `p` be on another road?
+    fn near(&self, p: Vec2, reach: f32) -> bool {
+        self.0.iter().any(|c| geom::closest_point_on_segment(p, c.a, c.b).0.distance(p) < c.r + reach)
+    }
+
+    /// The stretches of `s0`..`s1` (arc lengths, `at` giving the point there) that are not on
+    /// another road, to a few millimetres.
+    pub(super) fn free(&self, s0: f32, s1: f32, at: impl Fn(f32) -> Vec2, out: &mut Vec<(f32, f32)>) {
+        out.clear();
+        if self.is_empty() || !self.near(at((s0 + s1) * 0.5), (s1 - s0) * 0.5 + 0.1) {
+            out.push((s0, s1));
+            return;
+        }
+        // the band edge between a free and a cut sample
+        let edge = |mut free: f32, mut cut: f32| {
+            for _ in 0..8 {
+                let m = (free + cut) * 0.5;
+                if self.hits(at(m)) { cut = m } else { free = m }
+            }
+            free
+        };
+        let n = ((s1 - s0) / 0.25).ceil().max(1.0) as usize;
+        let s_at = |k: usize| s0 + (s1 - s0) * k as f32 / n as f32;
+        let mut start = (!self.hits(at(s0))).then_some(s0);
+        let mut prev = s0;
+        for k in 1..=n {
+            let s = s_at(k);
+            match (start, self.hits(at(s))) {
+                (Some(a), true) => {
+                    out.push((a, edge(prev, s)));
+                    start = None;
+                }
+                (None, false) => start = Some(edge(s, prev)),
+                _ => {}
+            }
+            prev = s;
+        }
+        if let Some(a) = start {
+            out.push((a, s1));
+        }
+        // slivers left at a band's edge are not worth a quad
+        out.retain(|(a, b)| b - a > 0.2);
+    }
+}
+
+/// Dashed line along a road, `offset` to its side and `y` above it; not drawn on other roads (`cuts`).
+pub(super) fn dashed(ch: &mut Chunks, pts: &[Vec2], prof: &Profile, offset: f32, y: f32, dash: f32, gap: f32, col: [u8; 3], mat: u8, cuts: &Cuts) {
     let total: f32 = pts.windows(2).map(|w| w[0].distance(w[1])).sum();
     if total < 14.0 {
         return;
@@ -335,6 +418,11 @@ pub(super) fn dashed(ch: &mut Chunks, pts: &[Vec2], prof: &Profile, offset: f32,
         let q = p + perp(d) * (offset + side);
         v3(q, prof.at(pts, i, t, q) + y)
     };
+    let mid = |s: f32| {
+        let (p, d) = point_at(pts, s);
+        p + perp(d) * offset
+    };
+    let mut runs = Vec::new();
     let mut s = 4.0;
     while s + dash < total - 4.0 {
         // long dashes in pieces, so they follow the road
@@ -342,19 +430,22 @@ pub(super) fn dashed(ch: &mut Chunks, pts: &[Vec2], prof: &Profile, offset: f32,
         let mb = ch.raw(point_at(pts, s).0);
         for k in 0..m {
             let (s0, s1) = (s + dash * k as f32 / m as f32, s + dash * (k + 1) as f32 / m as f32);
-            let (q0, q1) = (at(s0, -0.08), at(s1, -0.08));
-            let (i0, i1) = (point_at_i(pts, s0).2, point_at_i(pts, s1).2);
-            match (prof.ground_off(i0), prof.ground_off(i1)) {
-                (Some(_), Some(_)) => {
-                    // offsets of a ground-following stretch are all but zero: take the dash's own
-                    let o = (q0.y - height(Vec2::new(q0.x, q0.z)) + q1.y - height(Vec2::new(q1.x, q1.z))) * 0.5;
-                    let yf = |p: Vec2| height(p) + o;
-                    let (r0, r1) = (at(s0, 0.08), at(s1, 0.08));
-                    let f = |q: Vec3| Vec2::new(q.x, q.z);
-                    conformed(mb, [f(q0), f(q1), f(r1)], &yf, col, mat, GROUND_UV);
-                    conformed(mb, [f(q0), f(r1), f(r0)], &yf, col, mat, GROUND_UV);
+            cuts.free(s0, s1, mid, &mut runs);
+            for &(s0, s1) in &runs {
+                let (q0, q1) = (at(s0, -0.08), at(s1, -0.08));
+                let (i0, i1) = (point_at_i(pts, s0).2, point_at_i(pts, s1).2);
+                match (prof.ground_off(i0), prof.ground_off(i1)) {
+                    (Some(_), Some(_)) => {
+                        // offsets of a ground-following stretch are all but zero: take the dash's own
+                        let o = (q0.y - height(Vec2::new(q0.x, q0.z)) + q1.y - height(Vec2::new(q1.x, q1.z))) * 0.5;
+                        let yf = |p: Vec2| height(p) + o;
+                        let (r0, r1) = (at(s0, 0.08), at(s1, 0.08));
+                        let f = |q: Vec3| Vec2::new(q.x, q.z);
+                        conformed(mb, [f(q0), f(q1), f(r1)], &yf, col, mat, GROUND_UV);
+                        conformed(mb, [f(q0), f(r1), f(r0)], &yf, col, mat, GROUND_UV);
+                    }
+                    _ => ground_quad(mb, [q0, q1, at(s1, 0.08), at(s0, 0.08)], col, mat),
                 }
-                _ => ground_quad(mb, [q0, q1, at(s1, 0.08), at(s0, 0.08)], col, mat),
             }
         }
         s += dash + gap;

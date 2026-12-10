@@ -9,7 +9,7 @@ use crate::terrain::GROUND_UV;
 use crate::{buildings, campus, landmarks, mielno, par, park};
 use macroquad::math::Vec2;
 use std::collections::HashMap;
-use super::{map2d::{label_rank, Map2D, MapLine}, mesh::{conformed, dashed, palm, ribbon, street_lamps, tree, Chunks}, roads::{hidden_tunnel, oneway, rail_style, road_style, waterway_half_width, RoadKind, RoadSeg, Roads}, style::{area_style, PARKING, WATER}};
+use super::{map2d::{label_rank, Map2D, MapLine}, mesh::{conformed, dashed, palm, ribbon, street_lamps, tree, Chunks, Cuts}, roads::{hidden_tunnel, oneway, rail_style, road_style, waterway_half_width, RoadKind, RoadSeg, Roads}, style::{area_style, PARKING, WATER}};
 
 /// Number of buildings per 80 m cell: streets in built-up areas get pavements.
 pub(super) struct Density(HashMap<(i32, i32), u32>);
@@ -125,6 +125,74 @@ pub(super) struct LinesCtx<'a> {
     pub(super) density: &'a Density,
     /// street name of each way
     pub(super) names: &'a [Option<u32>],
+    /// the roads meeting at each junction (see `road_junctions`)
+    pub(super) junctions: &'a HashMap<u64, Vec<u32>>,
+}
+
+/// Priority at a junction: a road's markings stop on roads of the same or a higher class.
+fn class(kind: RoadKind) -> u8 {
+    match kind {
+        RoadKind::Major => 3,
+        RoadKind::Minor => 2,
+        RoadKind::Living => 1,
+        _ => 0,
+    }
+}
+
+/// The drawn roads cars drive on (see `RoadKind::drivable`): half width and kind.
+fn junction_road(t: &crate::osm::Tags) -> Option<(f32, RoadKind)> {
+    let (hw, _, _, kind) = road_style(t)?;
+    (kind.drivable() && !hidden_tunnel(t, kind)).then_some((hw, kind))
+}
+
+/// The OSM nodes where two or more drivable roads meet, with the ways meeting there.
+pub(super) fn road_junctions(data: &MapData) -> HashMap<u64, Vec<u32>> {
+    let mut at: HashMap<u64, Vec<u32>> = HashMap::new();
+    for (wi, w) in data.ways.iter().enumerate() {
+        if junction_road(&w.tags).is_none() {
+            continue;
+        }
+        for &n in w.nodes.iter().filter(|&&n| n != 0) {
+            let ways = at.entry(n).or_default();
+            if ways.last() != Some(&(wi as u32)) {
+                ways.push(wi as u32);
+            }
+        }
+    }
+    at.retain(|_, ways| {
+        ways.sort_unstable();
+        ways.dedup();
+        ways.len() >= 2
+    });
+    at
+}
+
+/// The asphalt of the other roads at the junctions of road `wi` that its markings must not
+/// cross: those of class `min_class` or higher, within reach of the markings near each junction.
+fn junction_cuts(data: &MapData, junctions: &HashMap<u64, Vec<u32>>, wi: usize, min_class: u8) -> Cuts {
+    const REACH: f32 = 30.0;
+    let w = &data.ways[wi];
+    let mut cuts = Cuts::default();
+    for (k, n) in w.nodes.iter().enumerate() {
+        let Some(ways) = junctions.get(n) else { continue };
+        let node = w.pts[k];
+        for &oi in ways.iter().filter(|&&oi| oi as usize != wi) {
+            let o = &data.ways[oi as usize];
+            let Some((hw, _)) = junction_road(&o.tags).filter(|(_, kind)| class(*kind) >= min_class) else { continue };
+            for s in o.pts.windows(2) {
+                // the band ends square at the junction itself, round elsewhere
+                let (a, b) = if s[1].distance_squared(node) < 1e-4 { (s[1], s[0]) } else { (s[0], s[1]) };
+                if a.distance_squared(node) < 1e-4 {
+                    cuts.add(a, b, hw);
+                } else if geom::closest_point_on_segment(node, a, b).0.distance(node) < REACH {
+                    // a stretch past the junction: round at both ends
+                    cuts.add(a, b, hw);
+                    cuts.add(b, a, hw);
+                }
+            }
+        }
+    }
+    cuts
 }
 
 /// Road, railway or waterway `wi`: ground ribbons, markings, lamps, bridges and tunnels, the
@@ -179,14 +247,18 @@ fn linear_feature(out: &mut LinesPart, cx: &LinesCtx, wi: usize) {
                 _ => {}
             }
         }
+        // markings stop at junctions: centre lines on roads of the same or a higher class, edge
+        // lines at any side road (each on the other's asphalt would z-fight with its markings)
         if matches!(kind, RoadKind::Major | RoadKind::Minor) && !oneway(t) && hw >= 2.9 {
-            dashed(ch, &w.pts, prof, 0.0, y + 0.04, 3.0, 6.0, [255, 196, 110], MAT_GLOW);
+            let cuts = junction_cuts(cx.data, cx.junctions, wi, class(kind));
+            dashed(ch, &w.pts, prof, 0.0, y + 0.04, 3.0, 6.0, [255, 196, 110], MAT_GLOW, &cuts);
         }
         if kind == RoadKind::Major && hw >= 5.0 {
             // edge lines
             let edge = if resort { [255, 196, 70] } else { [255, 70, 180] };
-            dashed(ch, &w.pts, prof, hw - 0.4, y + 0.04, 50.0, 0.01, edge, MAT_GLOW);
-            dashed(ch, &w.pts, prof, -(hw - 0.4), y + 0.04, 50.0, 0.01, edge, MAT_GLOW);
+            let cuts = junction_cuts(cx.data, cx.junctions, wi, 0);
+            dashed(ch, &w.pts, prof, hw - 0.4, y + 0.04, 50.0, 0.01, edge, MAT_GLOW, &cuts);
+            dashed(ch, &w.pts, prof, -(hw - 0.4), y + 0.04, 50.0, 0.01, edge, MAT_GLOW, &cuts);
         }
         let name = cx.names[wi];
         if let Some(n) = name {
@@ -500,5 +572,47 @@ mod tests {
         assert_eq!(l[1], 0.0, "the largest stays at its class's height");
         assert!(l[0] > 0.0 && l[2] > 0.0 && l[0] < 0.01 && l[2] < 0.01, "{l:?}");
         assert_eq!((l[3], l[4], l[5]), (0.0, 0.0, 0.0), "no overlap at the same height: {l:?}");
+    }
+
+    /// A residential street meeting a primary road at a T: the street's centre line stops short
+    /// of the primary's asphalt, the primary's near edge line is cut at the street's mouth and
+    /// its centre and far edge lines run on.
+    #[test]
+    fn markings_stop_at_junctions() {
+        let way = |nodes: &[u64], pts: &[(f32, f32)], highway: &str| crate::osm::Way {
+            nodes: nodes.to_vec(),
+            pts: pts.iter().map(|&p| Vec2::from(p)).collect(),
+            tags: [("highway".to_string(), highway.to_string())].into(),
+        };
+        let data = MapData {
+            ways: vec![
+                way(&[1, 2, 3], &[(0.0, 0.0), (100.0, 0.0), (200.0, 0.0)], "primary"), // half width 5.5
+                way(&[2, 4], &[(100.0, 0.0), (100.0, 100.0)], "residential"),         // half width 3.25
+                way(&[3, 5], &[(200.0, 0.0), (200.0, 50.0)], "footway"),
+            ],
+            points: Vec::new(),
+            areas: Vec::new(),
+        };
+        let junctions = road_junctions(&data);
+        assert_eq!(junctions.len(), 1, "footways are no junctions: {junctions:?}");
+        assert_eq!(junctions[&2], vec![0, 1]);
+
+        // the street's centre line, from the junction
+        let street = junction_cuts(&data, &junctions, 1, class(RoadKind::Minor));
+        let mut runs = Vec::new();
+        street.free(0.0, 20.0, |s| Vec2::new(100.0, s), &mut runs);
+        assert_eq!(runs.len(), 1, "{runs:?}");
+        assert!((runs[0].0 - 5.8).abs() < 0.01 && runs[0].1 == 20.0, "{runs:?}");
+
+        // the primary's centre line runs past a street of a lower class
+        assert!(junction_cuts(&data, &junctions, 0, class(RoadKind::Major)).is_empty());
+
+        // its edge lines (4.6 m to the sides)
+        let edges = junction_cuts(&data, &junctions, 0, 0);
+        edges.free(80.0, 120.0, |s| Vec2::new(s, 4.6), &mut runs);
+        assert_eq!(runs.len(), 2, "{runs:?}");
+        assert!((runs[0].1 - 96.45).abs() < 0.01 && (runs[1].0 - 103.55).abs() < 0.01, "{runs:?}");
+        edges.free(80.0, 120.0, |s| Vec2::new(s, -4.6), &mut runs);
+        assert_eq!(runs, vec![(80.0, 120.0)], "far edge line");
     }
 }

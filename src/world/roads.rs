@@ -47,6 +47,11 @@ pub struct RoadSeg {
 }
 
 /// (half width, colour, y, kind)
+///
+/// Every class has a height of its own, so that where roads meet the higher class lies on top
+/// rather than z-fighting: major 0.40 (markings 0.44), minor 0.35 (markings 0.39, under major
+/// asphalt), living 0.34, kerb 0.33, service 0.32, pavement 0.31, plazas (`area_style`)
+/// 0.30-0.31 over the pedestrian ways across them at 0.29, track 0.28, cycle 0.26, foot 0.24.
 pub fn road_style(tags: &Tags) -> Option<(f32, [u8; 3], f32, RoadKind)> {
     let hw = tags.get("highway")?.as_str();
     if matches!(tags.get("area").map(|s| s.as_str()), Some("yes")) {
@@ -60,11 +65,11 @@ pub fn road_style(tags: &Tags) -> Option<(f32, [u8; 3], f32, RoadKind)> {
         "secondary" => (9.5, asphalt, 0.40, RoadKind::Major),
         "tertiary" => (8.0, asphalt, 0.40, RoadKind::Major),
         "motorway_link" | "trunk_link" | "primary_link" | "secondary_link" | "tertiary_link" => (6.0, asphalt, 0.40, RoadKind::Major),
-        "residential" | "unclassified" | "road" => (6.5, [58, 56, 68], 0.36, RoadKind::Minor),
-        "living_street" => (5.0, [96, 84, 102], 0.36, RoadKind::Living),
+        "residential" | "unclassified" | "road" => (6.5, [58, 56, 68], 0.35, RoadKind::Minor),
+        "living_street" => (5.0, [96, 84, 102], 0.34, RoadKind::Living),
         "service" => (4.2, [70, 66, 80], 0.32, RoadKind::Service),
         "track" => (3.2, [138, 112, 96], 0.28, RoadKind::Track),
-        "pedestrian" => (6.0, [178, 150, 170], 0.30, RoadKind::Pedestrian),
+        "pedestrian" => (6.0, [178, 150, 170], 0.29, RoadKind::Pedestrian),
         "footway" | "path" | "steps" | "bridleway" | "corridor" => (2.2, [184, 160, 168], 0.24, RoadKind::Foot),
         "cycleway" => (2.4, [176, 70, 126], 0.26, RoadKind::Cycle),
         _ => return None,

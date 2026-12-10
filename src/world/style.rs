@@ -67,6 +67,7 @@ pub(super) fn area_style(tags: &Tags) -> Option<([u8; 3], f32, f32)> {
         return Some((WATER, 0.20, 0.0));
     }
     if g("highway").is_some() {
+        // plazas: over the pedestrian ways across them (see `road_style`)
         return Some(([172, 164, 152], 0.30, 0.0));
     }
     if g("amenity") == Some("parking") {

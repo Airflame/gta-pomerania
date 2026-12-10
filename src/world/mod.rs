@@ -107,7 +107,8 @@ pub fn build(data: &MapData, sea_tris: &[[Vec2; 3]], renderer: &Renderer) -> Wor
             w.tags.get("name").map(|n| names.intern(n))
         })
         .collect();
-    let cx = LinesCtx { data, elev: &elev, density: &density, names: &way_names };
+    let junctions = features::road_junctions(data);
+    let cx = LinesCtx { data, elev: &elev, density: &density, names: &way_names, junctions: &junctions };
     let (lines, mut meshes) = features::linear_features(&cx);
     let LinesPart { ch: _, barriers, surfaces, surface_segs, segs, map_lines, named, roads: road_count } = lines;
     let labels = build_labels(named);
