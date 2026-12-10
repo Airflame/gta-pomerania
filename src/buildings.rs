@@ -212,7 +212,10 @@ pub fn facade_walls(mb: &mut MeshBuilder, ring: &[Vec2], y0: f32, h: f32, wall: 
     }
 }
 
-pub fn add_building(ch: &mut Chunks, roads: Roads, outer: &[Vec2], holes: &[Vec<Vec2>], tags: &Tags, walls_out: &mut Vec<(Vec2, Vec2)>, map: &mut Map2D) {
+/// `beside` tells whether a point lies in another building: walls shared with a neighbour (party
+/// walls) get no parapet, cornice, balconies, awnings or trim, which would lie in the neighbour's
+/// walls and roof, and pitched roofs end flush there instead of overhanging into the next roof.
+pub fn add_building(ch: &mut Chunks, roads: Roads, outer: &[Vec2], holes: &[Vec<Vec2>], tags: &Tags, beside: &dyn Fn(Vec2) -> bool, walls_out: &mut Vec<(Vec2, Vec2)>, map: &mut Map2D) {
     let Some((outer, holes, area)) = normalise(outer, holes) else { return };
     let c = geom::centroid(&outer);
     let (oc, ou, oa, ob) = geom::min_area_obb(&outer);
@@ -225,6 +228,11 @@ pub fn add_building(ch: &mut Chunks, roads: Roads, outer: &[Vec2], holes: &[Vec<
         style.wall = wall;
     }
     let look = if crate::mielno::in_resort(c) { crate::mielno::restyle(&mut style, tags, area, seed, seed2) } else { crate::mielno::Look::Plain };
+    if beside(c) {
+        // inside another building (a wing mapped over the main block): a little higher, so that
+        // two roofs of one height do not z-fight
+        style.height += 0.06;
+    }
     let h = style.height;
     // the resort's buildings are gold on the map
     let map_col = if look == crate::mielno::Look::Plain { [70, 48, 100] } else { [128, 92, 44] };
@@ -272,12 +280,20 @@ pub fn add_building(ch: &mut Chunks, roads: Roads, outer: &[Vec2], holes: &[Vec<
     for hole in &holes {
         facade_walls(mb, hole, 0.0, h, style.wall, style.facade, style.windows, floor_h, &|_, _| false);
     }
-    let fp = Footprint { outer, area, tris, c, oc, ou, oa, ob, seed, seed2 };
+    // walls against another building, probed just outside their middle
+    let party: Vec<bool> = (0..outer.len())
+        .map(|i| {
+            let (a, b) = (outer[i], outer[(i + 1) % outer.len()]);
+            a.distance_squared(b) > 0.25 && beside((a + b) * 0.5 + out_normal(a, b) * 0.3)
+        })
+        .collect();
+    let shared_ends = [-1.0f32, 1.0].map(|s| beside(oc + ou * (s * (oa + 0.3))));
+    let fp = Footprint { outer, party, shared_ends, area, tris, c, oc, ou, oa, ob, seed, seed2 };
     parapet(mb, &fp, &style);
     cornice(mb, &fp, &style);
     balconies(mb, &fp, &style, floor_h);
     if shop_style && style.levels >= 2.0 {
-        awnings(mb, &fp.outer, floor_h, &street_facing);
+        awnings(mb, &fp, floor_h, &street_facing);
     }
     roof(mb, &mut glow, &fp, &style);
     neon_trim(mb, &mut glow, &fp, &style, look);
@@ -291,6 +307,10 @@ pub fn add_building(ch: &mut Chunks, roads: Roads, outer: &[Vec2], holes: &[Vec<
 /// A footprint made ready for building on, and what is derived from it.
 struct Footprint {
     outer: Vec<Vec2>,
+    /// per edge of `outer`: a party wall, against another building
+    party: Vec<bool>,
+    /// whether the ends of the bounding box's long axis (-u, +u) are against another building
+    shared_ends: [bool; 2],
     area: f32,
     tris: Vec<[Vec2; 3]>,
     /// centroid
@@ -313,7 +333,7 @@ fn parapet(mb: &mut MeshBuilder, fp: &Footprint, style: &BuildingStyle) {
         return;
     }
     let pc = scale(style.wall, 0.86);
-    for i in 0..n {
+    for i in (0..n).filter(|&i| !fp.party[i]) {
         let (a, b) = (outer[i], outer[(i + 1) % n]);
         let nrm = out_normal(a, b);
         mb.quad([v3(a, h), v3(b, h), v3(b, h + 0.8), v3(a, h + 0.8)], shade(pc, Vec3::new(nrm.x, 0.0, nrm.y)));
@@ -329,7 +349,7 @@ fn cornice(mb: &mut MeshBuilder, fp: &Footprint, style: &BuildingStyle) {
     }
     let cc = scale(style.wall, if style.facade == Facade::Brick { 1.3 } else { 1.12 });
     let top = if flat { h } else { h - 0.15 };
-    for i in 0..n {
+    for i in (0..n).filter(|&i| !fp.party[i]) {
         let (a, b) = (outer[i], outer[(i + 1) % n]);
         let nrm = out_normal(a, b);
         let d = (b - a).normalize_or_zero();
@@ -353,7 +373,7 @@ fn balconies(mb: &mut MeshBuilder, fp: &Footprint, style: &BuildingStyle, floor_
     for i in 0..n {
         let (a, b) = (outer[i], outer[(i + 1) % n]);
         let len = a.distance(b);
-        if len < 9.0 || count > 240 {
+        if len < 9.0 || count > 240 || fp.party[i] {
             continue;
         }
         // not every facade has balconies
@@ -380,12 +400,12 @@ fn balconies(mb: &mut MeshBuilder, fp: &Footprint, style: &BuildingStyle, floor_
 }
 
 /// Striped awnings over some shop fronts.
-fn awnings(mb: &mut MeshBuilder, outer: &[Vec2], floor_h: f32, street_facing: &dyn Fn(Vec2, Vec2) -> bool) {
-    let n = outer.len();
+fn awnings(mb: &mut MeshBuilder, fp: &Footprint, floor_h: f32, street_facing: &dyn Fn(Vec2, Vec2) -> bool) {
+    let (outer, n) = (&fp.outer, fp.outer.len());
     for i in 0..n {
         let (a, b) = (outer[i], outer[(i + 1) % n]);
         let len = a.distance(b);
-        if !(4.0..=40.0).contains(&len) || geom::hash01(a.x, b.y, 15) > 0.4 || !street_facing(a, b) {
+        if fp.party[i] || !(4.0..=40.0).contains(&len) || geom::hash01(a.x, b.y, 15) > 0.4 || !street_facing(a, b) {
             continue;
         }
         let nrm = out_normal(a, b);
@@ -429,13 +449,14 @@ fn roof(mb: &mut MeshBuilder, glow: &mut MeshBuilder, fp: &Footprint, style: &Bu
                     let sz = 1.2 + geom::hash01(p.x, p.y, 21) * 3.0;
                     let hh = 1.2 + geom::hash01(p.x, p.y, 22) * 2.2;
                     let col = if j == 0 { scale(style.wall, 0.8) } else { [150, 146, 160] };
-                    mb.cuboid(v3(p, h) - Vec3::new(sz * 0.5, 0.0, sz * 0.4), v3(p, h + hh) + Vec3::new(sz * 0.5, 0.0, sz * 0.4), col, true);
+                    // sunk a little into the roof: a bottom face in its plane would z-fight with it
+                    mb.cuboid(v3(p, h - 0.05) - Vec3::new(sz * 0.5, 0.0, sz * 0.4), v3(p, h + hh) + Vec3::new(sz * 0.5, 0.0, sz * 0.4), col, true);
                 }
                 if h >= 22.0 {
                     // aerial mast with a red aviation light
                     let p = oc + ou * (oa * 0.3);
                     let top = h + 6.0 + seed2 * 6.0;
-                    mb.cuboid(v3(p, h) - Vec3::new(0.08, 0.0, 0.08), v3(p, top) + Vec3::new(0.08, 0.0, 0.08), [120, 116, 130], true);
+                    mb.cuboid(v3(p, h - 0.05) - Vec3::new(0.08, 0.0, 0.08), v3(p, top) + Vec3::new(0.08, 0.0, 0.08), [120, 116, 130], true);
                     mb.glow_box(v3(p, top) - Vec3::new(0.25, 0.0, 0.25), v3(p, top + 0.4) + Vec3::new(0.25, 0.0, 0.25), [255, 30, 40]);
                     glow.glow_fan(v3(p, top + 0.2), Vec3::X * 1.6, Vec3::Y * 1.6, [120, 8, 14], MAT_ADD);
                     glow.glow_fan(v3(p, top + 0.2), Vec3::Z * 1.6, Vec3::Y * 1.6, [120, 8, 14], MAT_ADD);
@@ -444,11 +465,18 @@ fn roof(mb: &mut MeshBuilder, glow: &mut MeshBuilder, fp: &Footprint, style: &Bu
         }
         Some(gable) => {
             let o = 0.35;
+            // no overhang at an end against the next house: semi-detached and terraced houses of
+            // one height have roofs in one plane, which would z-fight where they overlapped
+            let ou_end = fp.shared_ends.map(|s| if s { 0.0 } else { o });
+            let end = |su: f32| if su < 0.0 { ou_end[0] } else { ou_end[1] };
             let rise = (ob * 0.8).min(6.0) * if style.facade == Facade::Gothic { 1.6 } else { 1.0 };
-            let corner = |su: f32, sv: f32| oc + ou * (su * (oa + o)) + v * (sv * (ob + o));
-            let ridge_half = if gable { oa + o } else { (oa - ob).max(0.0) };
-            let r0 = v3(oc - ou * ridge_half, h + rise);
-            let r1 = v3(oc + ou * ridge_half, h + rise);
+            let corner = |su: f32, sv: f32| oc + ou * (su * (oa + end(su))) + v * (sv * (ob + o));
+            let (r0, r1) = if gable {
+                (v3(oc - ou * (oa + ou_end[0]), h + rise), v3(oc + ou * (oa + ou_end[1]), h + rise))
+            } else {
+                let ridge_half = (oa - ob).max(0.0);
+                (v3(oc - ou * ridge_half, h + rise), v3(oc + ou * ridge_half, h + rise))
+            };
             let roof_face = |mb: &mut MeshBuilder, p: [Vec3; 4]| {
                 let nrm = (p[1] - p[0]).cross(p[3] - p[0]).normalize_or_zero();
                 let nrm = if nrm.y < 0.0 { -nrm } else { nrm };
@@ -505,7 +533,7 @@ fn neon_trim(mb: &mut MeshBuilder, glow: &mut MeshBuilder, fp: &Footprint, style
     for i in 0..n {
         let (a, b) = (outer[i], outer[(i + 1) % n]);
         let len = a.distance(b);
-        if len < 0.5 {
+        if len < 0.5 || fp.party[i] {
             continue;
         }
         let o = out_normal(a, b) * 0.08;

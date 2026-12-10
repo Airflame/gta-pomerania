@@ -918,12 +918,54 @@ impl Game {
         clear_background(Color::new(r.fog_color[0], r.fog_color[1], r.fog_color[2], 1.0));
         let aspect = screen_width() / screen_height().max(1.0);
         let fov = 62f32.to_radians();
-        let view = Mat4::look_at_rh(eye, target, up);
-        r.view_proj = Mat4::perspective_rh_gl(fov, aspect, near, far) * view;
-        r.cam_pos = eye;
         r.time = get_time() as f32;
+
+        // Depth in two parts, the far one drawn first and the near one over it on a cleared depth
+        // buffer. One range from a near plane at 0.8 m leaves 24 bits of depth a step of
+        // d² / (near * 2^24): 0.1 mm at 30 m, but 7 cm at 1 km, so layers of the ground a centimetre
+        // apart flicker beyond a few hundred metres. Split where both parts are as fine at their
+        // far end as each other (the near one at the split, the far one at the fog's end): with
+        // 1100 m of fog that is ~100 m, and both steps under a millimetre.
+        let fog_end = r.fog_end;
+        let split = (near * fog_end * fog_end).cbrt();
+        let parts: &[(f32, f32)] = if split > near * 8.0 && split < fog_end * 0.7 { &[(split, far), (near, split)] } else { &[(near, far)] };
+        for (k, &(n, f)) in parts.iter().enumerate() {
+            // opaque geometry of the far part from a little before the split, so that no crack
+            // opens between the parts; the additive lights exactly from it (else counted twice)
+            let overlap = if k + 1 < parts.len() { 0.97 } else { 1.0 };
+            self.renderer.set_camera(eye, target, up, fov, aspect, n * overlap, f);
+            if k == 0 {
+                self.renderer.begin();
+            } else {
+                self.renderer.begin_overlay();
+            }
+            self.draw_opaque(overlay);
+            if overlap != 1.0 {
+                self.renderer.set_camera(eye, target, up, fov, aspect, n, f);
+            }
+            self.renderer.begin_glow();
+            self.draw_glow(overlay);
+            self.renderer.end();
+        }
+
+        // the player's vehicle, nearer than the scene's near plane: over the finished scene
+        // (nothing of the scene lies between it and the camera) with a depth range of its own
+        if let Some(i) = overlay {
+            self.renderer.set_camera(eye, target, up, fov, aspect, 0.3, near * 2.0 + 100.0);
+            let r = &self.renderer;
+            let v = &self.vehicles[i];
+            r.begin_overlay();
+            self.draw_vehicle(v);
+            r.begin_glow();
+            r.draw(&self.glow_models[v.kind.index()], v.transform(), v.glow);
+            r.end();
+        }
+    }
+
+    /// The opaque scene (all but vehicle `overlay`), for the renderer's camera.
+    fn draw_opaque(&self, overlay: Option<usize>) {
         let r = &self.renderer;
-        r.begin();
+        let e2 = Vec2::new(r.cam_pos.x, r.cam_pos.z);
         for g in &self.world.ground {
             if r.visible(g.min, g.max) {
                 r.draw(g, Mat4::IDENTITY, [1.0; 3]);
@@ -962,8 +1004,12 @@ impl Game {
             let m = Mat4::from_rotation_translation(Quat::from_rotation_y(-f.heading), Vec3::new(f.pos.x, f.y + 0.3 + bob, f.pos.y));
             r.draw(&self.person, m, [1.0, 0.35, 0.62]);
         }
-        // additive lights: lamp pools and halos, headlights, underglow
-        r.begin_glow();
+    }
+
+    /// Additive lights: lamp pools and halos, headlights, underglow (all but vehicle `overlay`).
+    fn draw_glow(&self, overlay: Option<usize>) {
+        let r = &self.renderer;
+        let e2 = Vec2::new(r.cam_pos.x, r.cam_pos.z);
         for c in &self.world.glow {
             if r.visible(c.min, c.max) {
                 r.draw(c, Mat4::IDENTITY, [1.0; 3]);
@@ -974,20 +1020,6 @@ impl Game {
                 continue;
             }
             r.draw(&self.glow_models[v.kind.index()], v.transform(), v.glow);
-        }
-        r.end();
-
-        // the player's vehicle, nearer than the scene's near plane: over the finished scene
-        // (nothing of the scene lies between it and the camera) with a depth range of its own
-        if let Some(i) = overlay {
-            self.renderer.view_proj = Mat4::perspective_rh_gl(fov, aspect, 0.3, near * 2.0 + 100.0) * view;
-            let r = &self.renderer;
-            let v = &self.vehicles[i];
-            r.begin_overlay();
-            self.draw_vehicle(v);
-            r.begin_glow();
-            r.draw(&self.glow_models[v.kind.index()], v.transform(), v.glow);
-            r.end();
         }
     }
 

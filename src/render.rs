@@ -368,6 +368,8 @@ struct Uniforms {
     tint: [f32; 4],
     sun: [f32; 4],
     view: [f32; 4],
+    /// xyz: the point that `mvp` takes as the origin (the camera, see `Renderer::set_camera`)
+    origin: [f32; 4],
     env: Env,
 }
 
@@ -393,7 +395,10 @@ pub struct Renderer {
     glow_pipeline: Pipeline,
     sky_pipeline: Pipeline,
     sky_quad: Bindings,
+    /// world to clip space: for culling and the sky (see `set_camera`)
     pub view_proj: Mat4,
+    /// camera-relative positions to clip space, for drawing
+    view_proj_rel: Mat4,
     pub time: f32,
     pub cam_pos: Vec3,
     /// ground height under the camera (the haze horizon dips with the height above it)
@@ -457,6 +462,7 @@ attribute vec4 in_col;
 attribute vec2 in_uv;
 uniform mat4 mvp;
 uniform mat4 model;
+uniform vec4 origin;
 uniform vec4 cam;
 uniform vec4 fog;
 uniform vec4 tint;
@@ -469,7 +475,10 @@ varying highp vec3 v_rel;
 void main() {
     vec4 wp = model * vec4(in_pos, 1.0);
     v_rel = wp.xyz - cam.xyz;
-    gl_Position = mvp * wp;
+    // relative to the camera before the projection: world coordinates run to 13 km, where f32
+    // steps are ~1 mm, and the projection would turn that rounding into centimetres of depth
+    // jitter (the ground layers flicker far from the origin)
+    gl_Position = mvp * vec4(wp.xyz - origin.xyz, 1.0);
     vec3 c = in_col.rgb / 255.0;
     float m = in_col.a;
     float tinted = (m > 250.0 || abs(m - 192.0) < 8.0) ? 1.0 : 0.0;
@@ -498,6 +507,16 @@ float hash(vec2 p) {
 
 float ndist_ground(float d) {
     return 1.0 - smoothstep(40.0, 160.0, d);
+}
+
+/// Stripes: 1 where fract(x) >= d, else 0, averaged over the w periods a pixel spans, so that
+/// they blur into their mean instead of shimmering when a pixel covers much of a stripe. (w is
+/// held above 0.02: x runs to thousands of periods, where fract keeps ~0.001 of a period.)
+float stripes(float x, float d, float w) {
+    w = max(w, 0.02);
+    vec2 a = vec2(x - 0.5 * w, x + 0.5 * w);
+    vec2 f = fract(a);
+    return ((floor(a.y) - floor(a.x)) * (1.0 - d) + max(f.y - d, 0.0) - max(f.x - d, 0.0)) / w;
 }
 
 vec3 neon(float k) {
@@ -693,8 +712,13 @@ void main() {
         if (v_uv.y < -1.5) {
             vec2 dir = vec2(cos(v_uv.x), sin(v_uv.x));
             float s = dot(q, dir);
-            if (v_uv.y < -2.5) c *= mix(0.965, 0.93 + 0.07 * step(0.5, fract(s / 6.0)), 1.0 - smoothstep(1.0, 3.0, fp)); // mowing
-            else c *= mix(1.0, 0.86 + 0.14 * step(0.45, fract(s / 1.6)), ndist_ground(dist) * (1.0 - smoothstep(0.3, 0.8, fp))); // crop rows
+#ifdef DYN_SHADE
+            float fs = fwidth(s);
+#else
+            float fs = fp;
+#endif
+            if (v_uv.y < -2.5) c *= mix(0.965, 0.93 + 0.07 * stripes(s / 6.0, 0.5, fs / 6.0), 1.0 - smoothstep(1.0, 3.0, fp)); // mowing
+            else c *= mix(1.0, 0.86 + 0.14 * stripes(s / 1.6, 0.45, fs / 1.6), ndist_ground(dist) * (1.0 - smoothstep(0.3, 0.8, fp))); // crop rows
         }
     }
 
@@ -945,6 +969,7 @@ impl Renderer {
                     UniformDesc::new("tint", UniformType::Float4),
                     UniformDesc::new("sun", UniformType::Float4),
                     UniformDesc::new("view", UniformType::Float4),
+                    UniformDesc::new("origin", UniformType::Float4),
                 ]),
             },
         };
@@ -1024,6 +1049,7 @@ impl Renderer {
             sky_pipeline,
             sky_quad,
             view_proj: Mat4::IDENTITY,
+            view_proj_rel: Mat4::IDENTITY,
             time: 0.0,
             cam_pos: Vec3::ZERO,
             cam_ground: 0.0,
@@ -1058,6 +1084,17 @@ impl Renderer {
             min: mb.min,
             max: mb.max,
         })
+    }
+
+    /// Camera at `eye` looking at `target`, with a perspective projection of vertical field of
+    /// view `fov` (radians) between the `near` and `far` planes.
+    pub fn set_camera(&mut self, eye: Vec3, target: Vec3, up: Vec3, fov: f32, aspect: f32, near: f32, far: f32) {
+        let proj = Mat4::perspective_rh_gl(fov, aspect, near, far);
+        self.view_proj = proj * Mat4::look_at_rh(eye, target, up);
+        // built around the camera itself, not as view_proj * translation(eye): that product
+        // would cancel the large translations in f32 and keep the rounding
+        self.view_proj_rel = proj * Mat4::look_at_rh(Vec3::ZERO, target - eye, up);
+        self.cam_pos = eye;
     }
 
     /// Returns true if the AABB is (at least partly) within the view frustum.
@@ -1158,7 +1195,7 @@ impl Renderer {
         let gl = unsafe { get_internal_gl() };
         let ctx = gl.quad_context;
         ctx.apply_bindings(&mesh.bindings);
-        let u = Uniforms { mvp, model: Mat4::IDENTITY, cam: [0.0, 1e6, 0.0, 2e9], fog: [0.0, 0.0, 0.0, 1e9], tint: [1.0; 4], sun: [0.0, 1.0, 0.0, 0.0], view: [0.0; 4], env: self.flat_env };
+        let u = Uniforms { mvp, model: Mat4::IDENTITY, cam: [0.0, 1e6, 0.0, 2e9], fog: [0.0, 0.0, 0.0, 1e9], tint: [1.0; 4], sun: [0.0, 1.0, 0.0, 0.0], view: [0.0; 4], origin: [0.0; 4], env: self.flat_env };
         ctx.apply_uniforms(UniformsSource::table(&u));
         ctx.draw(0, mesh.count, 1);
     }
@@ -1177,13 +1214,14 @@ impl Renderer {
         let ctx = gl.quad_context;
         ctx.apply_bindings(&mesh.bindings);
         let u = Uniforms {
-            mvp: self.view_proj,
+            mvp: self.view_proj_rel,
             model,
             cam: [self.cam_pos.x, self.cam_pos.y, self.cam_pos.z, self.fog_end],
             fog: [self.fog_color[0], self.fog_color[1], self.fog_color[2], self.fog_start],
             tint: [tint[0], tint[1], tint[2], 1.0],
             sun: self.sun_uniform(),
             view: [self.cam_ground, 0.0, 0.0, 0.0],
+            origin: [self.cam_pos.x, self.cam_pos.y, self.cam_pos.z, 0.0],
             env: self.env,
         };
         ctx.apply_uniforms(UniformsSource::table(&u));

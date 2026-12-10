@@ -366,6 +366,16 @@ impl<'a> Site<'a> {
         hit
     }
 
+    /// Is `p` inside a building other than the one with footprint `own`?
+    pub fn in_other_building(&self, p: Vec2, own: &[Vec2]) -> bool {
+        let mut hit = false;
+        self.footprint_grid.query(p, p, |i| {
+            let f = self.footprints[i as usize];
+            hit = hit || (!std::ptr::eq(f, own) && geom::point_in_polygon(p, f));
+        });
+        hit
+    }
+
     /// Is `p` inside a building?
     pub fn in_building(&self, p: Vec2) -> bool {
         let mut hit = false;
@@ -428,7 +438,11 @@ fn overlap(a: &Area, b: &Area) -> bool {
 /// (`area_style`), and two layers at one height z-fight where they overlap (a church's
 /// `religious` plot inside `residential`, `farmland` over `residential`, `wetland` on `grassland`).
 /// So the smaller area goes on top: one sub-layer above the highest larger area of the same
-/// height that it overlaps. Sub-layers converge on, but never reach, the next class 1 cm up.
+/// height that it overlaps. Sub-layers are 2 mm apart, at most four of them, so that every layer
+/// keeps 2 mm from its neighbours and from the next class 1 cm up: the depth buffer tells 2 mm
+/// apart to the fog's end, not the fractions of a millimetre that halving steps came down to
+/// (reed beds in a swamp in a marsh by Lubiatowo lake, 0.6 mm under the forest, flickered).
+/// Deeper stacks are rare (two areas in the whole map) and share the top sub-layer.
 fn layer_lifts(data: &MapData) -> Vec<f32> {
     struct Layer {
         i: usize,
@@ -470,7 +484,9 @@ fn layer_lifts(data: &MapData) -> Vec<f32> {
         }
         start = end;
     }
-    level.iter().map(|&k| 0.01 * (1.0 - 0.5f32.powi(k.min(8) as i32))).collect()
+    const STEP: f32 = 0.002;
+    const LEVELS: u32 = 4;
+    level.iter().map(|&k| STEP * k.min(LEVELS) as f32).collect()
 }
 
 /// Area `a`: a building, or a ground layer (land use, water) with trees scattered over it,
@@ -480,7 +496,7 @@ fn area_feature(out: &mut AreasPart, a: &Area, lift: f32, site: &Site, hints: &l
     if a.tags.contains_key("building") {
         out.buildings += 1;
         if !park::try_build(ch, a, &mut out.walls, &mut out.map) && !campus::try_build(ch, a, &mut out.walls, &mut out.map) && !landmarks::try_build(ch, a, &mut out.walls, &mut out.map, hints) {
-            buildings::add_building(ch, site.roads, &a.outer, &a.holes, &a.tags, &mut out.walls, &mut out.map);
+            buildings::add_building(ch, site.roads, &a.outer, &a.holes, &a.tags, &|p| site.in_other_building(p, &a.outer), &mut out.walls, &mut out.map);
         }
         return;
     }
@@ -570,7 +586,7 @@ mod tests {
         };
         let l = layer_lifts(&data);
         assert_eq!(l[1], 0.0, "the largest stays at its class's height");
-        assert!(l[0] > 0.0 && l[2] > 0.0 && l[0] < 0.01 && l[2] < 0.01, "{l:?}");
+        assert_eq!((l[0], l[2]), (0.002, 0.002), "one sub-layer up, 2 mm: {l:?}");
         assert_eq!((l[3], l[4], l[5]), (0.0, 0.0, 0.0), "no overlap at the same height: {l:?}");
     }
 
