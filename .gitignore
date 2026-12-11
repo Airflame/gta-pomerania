@@ -17,3 +17,6 @@ Thumbs.db
 
 # Local Claude Code settings
 .claude/settings.local.json
+
+# Player settings written by the game
+settings.json

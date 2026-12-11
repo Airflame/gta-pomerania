@@ -12,12 +12,14 @@ mod elevation;
 mod geom;
 mod hud;
 mod landmarks;
+mod menu;
 mod mielno;
 mod osm;
 mod par;
 mod park;
 mod props;
 mod render;
+mod settings;
 mod terrain;
 mod text_cache;
 mod vehicle;
@@ -25,6 +27,7 @@ mod world;
 
 use macroquad::prelude::*;
 use render::{GpuMesh, Renderer};
+use settings::Settings;
 use vehicle::{forward, lerp_angle, Ai, FlyEvent, FlyInput, Input, Kind, Vehicle, KINDS};
 use world::World;
 
@@ -112,6 +115,8 @@ struct Args {
     frames: u32,
     at: Option<usize>,
     map: bool,
+    /// start with the pause menu open (`--menu`, or `--menu settings` on its settings page)
+    menu: Option<bool>,
     map_zoom: f32,
     cam: Option<CamMode>,
     yaw: Option<f32>,
@@ -144,7 +149,7 @@ fn parse_time(s: &str) -> Option<f32> {
 }
 
 fn parse_args() -> Args {
-    let mut a = Args { screenshot: None, frames: 90, at: None, map: false, map_zoom: 1.0, cam: None, yaw: None, throttle: 0.0, steer: 0.0, zoom: 1.0, pitch: None, pos: None, eye: None, look: None, time: None, fly: None };
+    let mut a = Args { screenshot: None, frames: 90, at: None, map: false, menu: None, map_zoom: 1.0, cam: None, yaw: None, throttle: 0.0, steer: 0.0, zoom: 1.0, pitch: None, pos: None, eye: None, look: None, time: None, fly: None };
     let v: Vec<String> = std::env::args().collect();
     let mut i = 1;
     while i < v.len() {
@@ -156,6 +161,12 @@ fn parse_args() -> Args {
             "--at" => { a.at = next.and_then(|s| s.parse::<usize>().ok()).map(|n| if n == 0 { 9 } else { n - 1 }); i += 1; }
             "--yaw" => { a.yaw = next.and_then(|s| s.parse::<f32>().ok()).map(|d| d.to_radians()); i += 1; }
             "--map" => a.map = true,
+            "--menu" => {
+                a.menu = Some(next.as_deref() == Some("settings"));
+                if a.menu == Some(true) {
+                    i += 1;
+                }
+            }
             "--map-zoom" => { a.map_zoom = next.and_then(|s| s.parse().ok()).unwrap_or(1.0); i += 1; }
             "--throttle" => { a.throttle = next.and_then(|s| s.parse().ok()).unwrap_or(1.0); i += 1; }
             "--steer" => { a.steer = next.and_then(|s| s.parse().ok()).unwrap_or(0.0); i += 1; }
@@ -270,6 +281,9 @@ struct Game {
     in_resort: bool,
     /// test/demo inputs from the command line
     auto: (f32, f32),
+    settings: Settings,
+    /// the pause menu (Esc); the game stands still while it is open
+    menu: menu::Menu,
 }
 
 impl Game {
@@ -889,12 +903,13 @@ impl Game {
         // Mielno has a mood of its own: golden, saturated, warmer sunsets
         mielno::mood(&mut r.env, mielno::zone(Vec2::new(eye.x, eye.z)));
         r.fog_color = [r.env.sky_hor[0], r.env.sky_hor[1], r.env.sky_hor[2]];
-        // see much further from up high (unchanged at street level)
+        // the render distance from the settings at street level, much further from up high
         let e2 = Vec2::new(eye.x, eye.z);
         r.cam_ground = terrain::height(e2);
         let h = (eye.y - r.cam_ground - 20.0).max(0.0);
-        r.fog_start = 220.0 + h * 1.5;
-        r.fog_end = (1100.0 + h * 5.0).min(6000.0);
+        let dist = self.settings.render_distance;
+        r.fog_start = dist * 0.2 + h * 1.5;
+        r.fog_end = (dist + h * 5.0).min(dist.max(6000.0));
 
         // Near clip plane as far out as the free space below the camera allows. The ground is
         // made of layers a few centimetres apart, which a near plane at 0.8 m can only keep
@@ -1034,7 +1049,6 @@ impl Game {
     }
 
     fn draw_hud(&mut self) {
-        let (sw, sh) = (screen_width(), screen_height());
         let (pp, ph) = self.player_pos();
         let player = hud::Pose { pos: pp, heading: ph };
         let others: Vec<(Vec2, Color)> = self
@@ -1046,19 +1060,26 @@ impl Game {
 
         if self.show_map {
             self.hud.full_map(&self.renderer, &self.world, player, (self.map_zoom, self.map_pan), &others);
-            self.hud.end_frame();
-            return;
+        } else {
+            self.draw_play_hud(player, &others);
         }
+        self.menu.draw(&mut self.hud, &self.settings);
+        self.hud.end_frame();
+    }
 
+    /// Minimap, logo, clock, location, speed, messages and help: the HUD while playing.
+    fn draw_play_hud(&mut self, player: hud::Pose, others: &[(Vec2, Color)]) {
+        let (sw, sh) = (screen_width(), screen_height());
+        let pp = player.pos;
         // minimap bottom-left
         let ms = (sh * 0.27).clamp(160.0, 300.0);
-        self.hud.minimap(&self.renderer, (24.0, sh - ms - 24.0, ms), player, 260.0, &others);
+        self.hud.minimap(&self.renderer, (24.0, sh - ms - 24.0, ms), player, 260.0, others);
 
         hud::vignette();
 
         self.hud.logo(22.0, 92.0, 1.0);
         self.hud.neon(&format!("{:.0} FPS", self.fps), 26.0, 124.0, 16.0, hud::LAVENDER);
-        self.hud.neon_right("H: help   M: map", sw - 22.0, 34.0, 18.0, hud::CYAN);
+        self.hud.neon_right("H: help   M: map   Esc: menu", sw - 22.0, 34.0, 18.0, hud::CYAN);
         let clock = daynight::clock_text(self.clock);
         self.hud.neon_right(&clock, sw - 22.0, 76.0, 34.0, if self.time_paused { hud::LAVENDER } else { hud::PINK });
         if self.time_paused {
@@ -1076,7 +1097,6 @@ impl Game {
             self.draw_help();
         }
         self.hud.text("© OpenStreetMap contributors", 24.0 + ms + 14.0, sh - 26.0, 14.0, Color::from_rgba(220, 200, 240, 170));
-        self.hud.end_frame();
     }
 
     /// District and street, right-aligned to `right` upwards from `y`. Returns the y above them.
@@ -1131,6 +1151,7 @@ impl Game {
             "V / C           camera mode     mouse drag: look around",
             "Mouse wheel     camera distance",
             "M               map of Koszalin",
+            "Esc             pause menu (settings, quit)",
             "N / J           spawn a car / a plane in front of you",
             "R               reset car to the nearest road",
             "T (hold) / P    fast-forward / pause the time of day",
@@ -1238,6 +1259,8 @@ async fn main() {
         time_paused: false,
         in_resort: false,
         auto: (args.throttle, args.steer),
+        settings: Settings::load(),
+        menu: menu::Menu::new(),
     };
     let kind = if args.fly.is_some() { Kind::Plane } else { Kind::Hatchback };
     let mut car = Vehicle::new(kind, Vec2::ZERO, 0.0, 0.0, [1.0, 0.36, 0.66], [0.1, 0.9, 1.0]);
@@ -1264,6 +1287,9 @@ async fn main() {
         }
     }
     game.message("Welcome to Koszalin! Press H for controls.");
+    if let Some(settings_page) = args.menu {
+        game.menu.open_at(settings_page);
+    }
     let (eye, _, _) = game.update_camera(1.0);
     game.cam.eye = eye;
 
@@ -1271,7 +1297,18 @@ async fn main() {
     loop {
         let dt = get_frame_time().min(1.0 / 20.0);
         game.fps = game.fps * 0.95 + (1.0 / get_frame_time().max(1e-4)) * 0.05;
-        game.update(dt);
+        // the game stands still while the pause menu is open (and in the frame that closes it)
+        let paused = game.menu.open;
+        match game.menu.update(&mut game.settings) {
+            menu::Action::Quit => break,
+            // no camera jump from the mouse having moved over the menu
+            menu::Action::Resume => game.last_mouse = Vec2::from(mouse_position()),
+            menu::Action::None => {}
+        }
+        let dt = if paused { 0.0 } else { dt };
+        if !paused {
+            game.update(dt);
+        }
         let (eye, target, up) = game.update_camera(dt);
         let (eye, target, up) = match (args.eye, args.look) {
             (Some(e), Some(l)) => {

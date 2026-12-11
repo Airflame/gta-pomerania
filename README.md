@@ -70,6 +70,7 @@ stay at ground level, the line above is raised over them and the passage under i
 | V / C | camera mode: chase / far / bonnet / top-down |
 | Mouse drag, wheel | look around, camera distance |
 | M | full map of Koszalin with street names (wheel: zoom, drag: pan) |
+| Esc | pause menu: resume, settings (render distance; saved to `settings.json`), quit |
 | N | spawn a car in front of you |
 | J | spawn a plane in front of you |
 | R | put the car back on the nearest road |
@@ -160,7 +161,8 @@ cargo run --release --manifest-path tools/loading_art/Cargo.toml
 | `tools/loading_art` | separate tool: builds the loading screen collage `assets/loading.png` from photos on Wikimedia Commons |
 
 Debug flags for automated screenshots:
-`--screenshot out.png --frames 120 --at 3 --cam far --yaw 90 --zoom 4 --pitch 20 --throttle 1 --steer 0.3 --map --map-zoom 4`.
+`--screenshot out.png --frames 120 --at 3 --cam far --yaw 90 --zoom 4 --pitch 20 --throttle 1 --steer 0.3 --map --map-zoom 4`
+(`--menu` or `--menu settings` opens the pause menu).
 `--at` uses the same numbers as the teleport keys (1–9, 0). `--pos 54.2628,16.0560` starts at the road nearest to a
 latitude and longitude. `--eye lat,lon,height --look lat,lon,height` fixes the camera anywhere, for close-ups;
 both heights are metres above the ground there.
