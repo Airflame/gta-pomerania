@@ -5,6 +5,7 @@
 // heights, colours), which reads better at the hundreds of call sites than parameter structs.
 #![allow(clippy::too_many_arguments)]
 
+mod aircraft;
 mod buildings;
 mod campus;
 mod daynight;
@@ -28,7 +29,7 @@ mod world;
 use macroquad::prelude::*;
 use render::{GpuMesh, Renderer};
 use settings::Settings;
-use vehicle::{forward, lerp_angle, Ai, FlyEvent, FlyInput, Input, Kind, Vehicle, KINDS};
+use vehicle::{forward, lerp_angle, Ai, FlyEvent, FlyInput, HoverInput, Input, Kind, Vehicle, KINDS};
 use world::World;
 
 /// Arrow keys or WASD held down.
@@ -115,8 +116,9 @@ struct Args {
     frames: u32,
     at: Option<usize>,
     map: bool,
-    /// start with the pause menu open (`--menu`, or `--menu settings` on its settings page)
-    menu: Option<bool>,
+    /// start with the pause menu open (`--menu`, or `--menu settings` on its settings page,
+    /// `--menu aircraft` for the aircraft menu)
+    menu: Option<&'static str>,
     map_zoom: f32,
     cam: Option<CamMode>,
     yaw: Option<f32>,
@@ -131,8 +133,12 @@ struct Args {
     look: Option<(f64, f64, f32)>,
     /// time of day in hours
     time: Option<f32>,
-    /// start in a plane flying at this height
+    /// start in an aircraft flying at this height
     fly: Option<f32>,
+    /// which aircraft (`--craft plane|jet|saucer`)
+    craft: Option<Kind>,
+    /// a saucer's tractor beam stays on (for screenshots)
+    beam: bool,
 }
 
 fn parse_point(s: &str) -> Option<(f64, f64, f32)> {
@@ -149,7 +155,7 @@ fn parse_time(s: &str) -> Option<f32> {
 }
 
 fn parse_args() -> Args {
-    let mut a = Args { screenshot: None, frames: 90, at: None, map: false, menu: None, map_zoom: 1.0, cam: None, yaw: None, throttle: 0.0, steer: 0.0, zoom: 1.0, pitch: None, pos: None, eye: None, look: None, time: None, fly: None };
+    let mut a = Args { screenshot: None, frames: 90, at: None, map: false, menu: None, map_zoom: 1.0, cam: None, yaw: None, throttle: 0.0, steer: 0.0, zoom: 1.0, pitch: None, pos: None, eye: None, look: None, time: None, fly: None, craft: None, beam: false };
     let v: Vec<String> = std::env::args().collect();
     let mut i = 1;
     while i < v.len() {
@@ -162,8 +168,12 @@ fn parse_args() -> Args {
             "--yaw" => { a.yaw = next.and_then(|s| s.parse::<f32>().ok()).map(|d| d.to_radians()); i += 1; }
             "--map" => a.map = true,
             "--menu" => {
-                a.menu = Some(next.as_deref() == Some("settings"));
-                if a.menu == Some(true) {
+                a.menu = Some(match next.as_deref() {
+                    Some("settings") => "settings",
+                    Some("aircraft") => "aircraft",
+                    _ => "main",
+                });
+                if a.menu != Some("main") {
                     i += 1;
                 }
             }
@@ -181,6 +191,11 @@ fn parse_args() -> Args {
             "--look" => { a.look = next.as_deref().and_then(parse_point); i += 1; }
             "--time" => { a.time = next.and_then(|s| parse_time(&s)); i += 1; }
             "--fly" => { a.fly = next.and_then(|s| s.parse().ok()); i += 1; }
+            "--craft" => {
+                a.craft = match next.as_deref() { Some("jet") => Some(Kind::Jet), Some("saucer") => Some(Kind::Saucer), _ => Some(Kind::Plane) };
+                i += 1;
+            }
+            "--beam" => a.beam = true,
             "--zoom" => { a.zoom = next.and_then(|s| s.parse().ok()).unwrap_or(1.0); i += 1; }
             "--pitch" => { a.pitch = next.and_then(|s| s.parse::<f32>().ok()).map(|d| d.to_radians()); i += 1; }
             "--cam" => {
@@ -262,7 +277,11 @@ struct Game {
     glow_models: Vec<GpuMesh>,
     person: GpuMesh,
     propeller: GpuMesh,
-    plane_shadow: GpuMesh,
+    /// shadow on the ground per vehicle kind (aircraft only)
+    shadows: Vec<Option<GpuMesh>>,
+    afterburner: GpuMesh,
+    beam: GpuMesh,
+    beam_ring: GpuMesh,
     vehicles: Vec<Vehicle>,
     foot: Option<Foot>,
     cam: Cam,
@@ -281,6 +300,7 @@ struct Game {
     in_resort: bool,
     /// test/demo inputs from the command line
     auto: (f32, f32),
+    auto_beam: bool,
     settings: Settings,
     /// the pause menu (Esc); the game stands still while it is open
     menu: menu::Menu,
@@ -397,6 +417,7 @@ impl Game {
             }
             if let Some(fl) = v.flight.as_mut() {
                 fl.throttle = 0.0;
+                fl.beam = 0.0;
             }
             v.is_player = false;
             v.parked_time = 0.0;
@@ -419,6 +440,7 @@ impl Game {
         let arrows = Arrows::read();
         self.walk(arrows, dt);
         self.move_vehicles(arrows, dt);
+        self.tractor_beam(dt);
         self.drive_traffic(dt);
         self.collide_vehicles();
         self.manage_traffic();
@@ -480,7 +502,7 @@ impl Game {
         }
     }
 
-    /// R: back to the road, N: a new car, J: a new plane.
+    /// R: back to the road, N: a new car, J: the aircraft menu.
     fn handle_spawn_keys(&mut self) {
         if is_key_pressed(KeyCode::R)
             && let Some(i) = self.player_idx()
@@ -495,8 +517,32 @@ impl Game {
             self.message("A car appeared in front of you (F to get in)");
         }
         if is_key_pressed(KeyCode::J) {
-            self.spawn_in_front(Kind::Plane, 10.0);
-            self.message("A plane appeared in front of you (F to get in, H for flight controls)");
+            self.menu.open_aircraft();
+        }
+    }
+
+    /// Parks the aircraft picked in the menu in front of the player.
+    fn spawn_aircraft(&mut self, kind: Kind) {
+        self.spawn_in_front(kind, 6.0 + kind.spec().length * 0.6);
+        self.message(format!("A {} appeared in front of you (F to get in, H for controls)", kind.spec().name.to_lowercase()));
+    }
+
+    /// The tractor beam of the player's saucer: hold E to lift cars into the hold, Q drops one.
+    fn tractor_beam(&mut self, dt: f32) {
+        let Some(i) = self.player_idx().filter(|&i| self.foot.is_none() && self.vehicles[i].kind == Kind::Saucer) else { return };
+        let on = is_key_down(KeyCode::E) || self.auto_beam;
+        let taken = aircraft::tractor_beam(&mut self.vehicles, i, on, dt);
+        let hold = self.player_idx().and_then(|i| self.vehicles[i].flight.as_ref()).map_or(0, |f| f.hold.len());
+        if let Some(name) = taken.last() {
+            self.message(format!("Beamed up a {}! ({hold} in the hold, Q to drop)", name.to_lowercase()));
+        }
+        if is_key_pressed(KeyCode::Q)
+            && let Some(i) = self.player_idx()
+        {
+            match aircraft::drop_cargo(&mut self.vehicles, i) {
+                Ok(name) => self.message(format!("Dropped a {}", name.to_lowercase())),
+                Err(why) => self.message(why),
+            }
         }
     }
 
@@ -574,12 +620,32 @@ impl Game {
             brake: is_key_down(KeyCode::S),
         };
         let fly_idle = FlyInput { throttle: 0.0, pitch: 0.0, roll: 0.0, brake: true };
+        // saucers: W / S or Up / Down forward / back, A / D turn, Space up, Shift down
+        let hover = HoverInput {
+            forward: ((up as i32 - down as i32) as f32 + self.auto.0).clamp(-1.0, 1.0),
+            turn: inp.steer,
+            lift: key(KeyCode::Space) - key(KeyCode::LeftShift).max(key(KeyCode::RightShift)),
+        };
+        let hover_idle = HoverInput { forward: 0.0, turn: 0.0, lift: 0.0 };
 
         let mut event = FlyEvent::None;
         let mut crashed = None;
         for (k, v) in self.vehicles.iter_mut().enumerate().filter(|(_, v)| v.ai.is_none()) {
+            if v.lifted {
+                // held by a tractor beam (which lets go of it unless it is still caught)
+                v.lifted = false;
+                continue;
+            }
             let steps = ((v.vel.length() * dt / 0.25).ceil() as usize).clamp(1, 10);
-            if v.flight.is_some() {
+            if v.kind == Kind::Saucer {
+                let i = if v.is_player { &hover } else { &hover_idle };
+                for _ in 0..steps {
+                    let e = v.hover(i, dt / steps as f32, &self.world);
+                    if v.is_player && e != FlyEvent::None {
+                        event = e;
+                    }
+                }
+            } else if v.flight.is_some() {
                 let i = if v.is_player { &fly } else { &fly_idle };
                 for _ in 0..steps {
                     let e = v.fly(i, dt / steps as f32, &self.world);
@@ -609,7 +675,7 @@ impl Game {
         match event {
             FlyEvent::HardLanding => self.message("Hard landing!"),
             FlyEvent::HitWall => self.message("Crashed into a building!"),
-            FlyEvent::Crash => self.message("Crash! The plane was towed to the nearest road"),
+            FlyEvent::Crash => self.message("Crash! The aircraft was towed to the nearest road"),
             _ => {}
         }
     }
@@ -809,10 +875,11 @@ impl Game {
             (Vec2::ZERO, 0.0, 4.0, 0.0)
         };
         let py = self.player_y();
-        // in a plane: its model transform, height and pitch
+        // in an aircraft: its model transform, cockpit and pitch (a saucer's lean is not followed)
         let plane = self.foot.is_none().then(|| self.player_idx()).flatten().and_then(|i| {
             let v = &self.vehicles[i];
-            v.flight.as_ref().map(|f| (v.transform(), f.alt, f.pitch))
+            let pitch = |f: &vehicle::Flight| if v.kind == Kind::Saucer { 0.0 } else { f.pitch };
+            v.flight.as_ref().map(|f| (v.transform(), v.kind.cockpit(), pitch(f)))
         });
         let fpitch = plane.map(|(_, _, p)| p).unwrap_or(0.0);
         // follow heading (reverse: keep looking forward)
@@ -848,8 +915,8 @@ impl Game {
             }
             CamMode::Hood if plane.is_some() => {
                 // cockpit: above the cowling, looking along the nose; the horizon rolls
-                let m = plane.unwrap().0;
-                let eye = m.transform_point3(Vec3::new(2.1, 2.75, 0.0));
+                let (m, cockpit, _) = plane.unwrap();
+                let eye = m.transform_point3(cockpit);
                 let look = m.transform_vector3(Vec3::new(self.cam.orbit.cos(), -0.03, self.cam.orbit.sin()));
                 up = m.transform_vector3(Vec3::Y);
                 (eye, eye + look * 10.0)
@@ -972,7 +1039,7 @@ impl Game {
             r.begin_overlay();
             self.draw_vehicle(v);
             r.begin_glow();
-            r.draw(&self.glow_models[v.kind.index()], v.transform(), v.glow);
+            self.draw_vehicle_glow(v);
             r.end();
         }
     }
@@ -998,7 +1065,7 @@ impl Game {
             if v.pos.distance(e2) > r.fog_end {
                 continue;
             }
-            if let Some(f) = &v.flight {
+            if let (Some(f), Some(shadow)) = (&v.flight, &self.shadows[v.kind.index()]) {
                 // shadow straight below, squashed by the pitch and the bank
                 if f.alt > 0.3 && f.alt < 150.0 {
                     let g = self.world.ground_y(v.pos, v.y);
@@ -1007,7 +1074,7 @@ impl Game {
                         Quat::from_rotation_y(-v.heading),
                         Vec3::new(v.pos.x, g + 0.6, v.pos.y),
                     );
-                    r.draw(&self.plane_shadow, s, [1.0; 3]);
+                    r.draw(shadow, s, [1.0; 3]);
                 }
             }
             if overlay != Some(k) {
@@ -1031,20 +1098,58 @@ impl Game {
             }
         }
         for (k, v) in self.vehicles.iter().enumerate() {
-            if v.pos.distance(e2) > r.fog_end || overlay == Some(k) {
+            if v.pos.distance(e2) > r.fog_end {
                 continue;
             }
-            r.draw(&self.glow_models[v.kind.index()], v.transform(), v.glow);
+            // (a beam reaches down into the scene, so it is drawn with it even from the overlay)
+            self.draw_beam(v);
+            if overlay != Some(k) {
+                self.draw_vehicle_glow(v);
+            }
+        }
+    }
+
+    /// Lights of a vehicle, in the additive pass: lamps, underglow, a jet's afterburner.
+    fn draw_vehicle_glow(&self, v: &Vehicle) {
+        let r = &self.renderer;
+        r.draw(&self.glow_models[v.kind.index()], v.body_transform(), v.glow);
+        if let (Kind::Jet, Some(f)) = (v.kind, &v.flight)
+            && v.is_player
+        {
+            let t = f.throttle;
+            let flicker = 1.0 + 0.08 * (r.time * 37.0).sin();
+            r.draw(&self.afterburner, v.transform(), [(0.12 + 1.5 * t * t) * flicker; 3]);
+        }
+    }
+
+    /// A saucer's tractor beam: a cone of light down to the ground with rings rising in it.
+    fn draw_beam(&self, v: &Vehicle) {
+        let Some(f) = v.flight.as_ref().filter(|f| f.beam > 0.0 && f.alt > 0.0) else { return };
+        let r = &self.renderer;
+        let top = v.y + aircraft::BELLY;
+        let ground = self.world.ground_y(v.pos, v.y) + 0.15;
+        let h = (top - ground).min(aircraft::BEAM_RANGE);
+        if h < 0.5 {
+            return;
+        }
+        let k = f.beam * (1.6 + 0.15 * (r.time * 23.0).sin());
+        let spin = Quat::from_rotation_y(f.prop);
+        let at = |y: f32| Vec3::new(v.pos.x, y, v.pos.y);
+        r.draw(&self.beam, Mat4::from_scale_rotation_translation(Vec3::new(1.0, h, 1.0), spin, at(top)), [k; 3]);
+        for n in 0..4 {
+            let u = (r.time * 0.45 + n as f32 * 0.25).fract();
+            let rad = aircraft::BEAM_RADIUS + (aircraft::BEAM_TOP - aircraft::BEAM_RADIUS) * u;
+            let m = Mat4::from_scale_rotation_translation(Vec3::new(rad, 1.0, rad), spin, at(top - h * (1.0 - u)));
+            r.draw(&self.beam_ring, m, [k * (u * std::f32::consts::PI).sin(); 3]);
         }
     }
 
     /// Body (and propeller) of a vehicle, in the opaque pass.
     fn draw_vehicle(&self, v: &Vehicle) {
         let r = &self.renderer;
-        let m = v.transform();
-        r.draw(&self.models[v.kind.index()], m, v.color);
-        if let Some(f) = &v.flight {
-            r.draw(&self.propeller, m * Mat4::from_translation(vehicle::PROP_HUB) * Mat4::from_rotation_x(f.prop), [1.0; 3]);
+        r.draw(&self.models[v.kind.index()], v.body_transform(), v.color);
+        if let (Kind::Plane, Some(f)) = (v.kind, &v.flight) {
+            r.draw(&self.propeller, v.transform() * Mat4::from_translation(vehicle::PROP_HUB) * Mat4::from_rotation_x(f.prop), [1.0; 3]);
         }
     }
 
@@ -1129,18 +1234,29 @@ impl Game {
         self.hud.neon_right(&format!("{:.0}", (speed * 3.6).abs()), right - 70.0, y, 68.0, hud::CYAN);
         self.hud.neon("km/h", right - 58.0, y, 24.0, hud::PINK);
         self.hud.neon_right(v.kind.spec().name, right, y - 68.0, 18.0, hud::LAVENDER);
-        if let Some(f) = &v.flight {
-            let (alt, throttle, stalling) = (f.alt, f.throttle, f.alt > 0.0 && f.speed < vehicle::STALL_SPEED * 1.1);
-            self.hud.neon_right(&format!("ALT {alt:.0} m   THR {:.0}%", throttle * 100.0), right, y - 96.0, 22.0, hud::CYAN);
-            if stalling && (get_time() * 3.0).fract() < 0.6 {
-                self.hud.neon_right("STALL", right, y - 128.0, 26.0, hud::PINK);
+        let blink = (get_time() * 3.0).fract() < 0.6;
+        match &v.flight {
+            Some(f) if v.kind == Kind::Saucer => {
+                let (alt, hold, beam) = (f.alt, f.hold.len(), f.beam > 0.5);
+                self.hud.neon_right(&format!("ALT {alt:.0} m   HOLD {hold}"), right, y - 96.0, 22.0, hud::CYAN);
+                if beam && blink {
+                    self.hud.neon_right("TRACTOR BEAM", right, y - 128.0, 26.0, hud::PINK);
+                }
             }
+            Some(f) => {
+                let (alt, throttle, stalling) = (f.alt, f.throttle, f.alt > 0.0 && f.speed < v.kind.aero().stall * 1.1);
+                self.hud.neon_right(&format!("ALT {alt:.0} m   THR {:.0}%", throttle * 100.0), right, y - 96.0, 22.0, hud::CYAN);
+                if stalling && blink {
+                    self.hud.neon_right("STALL", right, y - 128.0, 26.0, hud::PINK);
+                }
+            }
+            None => {}
         }
     }
 
     /// The controls, in a box in the middle of the screen.
     fn draw_help(&mut self) {
-        const HEADINGS: [&str; 2] = ["CONTROLS", "FLYING"];
+        const HEADINGS: [&str; 3] = ["CONTROLS", "FLYING", "FLYING SAUCER"];
         let lines = [
             "CONTROLS",
             "W / S, arrows   accelerate / brake, reverse",
@@ -1152,7 +1268,8 @@ impl Game {
             "Mouse wheel     camera distance",
             "M               map of Koszalin",
             "Esc             pause menu (settings, quit)",
-            "N / J           spawn a car / a plane in front of you",
+            "N               spawn a car in front of you",
+            "J               spawn an aircraft: prop plane, jet or flying saucer",
             "R               reset car to the nearest road",
             "T (hold) / P    fast-forward / pause the time of day",
             "1-0             teleport: Rynek, Dworzec PKP, Amfiteatr, Politechnika,",
@@ -1160,17 +1277,22 @@ impl Game {
             "FLYING",
             "W / S           throttle up / down (S also brakes on the ground)",
             "A / D           bank and turn (steer on the ground)",
-            "Space / Down    pull up (take off above 72 km/h)",
+            "Space / Down    pull up (take off above 72 km/h, the jet 160 km/h)",
             "Shift / Up      push the nose down",
+            "FLYING SAUCER",
+            "W / S, A / D    forward / back, turn",
+            "Space / Shift   up / down",
+            "E (hold)        tractor beam: beams up the cars below      Q  drop one",
         ];
         let (sw, sh) = (screen_width(), screen_height());
-        let bw = 640.0;
-        let bh = lines.len() as f32 * 26.0 + 30.0;
+        let bw = 680.0;
+        let step = ((sh - 60.0) / (lines.len() as f32 + 1.2)).min(26.0);
+        let bh = lines.len() as f32 * step + 30.0;
         let (bx, by) = ((sw - bw) * 0.5, (sh - bh) * 0.5);
         draw_rectangle(bx, by, bw, bh, Color::from_rgba(18, 6, 36, 225));
         hud::neon_rect(bx, by, bw, bh, hud::PINK);
         for (i, l) in lines.iter().enumerate() {
-            let y = by + 36.0 + i as f32 * 26.0;
+            let y = by + 36.0 + i as f32 * step;
             if HEADINGS.contains(l) {
                 self.hud.neon(l, bx + 24.0, y, 21.0, hud::CYAN);
             } else {
@@ -1184,6 +1306,7 @@ fn mass(k: Kind) -> f32 {
     match k {
         Kind::Bus => 12.0,
         Kind::Van => 2.2,
+        Kind::Saucer => 8.0,
         _ => 1.3,
     }
 }
@@ -1234,7 +1357,10 @@ async fn main() {
     let glow_models = KINDS.iter().map(|k| vehicle::build_glow(*k, &renderer)).collect();
     let person = vehicle::build_person(&renderer);
     let propeller = vehicle::build_propeller(&renderer);
-    let plane_shadow = vehicle::build_plane_shadow(&renderer);
+    let shadows = KINDS.iter().map(|k| vehicle::build_shadow(*k, &renderer)).collect();
+    let afterburner = aircraft::build_afterburner(&renderer);
+    let beam = aircraft::build_beam(&renderer);
+    let beam_ring = aircraft::build_beam_ring(&renderer);
 
     let mut game = Game {
         world,
@@ -1244,7 +1370,10 @@ async fn main() {
         glow_models,
         person,
         propeller,
-        plane_shadow,
+        shadows,
+        afterburner,
+        beam,
+        beam_ring,
         vehicles: Vec::new(),
         foot: None,
         cam: Cam { yaw: 0.0, orbit: 0.0, pitch: args.pitch.unwrap_or(0.12), mode: args.cam.unwrap_or(CamMode::Chase), eye: Vec3::ZERO, zoom: args.zoom, base: Vec3::ZERO },
@@ -1259,10 +1388,15 @@ async fn main() {
         time_paused: false,
         in_resort: false,
         auto: (args.throttle, args.steer),
+        auto_beam: args.beam,
         settings: Settings::load(),
         menu: menu::Menu::new(),
     };
-    let kind = if args.fly.is_some() { Kind::Plane } else { Kind::Hatchback };
+    let kind = match (args.craft, args.fly) {
+        (Some(k), _) => k,
+        (None, Some(_)) => Kind::Plane,
+        _ => Kind::Hatchback,
+    };
     let mut car = Vehicle::new(kind, Vec2::ZERO, 0.0, 0.0, [1.0, 0.36, 0.66], [0.1, 0.9, 1.0]);
     car.is_player = true;
     game.vehicles.push(car);
@@ -1281,14 +1415,18 @@ async fn main() {
         if let Some(f) = v.flight.as_mut() {
             f.alt = alt.max(0.0);
             v.y += f.alt;
-            f.speed = if f.alt > 0.0 { 50.0 } else { 0.0 };
-            f.throttle = 0.6;
-            v.vel = forward(v.heading) * f.speed;
+            if v.kind != Kind::Saucer {
+                f.speed = if f.alt > 0.0 { v.kind.aero().stall * 1.5 } else { 0.0 };
+                f.throttle = 0.6;
+                v.vel = forward(v.heading) * f.speed;
+            }
         }
     }
     game.message("Welcome to Koszalin! Press H for controls.");
-    if let Some(settings_page) = args.menu {
-        game.menu.open_at(settings_page);
+    match args.menu {
+        Some("aircraft") => game.menu.open_aircraft(),
+        Some(page) => game.menu.open_at(page == "settings"),
+        None => {}
     }
     let (eye, _, _) = game.update_camera(1.0);
     game.cam.eye = eye;
@@ -1303,6 +1441,10 @@ async fn main() {
             menu::Action::Quit => break,
             // no camera jump from the mouse having moved over the menu
             menu::Action::Resume => game.last_mouse = Vec2::from(mouse_position()),
+            menu::Action::Spawn(kind) => {
+                game.spawn_aircraft(kind);
+                game.last_mouse = Vec2::from(mouse_position());
+            }
             menu::Action::None => {}
         }
         let dt = if paused { 0.0 } else { dt };

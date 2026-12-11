@@ -1,5 +1,6 @@
 //! Vehicles: low-poly models, arcade driving and flying physics and AI traffic on the road graph.
 
+use crate::aircraft;
 use crate::render::{GpuMesh, MeshBuilder, Renderer, MAT_ADD, MAT_ADD_TINT};
 use crate::world::World;
 use macroquad::math::{Mat4, Quat, Vec2, Vec3};
@@ -13,9 +14,14 @@ pub enum Kind {
     Van,
     Bus,
     Plane,
+    Jet,
+    Saucer,
 }
 
-pub const KINDS: [Kind; 6] = [Kind::Hatchback, Kind::Sedan, Kind::Estate, Kind::Van, Kind::Bus, Kind::Plane];
+pub const KINDS: [Kind; 8] = [Kind::Hatchback, Kind::Sedan, Kind::Estate, Kind::Van, Kind::Bus, Kind::Plane, Kind::Jet, Kind::Saucer];
+
+/// What flies, in the order of the spawn menu.
+pub const AIRCRAFT: [Kind; 3] = [Kind::Plane, Kind::Jet, Kind::Saucer];
 
 pub struct Spec {
     pub length: f32,
@@ -36,6 +42,40 @@ impl Kind {
             Kind::Bus => Spec { length: 12.0, width: 2.55, max_speed: 26.0, accel: 3.0, wheelbase: 6.0, name: "City bus" },
             // width is the fuselage (for collisions on the ground); the wings span 10.4 m
             Kind::Plane => Spec { length: 8.0, width: 1.4, max_speed: 75.0, accel: 9.5, wheelbase: 3.0, name: "Prop plane" },
+            // the wings span 9.4 m; max_speed is where thrust and drag meet (see `Aero::drag`)
+            Kind::Jet => Spec { length: 12.8, width: 1.6, max_speed: 190.0, accel: 18.0, wheelbase: 5.0, name: "Jet" },
+            Kind::Saucer => Spec { length: 9.2, width: 9.2, max_speed: SAUCER_SPEED, accel: 14.0, wheelbase: 4.0, name: "Flying saucer" },
+        }
+    }
+
+    /// Flight characteristics of the winged aircraft.
+    pub fn aero(self) -> Aero {
+        match self {
+            Kind::Jet => Aero { stall: 48.0, rotate: 44.0, drag: 0.0005, bank: 1.3, turn: 3.2, pitch_rate: 1.25, nose: 6.5 },
+            _ => Aero { stall: 22.0, rotate: 20.0, drag: 0.0017, bank: 1.05, turn: 1.5, pitch_rate: 1.0, nose: 3.3 },
+        }
+    }
+
+    /// Anything that flies (has a `Flight` state).
+    pub fn flies(self) -> bool {
+        matches!(self, Kind::Plane | Kind::Jet | Kind::Saucer)
+    }
+
+    /// Eye of the cockpit camera in model space.
+    pub fn cockpit(self) -> Vec3 {
+        match self {
+            Kind::Jet => Vec3::new(2.0, 2.6, 0.0),
+            Kind::Saucer => Vec3::new(2.3, 2.75, 0.0),
+            _ => Vec3::new(2.1, 2.75, 0.0),
+        }
+    }
+
+    /// Roof height of the model above its wheels (roughly), m.
+    pub fn height(self) -> f32 {
+        match self {
+            Kind::Bus => 3.05,
+            Kind::Van => 2.35,
+            _ => 1.5,
         }
     }
     pub fn index(self) -> usize {
@@ -43,14 +83,35 @@ impl Kind {
     }
 }
 
-const GLASS: [u8; 3] = [42, 52, 64];
-const TYRE: [u8; 3] = [28, 28, 30];
-const TRIM: [u8; 3] = [40, 40, 44];
+/// Flight characteristics of a winged aircraft.
+pub struct Aero {
+    /// below this airspeed the wings stop carrying the plane, m/s
+    pub stall: f32,
+    /// airspeed at which the nose can be lifted for take-off, m/s
+    pub rotate: f32,
+    /// drag per airspeed squared (thrust = drag at the top speed)
+    pub drag: f32,
+    /// greatest bank angle, rad
+    pub bank: f32,
+    /// how much tighter than a real coordinated turn it turns
+    pub turn: f32,
+    /// pitch rate at full stick, rad/s
+    pub pitch_rate: f32,
+    /// from the centre to the nose (what flies into things first), m
+    pub nose: f32,
+}
+
+pub const GLASS: [u8; 3] = [42, 52, 64];
+pub const TYRE: [u8; 3] = [28, 28, 30];
+pub const TRIM: [u8; 3] = [40, 40, 44];
 
 /// Builds a vehicle model in local space: +x forward, y up, z right.
 pub fn build_model(kind: Kind, r: &Renderer) -> GpuMesh {
-    if kind == Kind::Plane {
-        return build_plane(r);
+    match kind {
+        Kind::Plane => return build_plane(r),
+        Kind::Jet => return aircraft::build_jet(r),
+        Kind::Saucer => return aircraft::build_saucer(r),
+        _ => {}
     }
     let s = kind.spec();
     let (l, w) = (s.length, s.width);
@@ -113,8 +174,11 @@ pub fn build_model(kind: Kind, r: &Renderer) -> GpuMesh {
 /// Additive light around a vehicle: headlight beams, tail-light glow on the road and
 /// underglow (the underglow is multiplied by the per-draw tint, black = off).
 pub fn build_glow(kind: Kind, r: &Renderer) -> GpuMesh {
-    if kind == Kind::Plane {
-        return build_plane_glow(r);
+    match kind {
+        Kind::Plane => return build_plane_glow(r),
+        Kind::Jet => return aircraft::build_jet_glow(r),
+        Kind::Saucer => return aircraft::build_saucer_glow(r),
+        _ => {}
     }
     let s = kind.spec();
     let (hl, hw) = (s.length * 0.5, s.width * 0.5);
@@ -193,14 +257,23 @@ pub fn build_propeller(r: &Renderer) -> GpuMesh {
     r.upload(&mb).unwrap()
 }
 
-/// Flat silhouette of the plane, drawn on the ground below it as a shadow.
-pub fn build_plane_shadow(r: &Renderer) -> GpuMesh {
+/// Colour of the shadows of aircraft on the ground.
+pub const SHADOW: [u8; 3] = [22, 18, 34];
+
+/// Flat silhouette of an aircraft, drawn on the ground below it as a shadow (None for cars).
+pub fn build_shadow(kind: Kind, r: &Renderer) -> Option<GpuMesh> {
     let mut mb = MeshBuilder::new();
-    let col = [22, 18, 34];
-    for (x0, x1, hw) in [(-4.5, 3.4, 0.6), (-0.45, 1.15, 5.2), (-4.6, -3.5, 1.9)] {
-        mb.flat_quad(Vec2::new(x0, -hw), Vec2::new(x1, -hw), Vec2::new(x1, hw), Vec2::new(x0, hw), 0.0, col);
+    match kind {
+        Kind::Plane => {
+            for (x0, x1, hw) in [(-4.5, 3.4, 0.6), (-0.45, 1.15, 5.2), (-4.6, -3.5, 1.9)] {
+                mb.flat_quad(Vec2::new(x0, -hw), Vec2::new(x1, -hw), Vec2::new(x1, hw), Vec2::new(x0, hw), 0.0, SHADOW);
+            }
+        }
+        Kind::Jet => aircraft::jet_shadow(&mut mb),
+        Kind::Saucer => aircraft::saucer_shadow(&mut mb),
+        _ => return None,
     }
-    r.upload(&mb).unwrap()
+    r.upload(&mb)
 }
 
 /// Halos around the navigation lights (tinted, so they stay on by day, dimmer).
@@ -257,11 +330,21 @@ pub struct Vehicle {
     pub ai: Option<Ai>,
     pub is_player: bool,
     pub parked_time: f32,
-    /// flight state (planes only)
+    /// flight state (aircraft only)
     pub flight: Option<Flight>,
+    /// held in a tractor beam this frame (no physics of its own)
+    pub lifted: bool,
 }
 
-/// Flight state of a plane.
+/// A vehicle beamed up into a flying saucer.
+#[derive(Clone, Copy)]
+pub struct Cargo {
+    pub kind: Kind,
+    pub color: [f32; 3],
+    pub glow: [f32; 3],
+}
+
+/// Flight state of an aircraft.
 #[derive(Default)]
 pub struct Flight {
     /// height of the wheels above the ground (or road) below, m
@@ -276,15 +359,29 @@ pub struct Flight {
     pub throttle: f32,
     /// extra sink rate when flying below the stall speed, m/s
     pub sink: f32,
-    /// propeller angle, rad
+    /// propeller angle (the spin of a saucer), rad
     pub prop: f32,
+    /// tractor beam strength 0..1 (saucers)
+    pub beam: f32,
+    /// what a saucer has beamed up
+    pub hold: Vec<Cargo>,
 }
 
 impl Flight {
-    /// Parks the plane on the ground, engine idle.
+    /// Parks the aircraft on the ground, engine idle (a saucer keeps its hold).
     pub fn ground(&mut self) {
-        *self = Flight { prop: self.prop, ..Default::default() };
+        *self = Flight { prop: self.prop, hold: std::mem::take(&mut self.hold), ..Default::default() };
     }
+}
+
+/// Controls of a flying saucer.
+pub struct HoverInput {
+    /// forward (+1) / back (-1)
+    pub forward: f32,
+    /// turn right (+1) / left (-1)
+    pub turn: f32,
+    /// up (+1) / down (-1)
+    pub lift: f32,
 }
 
 pub struct FlyInput {
@@ -312,11 +409,9 @@ pub enum FlyEvent {
 }
 
 const G: f32 = 9.81;
-/// below this airspeed the wings stop carrying the plane
-pub const STALL_SPEED: f32 = 22.0;
-/// airspeed at which the nose can be lifted for take-off
-const ROTATE_SPEED: f32 = 20.0;
 const CEILING: f32 = 900.0;
+/// top speed of a flying saucer, m/s
+pub const SAUCER_SPEED: f32 = 60.0;
 /// above this height the plane is clear of cars, people and walls (but not of the skyline)
 pub const AIRBORNE: f32 = 2.0;
 
@@ -366,6 +461,9 @@ pub fn random_color(kind: Kind) -> [f32; 3] {
     if kind == Kind::Bus {
         return [0.95, 0.80, 0.18];
     }
+    if kind == Kind::Saucer {
+        return [0.80, 0.82, 0.88];
+    }
     CAR_COLORS[gen_range(0, CAR_COLORS.len())]
 }
 
@@ -379,7 +477,7 @@ pub struct Input {
 impl Vehicle {
     /// A parked vehicle, not driven by anyone, standing at height `y`.
     pub fn new(kind: Kind, pos: Vec2, y: f32, heading: f32, color: [f32; 3], glow: [f32; 3]) -> Vehicle {
-        let plane = kind == Kind::Plane;
+        let plane = kind.flies();
         Vehicle {
             kind,
             pos,
@@ -396,6 +494,7 @@ impl Vehicle {
             is_player: false,
             parked_time: 0.0,
             flight: plane.then(Flight::default),
+            lifted: false,
         }
     }
 
@@ -414,6 +513,14 @@ impl Vehicle {
             None => self.tilt,
         };
         Mat4::from_rotation_translation(yaw * Quat::from_rotation_z(pitch) * Quat::from_rotation_x(roll), Vec3::new(self.pos.x, self.y + 0.36, self.pos.y))
+    }
+
+    /// Transform of the body and its lights: a saucer spins about its axis.
+    pub fn body_transform(&self) -> Mat4 {
+        match &self.flight {
+            Some(f) if self.kind == Kind::Saucer => self.transform() * Mat4::from_rotation_y(f.prop),
+            _ => self.transform(),
+        }
     }
 
     /// Keeps the wheels on what is below: the ground, a bridge or a ramp. Off an edge, the
@@ -525,31 +632,32 @@ impl Vehicle {
         impact
     }
 
-    /// Arcade flight model for planes: throttle, pitch and bank; turns follow the bank angle.
-    /// Below the stall speed the plane sinks and drops its nose.
+    /// Arcade flight model for planes and jets: throttle, pitch and bank; turns follow the bank
+    /// angle. Below the stall speed the plane sinks and drops its nose.
     pub fn fly(&mut self, inp: &FlyInput, dt: f32, world: &World) -> FlyEvent {
         let ground_here = world.ground_y(self.pos, self.y);
+        let aero = self.kind.aero();
         let Some(f) = self.flight.as_mut() else { return FlyEvent::None };
         let on_ground = self.y <= ground_here + 0.02;
         f.throttle = (f.throttle + inp.throttle * 0.5 * dt).clamp(0.0, 1.0);
-        let spin = if self.is_player { 14.0 + 50.0 * f.throttle } else { 0.0 };
+        let spin = if self.is_player && self.kind == Kind::Plane { 14.0 + 50.0 * f.throttle } else { 0.0 };
         f.prop = (f.prop + spin * dt) % std::f32::consts::TAU;
 
         // thrust, drag and gravity along the flight path
         let thrust = f.throttle * self.kind.spec().accel;
-        let mut drag = 0.0017 * f.speed * f.speed;
+        let mut drag = aero.drag * f.speed * f.speed;
         if on_ground {
             drag += 0.4 + if inp.brake { 7.0 } else { 0.0 };
         }
         f.speed = (f.speed + (thrust - drag - G * f.pitch.sin()) * dt).max(0.0);
 
-        let lift = (f.speed / STALL_SPEED).powi(2);
+        let lift = (f.speed / aero.stall).powi(2);
         if on_ground {
             // nose-wheel steering, less at speed
             self.heading += inp.roll * 1.1 * dt * (f.speed / 3.0).min(1.0) / (1.0 + f.speed * 0.08);
             f.roll -= f.roll.clamp(-2.0 * dt, 2.0 * dt);
             // lift the nose for take-off once fast enough
-            if inp.pitch > 0.0 && f.speed > ROTATE_SPEED {
+            if inp.pitch > 0.0 && f.speed > aero.rotate {
                 f.pitch += inp.pitch * 0.5 * dt;
             } else {
                 f.pitch -= 0.8 * dt;
@@ -557,11 +665,11 @@ impl Vehicle {
             f.pitch = f.pitch.clamp(0.0, 0.25);
             f.sink = 0.0;
         } else {
-            let authority = (f.speed / STALL_SPEED).clamp(0.25, 1.0);
-            f.pitch += inp.pitch * 1.0 * authority * dt;
+            let authority = (f.speed / aero.stall).clamp(0.25, 1.0);
+            f.pitch += inp.pitch * aero.pitch_rate * authority * dt;
             // bank towards the stick, level out when it is released
-            let rate = 1.6 * authority.max(0.5) * dt;
-            f.roll += (inp.roll * 1.05 - f.roll).clamp(-rate, rate);
+            let rate = 1.6 * aero.bank * authority.max(0.5) * dt;
+            f.roll += (inp.roll * aero.bank - f.roll).clamp(-rate, rate);
             if lift < 1.0 {
                 f.sink += G * (1.0 - lift) * dt;
                 f.pitch -= (1.0 - lift) * 0.9 * dt;
@@ -570,7 +678,7 @@ impl Vehicle {
             }
             f.pitch = f.pitch.clamp(-1.1, 1.1);
             // coordinated turn (a bit tighter than real) plus a touch of rudder
-            self.heading += (1.5 * G * f.roll.tan() / f.speed.max(15.0) + inp.roll * 0.12) * dt;
+            self.heading += (aero.turn * G * f.roll.tan() / f.speed.max(15.0) + inp.roll * 0.12) * dt;
         }
 
         let climb = f.speed * f.pitch.sin() - f.sink;
@@ -631,13 +739,84 @@ impl Vehicle {
             // higher up: anything taller than the plane in the way is a crash, and so is
             // the ground rising in front of it
             let Some(f) = self.flight.as_ref() else { return ev };
-            let nose = self.pos + fwd * 3.3;
+            let nose = self.pos + fwd * aero.nose;
             if [self.pos, nose].iter().any(|p| self.y + 0.6 < world.ground_y(*p, self.y) + world.skyline.at(*p)) {
                 return FlyEvent::Crash;
             }
             if f.alt < 3.0 && world.ground_y(self.pos + fwd * 8.0, self.y) > self.y + 1.0 {
                 return FlyEvent::Crash;
             }
+        }
+        ev
+    }
+
+    /// Flying saucer: hovers where it is left, moves along its heading with a little drift,
+    /// climbs and sinks straight up and down. It stops against buildings and settles on roofs.
+    pub fn hover(&mut self, inp: &HoverInput, dt: f32, world: &World) -> FlyEvent {
+        let player = self.is_player;
+        let Some(f) = self.flight.as_mut() else { return FlyEvent::None };
+        let was_down = f.alt <= 0.0;
+        f.throttle = if player { 1.0 } else { 0.0 };
+        f.prop = (f.prop + (if player { 1.3 } else { 0.0 }) * dt) % std::f32::consts::TAU;
+        let speed = self.vel.length();
+        self.heading += inp.turn * 1.8 / (1.0 + speed * 0.012) * dt;
+        let fwd = forward(self.heading);
+        let target = fwd * inp.forward * (if inp.forward < 0.0 { 0.4 } else { 1.0 }) * SAUCER_SPEED;
+        self.vel += (target - self.vel) * (1.0 - (-1.3 * dt).exp());
+        self.vy += (inp.lift * 16.0 - self.vy) * (1.0 - (-3.0 * dt).exp());
+        if was_down && self.vy <= 0.0 {
+            // standing on its legs
+            self.vel = Vec2::ZERO;
+            self.vy = 0.0;
+        }
+        // lean into the motion: nose down going forward, into the turn
+        let k = 1.0 - (-4.0 * dt).exp();
+        f.pitch += (-self.vel.dot(fwd) / SAUCER_SPEED * 0.16 - f.pitch) * k;
+        f.roll += (inp.turn * (speed / SAUCER_SPEED).min(1.0) * 0.22 - f.roll) * k;
+        f.speed = self.vel.length();
+
+        let (old_pos, old_y) = (self.pos, self.y);
+        self.pos += self.vel * dt;
+        self.y += self.vy * dt;
+        let g = world.ground_y(self.pos, self.y);
+        if self.y - g >= AIRBORNE {
+            let top_at = |p: Vec2| world.ground_y(p, old_y) + world.skyline.at(p);
+            let top = top_at(self.pos);
+            if self.y < top {
+                if old_y >= top - 0.05 {
+                    // came down onto a roof: rest on it
+                    self.y = top;
+                    self.vy = self.vy.max(0.0);
+                } else if top > top_at(old_pos) + 0.5 {
+                    // flew into the side of something taller
+                    self.pos = old_pos;
+                    self.vel = -self.vel * 0.2;
+                }
+            }
+        }
+        let g = world.ground_y(self.pos, self.y);
+        let Some(f) = self.flight.as_mut() else { return FlyEvent::None };
+        let mut ev = FlyEvent::None;
+        if self.y <= g || (was_down && self.vy <= 0.0) {
+            if !was_down {
+                ev = FlyEvent::Landed;
+            }
+            self.y = g;
+            self.vy = 0.0;
+            f.alt = 0.0;
+        } else {
+            f.alt = self.y - g;
+            if was_down {
+                ev = FlyEvent::TakeOff;
+            }
+        }
+        if f.alt >= CEILING {
+            self.y = g + CEILING;
+            f.alt = CEILING;
+            self.vy = self.vy.min(0.0);
+        }
+        if f.alt < AIRBORNE {
+            self.collide_world(world);
         }
         ev
     }

@@ -1,8 +1,10 @@
-//! The pause menu (Esc): Resume, Settings (render distance), Quit.
+//! The pause menu (Esc): Resume, Settings (render distance), Quit; and the aircraft menu (J),
+//! which picks what to spawn: the prop plane, the jet or the flying saucer.
 //! Works with the keyboard (arrows or W / S, Enter, Left / Right, Esc) and the mouse.
 
 use crate::hud::{self, Hud};
 use crate::settings::Settings;
+use crate::vehicle::{Kind, AIRCRAFT};
 use macroquad::prelude::*;
 
 /// What the game should do after the menu has handled this frame's input.
@@ -12,12 +14,16 @@ pub enum Action {
     /// the menu was closed: the game goes on
     Resume,
     Quit,
+    /// the menu was closed with an aircraft picked to appear in front of the player
+    Spawn(Kind),
 }
 
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
     Main,
     Settings,
+    /// pick an aircraft to spawn (a menu of its own, not reached from the main page)
+    Aircraft,
 }
 
 impl Page {
@@ -25,6 +31,7 @@ impl Page {
         match self {
             Page::Main => 3,
             Page::Settings => 2,
+            Page::Aircraft => AIRCRAFT.len() + 1,
         }
     }
 }
@@ -65,6 +72,13 @@ impl Menu {
         }
     }
 
+    /// Opens the aircraft menu, on the aircraft picked last time.
+    pub fn open_aircraft(&mut self) {
+        self.open = true;
+        let last = if self.page == Page::Aircraft { self.sel.min(AIRCRAFT.len() - 1) } else { 0 };
+        self.show(Page::Aircraft, last);
+    }
+
     fn box_rect(&self) -> Rect {
         let h = TITLE_H + self.page.rows() as f32 * ROW_H + FOOT_H;
         Rect::new(((screen_width() - BOX_W) * 0.5).round(), ((screen_height() - h) * 0.5).round(), BOX_W, h)
@@ -92,7 +106,7 @@ impl Menu {
             return Action::None;
         }
         if is_key_pressed(KeyCode::Escape) {
-            if self.page == Page::Main {
+            if matches!(self.page, Page::Main | Page::Aircraft) {
                 self.open = false;
                 return Action::Resume;
             }
@@ -117,6 +131,15 @@ impl Menu {
         }
         let activate = clicked || pressed(&[KeyCode::Enter, KeyCode::KpEnter, KeyCode::Space]);
         let step = pressed(&[KeyCode::Right, KeyCode::D]) as i32 - pressed(&[KeyCode::Left, KeyCode::A]) as i32;
+        if self.page == Page::Aircraft {
+            // the number keys pick an aircraft straight away
+            let digits = [KeyCode::Key1, KeyCode::Key2, KeyCode::Key3, KeyCode::Key4];
+            if let Some(k) = digits.iter().take(AIRCRAFT.len()).position(|k| is_key_pressed(*k)) {
+                self.sel = k;
+                self.open = false;
+                return Action::Spawn(AIRCRAFT[k]);
+            }
+        }
 
         match (self.page, self.sel) {
             (Page::Main, 0) if activate => {
@@ -143,6 +166,13 @@ impl Menu {
                 settings.save();
             }
             (Page::Settings, 1) if activate => self.show(Page::Main, 1),
+            (Page::Aircraft, k) if activate => {
+                self.open = false;
+                return match AIRCRAFT.get(k) {
+                    Some(kind) => Action::Spawn(*kind),
+                    None => Action::Resume,
+                };
+            }
             _ => {}
         }
         Action::None
@@ -158,7 +188,11 @@ impl Menu {
         draw_rectangle(b.x, b.y, b.w, b.h, Color::from_rgba(18, 6, 36, 235));
         hud::neon_rect(b.x, b.y, b.w, b.h, hud::PINK);
 
-        let title = if self.page == Page::Main { "Paused" } else { "Settings" };
+        let title = match self.page {
+            Page::Main => "Paused",
+            Page::Settings => "Settings",
+            Page::Aircraft => "Take to the sky",
+        };
         let tw = hud.measure_title(title, 56.0);
         hud.neon_title(title, b.x + (b.w - tw) * 0.5, b.y + 78.0, 56.0, hud::PINK);
 
@@ -176,10 +210,19 @@ impl Menu {
                 (Page::Main, _) => (["Resume", "Settings", "Quit"][i], None),
                 (Page::Settings, 0) => ("Render distance", Some(format!("<  {:.0} m  >", settings.render_distance))),
                 (Page::Settings, _) => ("Back", None),
+                (Page::Aircraft, k) => match AIRCRAFT.get(k) {
+                    Some(Kind::Saucer) => (Kind::Saucer.spec().name, Some("tractor beam".to_string())),
+                    Some(kind) => (kind.spec().name, Some(format!("{:.0} km/h", (kind.spec().max_speed * 0.36).round() * 10.0))),
+                    None => ("Cancel", None),
+                },
             };
             match value {
                 Some(v) => {
-                    hud.neon(label, r.x + 18.0, base, size, col);
+                    let label = match self.page {
+                        Page::Aircraft => format!("{}  {label}", i + 1),
+                        _ => label.to_string(),
+                    };
+                    hud.neon(&label, r.x + 18.0, base, size, col);
                     let w = hud.measure(&v, size);
                     let centre = r.right() - 16.0 - VALUE_W * 0.5;
                     hud.neon(&v, centre - w * 0.5, base, size, if selected { hud::PINK } else { hud::LAVENDER });
@@ -194,6 +237,7 @@ impl Menu {
         let hint = match self.page {
             Page::Settings => "Up / Down: select    Left / Right: change    Esc: back",
             Page::Main => "Up / Down: select    Enter: confirm    Esc: resume",
+            Page::Aircraft => "1-3 or Up / Down, Enter: spawn    Esc: cancel",
         };
         let size = 16.0;
         let w = hud.measure(hint, size);
