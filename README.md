@@ -143,26 +143,24 @@ cargo run --release --manifest-path tools/loading_art/Cargo.toml
 
 ## Code layout
 
-| File | Purpose |
+Each module starts with a comment saying what is in it and how it is divided.
+
+| Module | Purpose |
 |---|---|
+| `src/main.rs` | startup: loads the map data and the elevation, builds the world, starts the game |
+| `src/cli.rs` | command-line options (the debug flags below) |
+| `src/settings.rs` | the settings saved in `settings.json` |
 | `src/osm.rs` | loads Overpass JSON, projects lat/lon to local metres, assembles multipolygons |
 | `src/terrain.rs` | elevation model: loads the DEM, smooths it, levels the sea and lakes, builds the ground mesh |
-| `src/elevation.rs` | bridges and tunnels: finds crossings, solves the height of each road and railway, builds decks, piers, embankments and tunnel portals |
-| `src/geom.rs` | 2D geometry: triangulation (earcut), OBB, spatial hash grid |
-| `src/world.rs` | builds the city: road ribbons, pavements, land use, trees, the sea, collision walls, skyline for planes, road graph |
-| `src/buildings.rs` | generic buildings: style selection, facade styles, roofs, balconies, awnings, rooftop details |
-| `src/landmarks.rs` | hand-modelled landmarks (cathedral, town hall, chapel, amphitheatre, observation tower, churches) |
-| `src/mielno.rs` | the Mielno resort: zone and colour mood, restyled hotels, bungalows and kiosks, lamps and LED palms, the deptak, Ferris wheel, statues, billboards, arches and the beach |
-| `src/park.rs` | Park Książąt Pomorskich (fountains, sculptures, gazebo, lanterns, swans, old trees) and the Filharmonia Koszalińska |
-| `src/campus.rs` | Politechnika Koszalińska: the Śniadeckich, Kwiatkowskiego and Racławicka campuses, the sports hall, Hasior's "Płomienne ptaki" |
-| `src/props.rs` | street furniture, walls, piers, masts, boats, beach umbrellas, sea polygon from the coastline |
-| `src/daynight.rs` | day and night cycle: sun and moon path, sky palettes, colour grade and city lights by time of day |
-| `src/season.rs` | the calendar: date, sun declination, mean temperature, leaf, lawn and field colours through the year |
-| `src/weather.rs` | weather: changes with seasonal odds, clouds, rain, snow, fog, lightning, wet roads, snow cover and ice, grip |
-| `src/render.rs` | miniquad renderer: sky shader, static GPU chunks, frustum culling, sky-coloured fog, colour grading, procedural windows and neon, reflective materials, additive glow pass |
-| `src/vehicle.rs` | car and plane models, arcade driving and flight physics, AI traffic |
-| `src/hud.rs` | map overview texture plus vector map for close zoom, minimap, full map with street labels, text |
-| `src/main.rs` | game loop, input, camera, traffic spawning |
+| `src/geometry.rs` | 2D geometry: triangulation (earcut), OBB, spatial hash grid, smoothstep and angle helpers |
+| `src/parallel.rs` | runs world-building work on all cores |
+| `src/world/` | builds the city from the map: road ribbons and markings (`roads`, `ribbons`, `lines`), bridges and tunnels (`elevation`, `structures`), land use (`areas`), trees (`vegetation`), street lamps, the road graph for the traffic, the skyline for aircraft, street names and districts (`places`, `queries`), the 2D map (`map2d`) and the GPU chunks (`chunks`) |
+| `src/scenery/` | what stands in the world: generic `buildings` (styles, roofs, details), street furniture, walls, piers and boats (`props`), the hand-modelled `landmarks`, the `campus` of Politechnika Koszalińska, the `park` with the Filharmonia, the `mielno` resort; shared mesh `shapes` and `lettering` |
+| `src/environment/` | the sky and the climate: the day and night cycle (`daynight`), the calendar (`season`), and the `weather` (spells, lightning, its look on the sky and the light, rain and snow) |
+| `src/render/` | miniquad renderer: meshes, GPU chunks, frustum culling, shader uniforms, the precipitation pass; GLSL shaders in `src/render/shaders/` |
+| `src/vehicle/` | vehicles: kinds, ground contact and collisions; `car` (driving, AI traffic, models) and `aircraft` (flight, tractor beam, models) |
+| `src/game/` | the game loop: camera, input (`controls`), walking (`on_foot`), the player's and parked vehicles, traffic around the player, teleports, drawing the scene and the HUD (`scene`, `overlay`) |
+| `src/ui/` | the HUD (neon text, logo, fonts, text cache), the minimap and full map with street labels, the menus, the loading screen |
 | `tools/pbf2json` | separate tool: converts an `.osm.pbf` extract into the game's Overpass-style JSON |
 | `tools/dem` | separate tool: builds `assets/koszalin_dem.bin` from Terrain Tiles |
 | `tools/loading_art` | separate tool: builds the loading screen collage `assets/loading.png` from photos on Wikimedia Commons |

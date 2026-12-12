@@ -2,315 +2,369 @@
 //! (see `tools/dem`), lakes levelled, the sea at zero, and the ground mesh drawn from it.
 //!
 //! Everything is built on top of `height`: ground layers (land use, roads, water) are draped over
-//! it vertex by vertex, objects stand on it (see `render::Place`), and road and rail elevations
+//! it vertex by vertex, objects stand on it (see `render::Placement`), and road and rail elevations
 //! (`elevation`) are offsets above it. Without the file the world is flat at height 0.
 //!
 //! The grid is triangulated (each cell split along its main diagonal) and `height` interpolates
 //! on those triangles. Ground layers are cut along the same triangles (`conform`), so they lie
 //! exactly on the ground mesh, a constant step above it.
 
-use crate::{geom, par};
 use crate::osm::{self, MapData};
-use crate::render::{shade, GpuMesh, MeshBuilder, Renderer, MAT_TINT};
+use crate::render::{shade, GpuMesh, MeshBuilder, Renderer, MATERIAL_TINT};
+use crate::{geometry, parallel};
 use macroquad::math::{Vec2, Vec3};
 use std::sync::OnceLock;
 
 /// Grid spacing (m); the source data is about 22 m.
-const CELL: f32 = 20.0;
+const CELL_SIZE: f32 = 20.0;
 /// The ground mesh lies this far below `height`, so that the draped layers above it never dip
 /// into it between their vertices.
 pub const GROUND_SINK: f32 = 0.35;
 /// Ground colour where no land use covers it.
-const GROUND: [u8; 3] = [96, 128, 92];
+const GROUND_COLOR: [u8; 3] = [96, 128, 92];
 /// uv marker of draped ground layers (the shader adds tone variation to them, see `render`).
 pub const GROUND_UV: [f32; 2] = [0.0, -1.25];
 /// Land is kept at least this high (a hair above the sea, which is drawn at 0.19 m).
-const LAND_MIN: f32 = 0.3;
+const MIN_LAND_HEIGHT: f32 = 0.3;
+/// Passes of the blur that softens the survey's noise.
+const BLUR_PASSES: usize = 2;
+/// Lakes are levelled at a low point of their shore: this percentile of its heights.
+const LAKE_LEVEL_PERCENTILE: usize = 20;
+/// The highest point is kept per block of this many cells across (for `highest_near`).
+const BLOCK_CELLS: usize = 8;
 
 pub struct Terrain {
     origin: Vec2,
-    w: usize,
-    h: usize,
-    hts: Vec<f32>,
-    /// highest point per block of `BLOCK` x `BLOCK` cells
-    block_max: Vec<f32>,
-    bw: usize,
+    columns: usize,
+    rows: usize,
+    /// heights of the grid points, row by row
+    heights: Vec<f32>,
+    /// highest point per block of `BLOCK_CELLS` x `BLOCK_CELLS` cells
+    block_highest: Vec<f32>,
+    block_columns: usize,
 }
-
-const BLOCK: usize = 8;
 
 static TERRAIN: OnceLock<Terrain> = OnceLock::new();
 
-/// Ground height at `p` (world x, z), metres above sea level.
-pub fn height(p: Vec2) -> f32 {
-    TERRAIN.get().map(|t| t.at(p)).unwrap_or(0.0)
+/// Ground height at `point` (world x, z), metres above sea level.
+pub fn height(point: Vec2) -> f32 {
+    TERRAIN.get().map(|terrain| terrain.height_at(point)).unwrap_or(0.0)
 }
 
-/// Highest ground within about `r` of `p`.
-pub fn highest_near(p: Vec2, r: f32) -> f32 {
-    let Some(t) = TERRAIN.get() else { return 0.0 };
-    let block = CELL * BLOCK as f32;
-    let bh = t.block_max.len() / t.bw.max(1);
-    let (c0, c1) = (((p - r - t.origin) / block).floor(), ((p + r - t.origin) / block).floor());
-    let mut top = f32::MIN;
-    for z in (c0.y.max(0.0) as usize)..=(c1.y.max(0.0) as usize).min(bh.saturating_sub(1)) {
-        for x in (c0.x.max(0.0) as usize)..=(c1.x.max(0.0) as usize).min(t.bw.saturating_sub(1)) {
-            top = top.max(t.block_max[z * t.bw + x]);
+/// Highest ground within about `radius` of `point`.
+pub fn highest_near(point: Vec2, radius: f32) -> f32 {
+    let Some(terrain) = TERRAIN.get() else { return 0.0 };
+    let block_size = CELL_SIZE * BLOCK_CELLS as f32;
+    let block_rows = terrain.block_highest.len() / terrain.block_columns.max(1);
+    let first_block = ((point - radius - terrain.origin) / block_size).floor();
+    let last_block = ((point + radius - terrain.origin) / block_size).floor();
+    let mut highest = f32::MIN;
+    for row in (first_block.y.max(0.0) as usize)..=(last_block.y.max(0.0) as usize).min(block_rows.saturating_sub(1)) {
+        for column in (first_block.x.max(0.0) as usize)..=(last_block.x.max(0.0) as usize).min(terrain.block_columns.saturating_sub(1)) {
+            highest = highest.max(terrain.block_highest[row * terrain.block_columns + column]);
         }
     }
-    if top == f32::MIN { t.at(p) } else { top }
+    if highest == f32::MIN { terrain.height_at(point) } else { highest }
 }
 
 impl Terrain {
-    fn at(&self, p: Vec2) -> f32 {
-        let c = (p - self.origin) / CELL;
-        let cx = c.x.clamp(0.0, (self.w - 1) as f32 - 1e-3);
-        let cz = c.y.clamp(0.0, (self.h - 1) as f32 - 1e-3);
-        let (i, j) = (cx as usize, cz as usize);
-        let (fx, fz) = (cx - i as f32, cz - j as f32);
-        let k = j * self.w + i;
-        let (h00, h10, h01, h11) = (self.hts[k], self.hts[k + 1], self.hts[k + self.w], self.hts[k + self.w + 1]);
-        // triangles (00, 10, 11) and (00, 11, 01)
-        if fx >= fz {
-            h00 + (h10 - h00) * fx + (h11 - h10) * fz
+    fn height_at(&self, point: Vec2) -> f32 {
+        let cell = (point - self.origin) / CELL_SIZE;
+        // (just inside the last cell, so that its far corners exist)
+        let column_position = cell.x.clamp(0.0, (self.columns - 1) as f32 - 1e-3);
+        let row_position = cell.y.clamp(0.0, (self.rows - 1) as f32 - 1e-3);
+        let (column, row) = (column_position as usize, row_position as usize);
+        let (across, down) = (column_position - column as f32, row_position - row as f32);
+        let index = row * self.columns + column;
+        let top_left = self.heights[index];
+        let top_right = self.heights[index + 1];
+        let bottom_left = self.heights[index + self.columns];
+        let bottom_right = self.heights[index + self.columns + 1];
+        // triangles (top left, top right, bottom right) and (top left, bottom right, bottom left)
+        if across >= down {
+            top_left + (top_right - top_left) * across + (bottom_right - top_right) * down
         } else {
-            h00 + (h11 - h01) * fx + (h01 - h00) * fz
+            top_left + (bottom_right - bottom_left) * across + (bottom_left - top_left) * down
         }
     }
 
-    fn vertex(&self, i: usize, j: usize) -> Vec2 {
-        self.origin + Vec2::new(i as f32, j as f32) * CELL
+    /// World position of a grid point.
+    fn grid_point(&self, column: usize, row: usize) -> Vec2 {
+        self.origin + Vec2::new(column as f32, row as f32) * CELL_SIZE
+    }
+
+    /// The range of grid points (columns, rows) inside the box `low`..`high`, or None if it lies
+    /// off the grid.
+    fn grid_points_within(&self, low: Vec2, high: Vec2) -> Option<((usize, usize), (usize, usize))> {
+        let first_column = ((low.x - self.origin.x) / CELL_SIZE).ceil().max(0.0) as usize;
+        let first_row = ((low.y - self.origin.y) / CELL_SIZE).ceil().max(0.0) as usize;
+        let last_column = ((high.x - self.origin.x) / CELL_SIZE).floor().min((self.columns - 1) as f32);
+        let last_row = ((high.y - self.origin.y) / CELL_SIZE).floor().min((self.rows - 1) as f32);
+        if last_column < 0.0 || last_row < 0.0 {
+            return None;
+        }
+        Some(((first_column, last_column as usize), (first_row, last_row as usize)))
     }
 }
+
+/// The elevation file as stored by `tools/dem`: `KDEM`, then u32 version, zoom, first pixel x
+/// and y, width and height, then the heights as i16 decimetres, row by row (little endian).
+const DEM_MAGIC: &[u8; 4] = b"KDEM";
+const DEM_HEADER_BYTES: usize = 28;
+const DEM_HEIGHT_UNIT: f32 = 0.1;
+/// Web Mercator tiles are this many pixels across.
+const TILE_PIXELS: f64 = 256.0;
 
 /// The elevation tiles as stored by `tools/dem`: Web Mercator pixels at one zoom.
 struct Dem {
     zoom: u32,
-    x0: f64,
-    y0: f64,
-    w: usize,
-    h: usize,
-    hts: Vec<f32>,
+    first_pixel_x: f64,
+    first_pixel_y: f64,
+    columns: usize,
+    rows: usize,
+    heights: Vec<f32>,
 }
 
 impl Dem {
     fn read(path: &str) -> Result<Dem, String> {
-        let b = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
-        if b.len() < 28 || &b[0..4] != b"KDEM" {
+        let bytes = std::fs::read(path).map_err(|error| format!("{path}: {error}"))?;
+        if bytes.len() < DEM_HEADER_BYTES || &bytes[0..4] != DEM_MAGIC {
             return Err(format!("{path}: not an elevation file"));
         }
-        let u = |k: usize| u32::from_le_bytes([b[4 + k * 4], b[5 + k * 4], b[6 + k * 4], b[7 + k * 4]]);
-        let (zoom, x0, y0, w, h) = (u(1), u(2), u(3), u(4) as usize, u(5) as usize);
-        if b.len() < 28 + w * h * 2 {
+        // the header's u32 fields after the magic: 0 version, 1 zoom, 2 x, 3 y, 4 width, 5 height
+        let field = |index: usize| {
+            let start = DEM_MAGIC.len() + index * 4;
+            u32::from_le_bytes([bytes[start], bytes[start + 1], bytes[start + 2], bytes[start + 3]])
+        };
+        let (zoom, first_pixel_x, first_pixel_y, columns, rows) = (field(1), field(2), field(3), field(4) as usize, field(5) as usize);
+        let data_end = DEM_HEADER_BYTES + columns * rows * 2;
+        if bytes.len() < data_end {
             return Err(format!("{path}: truncated"));
         }
-        let hts = b[28..28 + w * h * 2].as_chunks::<2>().0.iter().map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 * 0.1).collect();
-        Ok(Dem { zoom, x0: x0 as f64, y0: y0 as f64, w, h, hts })
+        let heights = bytes[DEM_HEADER_BYTES..data_end].as_chunks::<2>().0.iter().map(|pair| i16::from_le_bytes(*pair) as f32 * DEM_HEIGHT_UNIT).collect();
+        Ok(Dem { zoom, first_pixel_x: first_pixel_x as f64, first_pixel_y: first_pixel_y as f64, columns, rows, heights })
     }
 
-    fn pixel(&self, lat: f64, lon: f64) -> (f64, f64) {
-        let n = 256.0 * (1u64 << self.zoom) as f64;
-        let r = lat.to_radians();
-        let x = (lon + 180.0) / 360.0 * n;
-        let y = (1.0 - (r.tan() + 1.0 / r.cos()).ln() / std::f64::consts::PI) / 2.0 * n;
-        // sample (i, j) is the centre of pixel (x0 + i, y0 + j)
-        (x - self.x0 - 0.5, y - self.y0 - 0.5)
+    /// The size of the Web Mercator world in pixels at the file's zoom.
+    fn world_pixels(&self) -> f64 {
+        TILE_PIXELS * (1u64 << self.zoom) as f64
     }
 
-    fn sample(&self, lat: f64, lon: f64) -> f32 {
-        let (x, y) = self.pixel(lat, lon);
-        let x = x.clamp(0.0, (self.w - 1) as f64 - 1e-6);
-        let y = y.clamp(0.0, (self.h - 1) as f64 - 1e-6);
-        let (i, j) = (x as usize, y as usize);
-        let (fx, fy) = ((x - i as f64) as f32, (y - j as f64) as f32);
-        let k = j * self.w + i;
-        let top = self.hts[k] + (self.hts[k + 1] - self.hts[k]) * fx;
-        let bot = self.hts[k + self.w] + (self.hts[k + self.w + 1] - self.hts[k + self.w]) * fx;
-        top + (bot - top) * fy
+    /// Position of a place in the grid of samples (fractional column and row).
+    fn sample_position(&self, latitude: f64, longitude: f64) -> (f64, f64) {
+        let world_pixels = self.world_pixels();
+        let latitude_radians = latitude.to_radians();
+        let x = (longitude + 180.0) / 360.0 * world_pixels;
+        let y = (1.0 - (latitude_radians.tan() + 1.0 / latitude_radians.cos()).ln() / std::f64::consts::PI) / 2.0 * world_pixels;
+        // sample (column, row) is the centre of pixel (first_pixel_x + column, first_pixel_y + row)
+        (x - self.first_pixel_x - 0.5, y - self.first_pixel_y - 0.5)
+    }
+
+    /// The height at a place, interpolated between the samples.
+    fn sample(&self, latitude: f64, longitude: f64) -> f32 {
+        let (x, y) = self.sample_position(latitude, longitude);
+        let x = x.clamp(0.0, (self.columns - 1) as f64 - 1e-6);
+        let y = y.clamp(0.0, (self.rows - 1) as f64 - 1e-6);
+        let (column, row) = (x as usize, y as usize);
+        let (across, down) = ((x - column as f64) as f32, (y - row as f64) as f32);
+        let index = row * self.columns + column;
+        let top = self.heights[index] + (self.heights[index + 1] - self.heights[index]) * across;
+        let bottom = self.heights[index + self.columns] + (self.heights[index + self.columns + 1] - self.heights[index + self.columns]) * across;
+        top + (bottom - top) * down
     }
 
     /// World-space corners (min, max) of the covered area.
     fn extent(&self) -> (Vec2, Vec2) {
-        let n = 256.0 * (1u64 << self.zoom) as f64;
-        let lon = |x: f64| x / n * 360.0 - 180.0;
-        let lat = |y: f64| (std::f64::consts::PI * (1.0 - 2.0 * y / n)).sinh().atan().to_degrees();
-        let a = osm::project(lat(self.y0), lon(self.x0));
-        let b = osm::project(lat(self.y0 + self.h as f64), lon(self.x0 + self.w as f64));
-        (a.min(b), a.max(b))
+        let world_pixels = self.world_pixels();
+        let longitude = |x: f64| x / world_pixels * 360.0 - 180.0;
+        let latitude = |y: f64| (std::f64::consts::PI * (1.0 - 2.0 * y / world_pixels)).sinh().atan().to_degrees();
+        let first_corner = osm::project(latitude(self.first_pixel_y), longitude(self.first_pixel_x));
+        let last_corner = osm::project(latitude(self.first_pixel_y + self.rows as f64), longitude(self.first_pixel_x + self.columns as f64));
+        (first_corner.min(last_corner), first_corner.max(last_corner))
     }
 }
 
 fn is_water(tags: &osm::Tags) -> bool {
-    let g = |k: &str| tags.get(k).map(|s| s.as_str());
-    g("natural") == Some("water") || matches!(g("landuse"), Some("reservoir" | "basin")) || g("waterway") == Some("riverbank")
+    let tag = |key: &str| tags.get(key).map(|value| value.as_str());
+    tag("natural") == Some("water") || matches!(tag("landuse"), Some("reservoir" | "basin")) || tag("waterway") == Some("riverbank")
+}
+
+/// Rivers and streams keep their slope (they are not levelled like lakes).
+fn is_flowing_water(tags: &osm::Tags) -> bool {
+    matches!(tags.get("water").map(|value| value.as_str()), Some("river" | "stream" | "canal" | "ditch" | "drain" | "stream_pool")) || tags.contains_key("waterway")
 }
 
 /// Loads the elevation file next to the map and sets up `height`. The sea (`sea` triangles)
 /// is put at 0 and every lake gets a level surface.
 pub fn init(path: &str, data: &MapData, sea: &[[Vec2; 3]]) -> Result<(), String> {
     let dem = Dem::read(path)?;
-    let (lo, hi) = dem.extent();
-    let origin = (lo / CELL).floor() * CELL;
-    let (w, h) = (((hi.x - origin.x) / CELL).ceil() as usize + 1, ((hi.y - origin.y) / CELL).ceil() as usize + 1);
-    let rows = par::map_ranges(h, |rows| {
-        rows.flat_map(|j| (0..w).map(move |i| origin + Vec2::new(i as f32, j as f32) * CELL))
-            .map(|p| {
-                let (lat, lon) = osm::unproject(p);
-                dem.sample(lat, lon)
+    let (low, high) = dem.extent();
+    let origin = (low / CELL_SIZE).floor() * CELL_SIZE;
+    let columns = ((high.x - origin.x) / CELL_SIZE).ceil() as usize + 1;
+    let rows = ((high.y - origin.y) / CELL_SIZE).ceil() as usize + 1;
+    let row_heights = parallel::map_ranges(rows, |row_range| {
+        row_range
+            .flat_map(|row| (0..columns).map(move |column| origin + Vec2::new(column as f32, row as f32) * CELL_SIZE))
+            .map(|point| {
+                let (latitude, longitude) = osm::unproject(point);
+                dem.sample(latitude, longitude)
             })
             .collect::<Vec<f32>>()
     });
-    let mut hts = rows.concat();
+    let mut heights = row_heights.concat();
     // soften the survey's noise (the radar data catches some roofs and treetops)
-    for _ in 0..2 {
-        blur(&mut hts, w, h);
+    for _ in 0..BLUR_PASSES {
+        blur(&mut heights, columns, rows);
     }
-    let mut t = Terrain { origin, w, h, hts, block_max: Vec::new(), bw: 0 };
+    let mut terrain = Terrain { origin, columns, rows, heights, block_highest: Vec::new(), block_columns: 0 };
 
     // the sea at 0, land a little above it
-    let mut sea_mask = vec![false; w * h];
-    for tri in sea {
-        raster_triangle(&t, tri, |k| sea_mask[k] = true);
+    let mut in_sea = vec![false; columns * rows];
+    for triangle in sea {
+        raster_triangle(&terrain, triangle, |index| in_sea[index] = true);
     }
-    for (k, v) in t.hts.iter_mut().enumerate() {
-        *v = if sea_mask[k] { 0.0 } else { v.max(LAND_MIN) };
-    }
-
-    // lakes and ponds: level at a low point of the shore (rivers keep their slope)
-    for a in data.areas.iter().filter(|a| is_water(&a.tags)) {
-        let flowing = matches!(a.tags.get("water").map(|s| s.as_str()), Some("river" | "stream" | "canal" | "ditch" | "drain" | "stream_pool"))
-            || a.tags.contains_key("waterway");
-        if flowing {
-            continue;
-        }
-        let outer = geom::open_ring(&a.outer);
-        if outer.len() < 3 {
-            continue;
-        }
-        let mut shore: Vec<f32> = Vec::new();
-        for k in 0..outer.len() {
-            let (p, q) = (outer[k], outer[(k + 1) % outer.len()]);
-            let n = (p.distance(q) / CELL).ceil().max(1.0) as usize;
-            for s in 0..n {
-                shore.push(t.at(p.lerp(q, s as f32 / n as f32)));
-            }
-        }
-        shore.sort_by(|a, b| a.total_cmp(b));
-        let level = shore[shore.len() / 5];
-        let holes: Vec<Vec<Vec2>> = a.holes.iter().map(|h| geom::open_ring(h)).collect();
-        let (blo, bhi) = geom::bounds(&outer);
-        let (i0, j0) = (((blo.x - origin.x) / CELL).ceil().max(0.0) as usize, ((blo.y - origin.y) / CELL).ceil().max(0.0) as usize);
-        let (i1, j1) = (((bhi.x - origin.x) / CELL).floor().min((w - 1) as f32), ((bhi.y - origin.y) / CELL).floor().min((h - 1) as f32));
-        if i1 < 0.0 || j1 < 0.0 {
-            continue;
-        }
-        for j in j0..=j1 as usize {
-            for i in i0..=i1 as usize {
-                let p = t.vertex(i, j);
-                if geom::point_in_polygon(p, &outer) && !holes.iter().any(|hl| hl.len() >= 3 && geom::point_in_polygon(p, hl)) {
-                    t.hts[j * w + i] = level;
-                }
-            }
-        }
+    for (index, height) in terrain.heights.iter_mut().enumerate() {
+        *height = if in_sea[index] { 0.0 } else { height.max(MIN_LAND_HEIGHT) };
     }
 
-    let bw = w.div_ceil(BLOCK);
-    let bh = h.div_ceil(BLOCK);
-    let mut block_max = vec![f32::MIN; bw * bh];
-    for j in 0..h {
-        for i in 0..w {
-            let b = &mut block_max[(j / BLOCK) * bw + i / BLOCK];
-            *b = b.max(t.hts[j * w + i]);
+    for lake in data.areas.iter().filter(|area| is_water(&area.tags) && !is_flowing_water(&area.tags)) {
+        level_lake(&mut terrain, &lake.outer, &lake.holes);
+    }
+
+    let block_columns = columns.div_ceil(BLOCK_CELLS);
+    let block_rows = rows.div_ceil(BLOCK_CELLS);
+    let mut block_highest = vec![f32::MIN; block_columns * block_rows];
+    for row in 0..rows {
+        for column in 0..columns {
+            let highest = &mut block_highest[(row / BLOCK_CELLS) * block_columns + column / BLOCK_CELLS];
+            *highest = highest.max(terrain.heights[row * columns + column]);
         }
     }
-    t.block_max = block_max;
-    t.bw = bw;
-    let (min, max) = t.hts.iter().fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(*v), b.max(*v)));
-    println!("terrain {w} x {h} cells of {CELL} m, {min:.0}..{max:.0} m");
-    TERRAIN.set(t).map_err(|_| "terrain already loaded".to_string())
+    terrain.block_highest = block_highest;
+    terrain.block_columns = block_columns;
+    let (lowest, highest) = terrain.heights.iter().fold((f32::MAX, f32::MIN), |(lowest, highest), height| (lowest.min(*height), highest.max(*height)));
+    println!("terrain {columns} x {rows} cells of {CELL_SIZE} m, {lowest:.0}..{highest:.0} m");
+    TERRAIN.set(terrain).map_err(|_| "terrain already loaded".to_string())
+}
+
+/// Gives a lake or pond a level surface at a low point of its shore.
+fn level_lake(terrain: &mut Terrain, outer: &[Vec2], holes: &[Vec<Vec2>]) {
+    let outer = geometry::open_ring(outer);
+    if outer.len() < 3 {
+        return;
+    }
+    let mut shore: Vec<f32> = Vec::new();
+    for index in 0..outer.len() {
+        let (start, end) = (outer[index], outer[(index + 1) % outer.len()]);
+        let steps = (start.distance(end) / CELL_SIZE).ceil().max(1.0) as usize;
+        for step in 0..steps {
+            shore.push(terrain.height_at(start.lerp(end, step as f32 / steps as f32)));
+        }
+    }
+    shore.sort_by(|first, second| first.total_cmp(second));
+    let level = shore[shore.len() * LAKE_LEVEL_PERCENTILE / 100];
+    let holes: Vec<Vec<Vec2>> = holes.iter().map(|hole| geometry::open_ring(hole)).collect();
+    let (low, high) = geometry::bounds(&outer);
+    let Some(((first_column, last_column), (first_row, last_row))) = terrain.grid_points_within(low, high) else { return };
+    for row in first_row..=last_row {
+        for column in first_column..=last_column {
+            let point = terrain.grid_point(column, row);
+            let in_island = |point: Vec2| holes.iter().any(|hole| hole.len() >= 3 && geometry::point_in_polygon(point, hole));
+            if geometry::point_in_polygon(point, &outer) && !in_island(point) {
+                terrain.heights[row * terrain.columns + column] = level;
+            }
+        }
+    }
 }
 
 /// Cuts a triangle into convex pieces over each of which the ground is a single plane, and hands
 /// them to `emit` (corners in the same winding). A layer draped over these pieces, each corner at
 /// `height` plus a constant, lies exactly on the ground: flat pieces spanning several cells would
 /// bridge its folds, floating above the valleys and sinking into the ridges.
-pub fn conform(tri: [Vec2; 3], emit: &mut dyn FnMut(&[Vec2])) {
+pub fn conform(triangle: [Vec2; 3], emit: &mut dyn FnMut(&[Vec2])) {
     match TERRAIN.get() {
-        Some(t) => t.conform(tri, emit, 0),
-        None => emit(&tri),
+        Some(terrain) => terrain.conform(triangle, emit, 0),
+        None => emit(&triangle),
     }
 }
 
 /// How far the ground may bend under a piece left whole (m).
-const PLANAR_TOL: f32 = 0.02;
+const PLANAR_TOLERANCE: f32 = 0.02;
+/// Triangles larger than this many cells across are halved (so that their flat parts can stay
+/// whole), at most this many times.
+const LARGE_TRIANGLE_CELLS: f32 = 6.0;
+const MAX_HALVINGS: u32 = 16;
+/// Pieces smaller than this (twice the area, m²) are dropped.
+const MIN_PIECE_AREA: f32 = 1e-4;
+/// Checking more grid points than this under a triangle is not worth it: it is cut instead.
+const MAX_GRID_POINTS_CHECKED: usize = 4096;
 
 impl Terrain {
-    fn conform(&self, tri: [Vec2; 3], emit: &mut dyn FnMut(&[Vec2]), depth: u32) {
-        if self.planar_under(&tri) {
-            emit(&tri);
+    fn conform(&self, triangle: [Vec2; 3], emit: &mut dyn FnMut(&[Vec2]), halvings: u32) {
+        if self.planar_under(&triangle) {
+            emit(&triangle);
             return;
         }
-        let (lo, hi) = (tri[0].min(tri[1]).min(tri[2]), tri[0].max(tri[1]).max(tri[2]));
-        if depth < 16 && (hi - lo).max_element() > 6.0 * CELL {
+        let (low, high) = (triangle[0].min(triangle[1]).min(triangle[2]), triangle[0].max(triangle[1]).max(triangle[2]));
+        if halvings < MAX_HALVINGS && (high - low).max_element() > LARGE_TRIANGLE_CELLS * CELL_SIZE {
             // large: halve along the longest edge, so the flat parts can stay whole
-            let k = (0..3).max_by(|&a, &b| {
-                let la = tri[a].distance_squared(tri[(a + 1) % 3]);
-                let lb = tri[b].distance_squared(tri[(b + 1) % 3]);
-                la.total_cmp(&lb)
-            });
-            let k = k.unwrap_or(0);
-            let (a, b, c) = (tri[k], tri[(k + 1) % 3], tri[(k + 2) % 3]);
-            let m = (a + b) * 0.5;
-            self.conform([a, m, c], emit, depth + 1);
-            self.conform([m, b, c], emit, depth + 1);
+            let edge_length = |corner: usize| triangle[corner].distance_squared(triangle[(corner + 1) % 3]);
+            let longest = (0..3).max_by(|&first, &second| edge_length(first).total_cmp(&edge_length(second))).unwrap_or(0);
+            let (start, end, opposite) = (triangle[longest], triangle[(longest + 1) % 3], triangle[(longest + 2) % 3]);
+            let middle = (start + end) * 0.5;
+            self.conform([start, middle, opposite], emit, halvings + 1);
+            self.conform([middle, end, opposite], emit, halvings + 1);
             return;
         }
         // cut along the grid lines and the cells' diagonals (x - z = const in cell units)
-        let fams: [fn(Vec2) -> f32; 3] = [|q| q.x, |q| q.y, |q| q.x - q.y];
-        let mut polys = vec![tri.iter().map(|p| (*p - self.origin) / CELL).collect::<Vec<_>>()];
-        for f in fams {
-            let mut next = Vec::with_capacity(polys.len() * 2);
-            for poly in polys {
-                slice(poly, f, &mut next);
+        let cut_lines: [fn(Vec2) -> f32; 3] = [|point| point.x, |point| point.y, |point| point.x - point.y];
+        let mut pieces = vec![triangle.iter().map(|corner| (*corner - self.origin) / CELL_SIZE).collect::<Vec<_>>()];
+        for level_of in cut_lines {
+            let mut cut_pieces = Vec::with_capacity(pieces.len() * 2);
+            for piece in pieces {
+                slice(piece, level_of, &mut cut_pieces);
             }
-            polys = next;
+            pieces = cut_pieces;
         }
-        let mut world = Vec::with_capacity(8);
-        for poly in polys {
+        let mut world_piece = Vec::with_capacity(8);
+        for piece in pieces {
             // twice the area (m²), taken about a corner: with world coordinates in the
             // thousands the products would lose whole square metres and drop real pieces
-            let o = poly[0];
-            let area: f32 = poly.windows(2).skip(1).map(|w| (w[0] - o).perp_dot(w[1] - o)).sum::<f32>() * CELL * CELL;
-            if area.abs() > 1e-4 {
-                world.clear();
-                world.extend(poly.iter().map(|q| *q * CELL + self.origin));
-                emit(&world);
+            let first = piece[0];
+            let area: f32 = piece.windows(2).skip(1).map(|edge| (edge[0] - first).perp_dot(edge[1] - first)).sum::<f32>() * CELL_SIZE * CELL_SIZE;
+            if area.abs() > MIN_PIECE_AREA {
+                world_piece.clear();
+                world_piece.extend(piece.iter().map(|corner| *corner * CELL_SIZE + self.origin));
+                emit(&world_piece);
             }
         }
     }
 
     /// Is the ground under (and around) the triangle one plane through its corners?
-    fn planar_under(&self, tri: &[Vec2; 3]) -> bool {
-        let h = tri.map(|p| self.at(p));
-        let (e1, e2) = (tri[1] - tri[0], tri[2] - tri[0]);
-        let det = e1.perp_dot(e2);
-        if det.abs() < 1e-6 {
+    fn planar_under(&self, triangle: &[Vec2; 3]) -> bool {
+        let corner_heights = triangle.map(|corner| self.height_at(corner));
+        let (first_edge, second_edge) = (triangle[1] - triangle[0], triangle[2] - triangle[0]);
+        let determinant = first_edge.perp_dot(second_edge);
+        if determinant.abs() < 1e-6 {
             return true; // degenerate: nothing to show
         }
-        // gradient g with g.e1 = dh1 and g.e2 = dh2
-        let (d1, d2) = (h[1] - h[0], h[2] - h[0]);
-        let g = Vec2::new(d1 * e2.y - d2 * e1.y, e1.x * d2 - e2.x * d1) / det;
-        let (lo, hi) = (tri[0].min(tri[1]).min(tri[2]), tri[0].max(tri[1]).max(tri[2]));
-        let (c0, c1) = (((lo - self.origin) / CELL).floor(), ((hi - self.origin) / CELL).ceil());
-        let (i0, j0) = (c0.x.max(0.0) as usize, c0.y.max(0.0) as usize);
-        let (i1, j1) = ((c1.x.max(0.0) as usize).min(self.w - 1), (c1.y.max(0.0) as usize).min(self.h - 1));
-        if (i1 + 1 - i0.min(i1 + 1)) * (j1 + 1 - j0.min(j1 + 1)) > 4096 {
+        // the gradient with gradient . first_edge = rise along it, and the same for the second
+        let (first_rise, second_rise) = (corner_heights[1] - corner_heights[0], corner_heights[2] - corner_heights[0]);
+        let gradient = Vec2::new(first_rise * second_edge.y - second_rise * first_edge.y, first_edge.x * second_rise - second_edge.x * first_rise) / determinant;
+        let (low, high) = (triangle[0].min(triangle[1]).min(triangle[2]), triangle[0].max(triangle[1]).max(triangle[2]));
+        let (first_cell, last_cell) = (((low - self.origin) / CELL_SIZE).floor(), ((high - self.origin) / CELL_SIZE).ceil());
+        let (first_column, first_row) = (first_cell.x.max(0.0) as usize, first_cell.y.max(0.0) as usize);
+        let (last_column, last_row) = ((last_cell.x.max(0.0) as usize).min(self.columns - 1), (last_cell.y.max(0.0) as usize).min(self.rows - 1));
+        let column_count = last_column + 1 - first_column.min(last_column + 1);
+        let row_count = last_row + 1 - first_row.min(last_row + 1);
+        if column_count * row_count > MAX_GRID_POINTS_CHECKED {
             return false;
         }
-        for j in j0..=j1 {
-            for i in i0..=i1 {
-                let p = self.vertex(i, j);
-                if (self.hts[j * self.w + i] - (h[0] + g.dot(p - tri[0]))).abs() > PLANAR_TOL {
+        for row in first_row..=last_row {
+            for column in first_column..=last_column {
+                let point = self.grid_point(column, row);
+                let plane_height = corner_heights[0] + gradient.dot(point - triangle[0]);
+                if (self.heights[row * self.columns + column] - plane_height).abs() > PLANAR_TOLERANCE {
                     return false;
                 }
             }
@@ -319,82 +373,79 @@ impl Terrain {
     }
 }
 
-/// Cuts a convex polygon along every integer level of `f` it spans.
-fn slice(poly: Vec<Vec2>, f: fn(Vec2) -> f32, out: &mut Vec<Vec<Vec2>>) {
-    let (mut lo, mut hi) = (f32::MAX, f32::MIN);
-    for q in &poly {
-        lo = lo.min(f(*q));
-        hi = hi.max(f(*q));
+/// Cuts a convex polygon along every integer level of `level_of` it spans.
+fn slice(polygon: Vec<Vec2>, level_of: fn(Vec2) -> f32, pieces: &mut Vec<Vec<Vec2>>) {
+    let (mut lowest, mut highest) = (f32::MAX, f32::MIN);
+    for corner in &polygon {
+        lowest = lowest.min(level_of(*corner));
+        highest = highest.max(level_of(*corner));
     }
-    let (k0, k1) = (lo.floor() as i64 + 1, hi.ceil() as i64 - 1);
-    let mut rest = poly;
-    for k in k0..=k1 {
-        let k = k as f32;
+    let (first_cut, last_cut) = (lowest.floor() as i64 + 1, highest.ceil() as i64 - 1);
+    let mut rest = polygon;
+    for cut in first_cut..=last_cut {
+        let cut = cut as f32;
         let (mut below, mut above) = (Vec::with_capacity(rest.len() + 1), Vec::with_capacity(rest.len() + 1));
-        for e in 0..rest.len() {
-            let (a, b) = (rest[e], rest[(e + 1) % rest.len()]);
-            let (da, db) = (f(a) - k, f(b) - k);
-            if da <= 0.0 {
-                below.push(a);
+        for edge in 0..rest.len() {
+            let (start, end) = (rest[edge], rest[(edge + 1) % rest.len()]);
+            let (start_level, end_level) = (level_of(start) - cut, level_of(end) - cut);
+            if start_level <= 0.0 {
+                below.push(start);
             }
-            if da >= 0.0 {
-                above.push(a);
+            if start_level >= 0.0 {
+                above.push(start);
             }
-            if (da < 0.0 && db > 0.0) || (da > 0.0 && db < 0.0) {
-                let x = a.lerp(b, da / (da - db));
-                below.push(x);
-                above.push(x);
+            if (start_level < 0.0 && end_level > 0.0) || (start_level > 0.0 && end_level < 0.0) {
+                let crossing = start.lerp(end, start_level / (start_level - end_level));
+                below.push(crossing);
+                above.push(crossing);
             }
         }
         if below.len() >= 3 {
-            out.push(below);
+            pieces.push(below);
         }
         rest = above;
         if rest.len() < 3 {
             return;
         }
     }
-    out.push(rest);
+    pieces.push(rest);
 }
 
-/// One pass of a 3 x 3 binomial filter.
-fn blur(v: &mut [f32], w: usize, h: usize) {
-    let mut tmp = v.to_vec();
-    for j in 0..h {
-        for i in 0..w {
-            let l = v[j * w + i.saturating_sub(1)];
-            let r = v[j * w + (i + 1).min(w - 1)];
-            tmp[j * w + i] = (l + 2.0 * v[j * w + i] + r) * 0.25;
+/// One pass of a 3 x 3 binomial filter over a grid of `columns` x `rows` values.
+fn blur(values: &mut [f32], columns: usize, rows: usize) {
+    let mut horizontal = values.to_vec();
+    for row in 0..rows {
+        for column in 0..columns {
+            let left = values[row * columns + column.saturating_sub(1)];
+            let right = values[row * columns + (column + 1).min(columns - 1)];
+            horizontal[row * columns + column] = (left + 2.0 * values[row * columns + column] + right) * 0.25;
         }
     }
-    for j in 0..h {
-        for i in 0..w {
-            let u = tmp[j.saturating_sub(1) * w + i];
-            let d = tmp[(j + 1).min(h - 1) * w + i];
-            v[j * w + i] = (u + 2.0 * tmp[j * w + i] + d) * 0.25;
+    for row in 0..rows {
+        for column in 0..columns {
+            let up = horizontal[row.saturating_sub(1) * columns + column];
+            let down = horizontal[(row + 1).min(rows - 1) * columns + column];
+            values[row * columns + column] = (up + 2.0 * horizontal[row * columns + column] + down) * 0.25;
         }
     }
 }
 
-/// Calls `f` with the index of every grid vertex inside the triangle.
-fn raster_triangle(t: &Terrain, tri: &[Vec2; 3], mut f: impl FnMut(usize)) {
-    let lo = tri[0].min(tri[1]).min(tri[2]);
-    let hi = tri[0].max(tri[1]).max(tri[2]);
-    let area2 = (tri[1] - tri[0]).perp_dot(tri[2] - tri[0]);
-    if area2.abs() < 1e-6 {
+/// Calls `visit` with the index of every grid point inside the triangle.
+fn raster_triangle(terrain: &Terrain, triangle: &[Vec2; 3], mut visit: impl FnMut(usize)) {
+    let low = triangle[0].min(triangle[1]).min(triangle[2]);
+    let high = triangle[0].max(triangle[1]).max(triangle[2]);
+    let double_area = (triangle[1] - triangle[0]).perp_dot(triangle[2] - triangle[0]);
+    if double_area.abs() < 1e-6 {
         return;
     }
-    let (i0, j0) = (((lo.x - t.origin.x) / CELL).ceil().max(0.0) as usize, ((lo.y - t.origin.y) / CELL).ceil().max(0.0) as usize);
-    let (i1, j1) = (((hi.x - t.origin.x) / CELL).floor().min((t.w - 1) as f32), ((hi.y - t.origin.y) / CELL).floor().min((t.h - 1) as f32));
-    if i1 < 0.0 || j1 < 0.0 {
-        return;
-    }
-    for j in j0..=j1 as usize {
-        for i in i0..=i1 as usize {
-            let q = t.vertex(i, j);
-            let d = [0, 1, 2].map(|k| (tri[(k + 1) % 3] - tri[k]).perp_dot(q - tri[k]) * area2.signum());
-            if d.iter().all(|d| *d >= 0.0) {
-                f(j * t.w + i);
+    let Some(((first_column, last_column), (first_row, last_row))) = terrain.grid_points_within(low, high) else { return };
+    for row in first_row..=last_row {
+        for column in first_column..=last_column {
+            let point = terrain.grid_point(column, row);
+            // inside: on the inner side of all three edges
+            let sides = [0, 1, 2].map(|corner| (triangle[(corner + 1) % 3] - triangle[corner]).perp_dot(point - triangle[corner]) * double_area.signum());
+            if sides.iter().all(|side| *side >= 0.0) {
+                visit(row * terrain.columns + column);
             }
         }
     }
@@ -402,118 +453,140 @@ fn raster_triangle(t: &Terrain, tri: &[Vec2; 3], mut f: impl FnMut(usize)) {
 
 // ---------------------------------------------------------------- ground mesh
 
-/// The ground: the full grid (20 m) over `detail_lo..detail_hi` in chunks, and coarser cells
+/// The detailed ground is built in chunks of this many cells across.
+const CHUNK_CELLS: usize = 16;
+/// The coarse ground's cells are this many grid cells across, in blocks of this many cells.
+const COARSE_CELLS: usize = 8;
+/// Skirts hang this far down from the edges of the ground patches, m.
+const SKIRT_DEPTH: f32 = 6.0;
+
+/// The ground: the full grid (20 m) over `detail_low..detail_high` in chunks, and coarser cells
 /// (160 m) around it reaching `reach` metres further, where heights continue from the grid's edge.
-pub fn ground_meshes(renderer: &Renderer, detail_lo: Vec2, detail_hi: Vec2, reach: f32) -> Vec<GpuMesh> {
-    const CHUNK: usize = 16;
-    const COARSE: usize = 8;
-    let (origin, gw, gh) = match TERRAIN.get() {
-        Some(t) => (t.origin, t.w, t.h),
+pub fn ground_meshes(renderer: &Renderer, detail_low: Vec2, detail_high: Vec2, reach: f32) -> Vec<GpuMesh> {
+    let (origin, grid_columns, grid_rows) = match TERRAIN.get() {
+        Some(terrain) => (terrain.origin, terrain.columns, terrain.rows),
         None => (Vec2::ZERO, 0, 0),
     };
     // detailed region in whole chunks, inside the grid
-    let snap = CELL * CHUNK as f32;
-    let (dlo, dhi) = (((detail_lo - origin) / snap).floor() * snap + origin, ((detail_hi - origin) / snap).ceil() * snap + origin);
-    let gmax = origin + Vec2::new((gw.max(1) - 1) as f32, (gh.max(1) - 1) as f32) * CELL;
-    let (dlo, dhi) = if gw > 0 { (dlo.max(origin), dhi.min(gmax)) } else { (Vec2::ZERO, Vec2::ZERO) };
+    let chunk_size = CELL_SIZE * CHUNK_CELLS as f32;
+    let detail_low_snapped = ((detail_low - origin) / chunk_size).floor() * chunk_size + origin;
+    let detail_high_snapped = ((detail_high - origin) / chunk_size).ceil() * chunk_size + origin;
+    let grid_end = origin + Vec2::new((grid_columns.max(1) - 1) as f32, (grid_rows.max(1) - 1) as f32) * CELL_SIZE;
+    let (detail_low_snapped, detail_high_snapped) =
+        if grid_columns > 0 { (detail_low_snapped.max(origin), detail_high_snapped.min(grid_end)) } else { (Vec2::ZERO, Vec2::ZERO) };
     // the meshes are built on all cores and uploaded in order
     let mut meshes = Vec::new();
     let mut detail_cells = Vec2::ZERO;
-    if dhi.x > dlo.x && dhi.y > dlo.y {
-        detail_cells = ((dhi - dlo) / CELL).round();
-        let (nx, nz) = (detail_cells.x as usize, detail_cells.y as usize);
-        let corners: Vec<(usize, usize)> = (0..nz).step_by(CHUNK).flat_map(|cz| (0..nx).step_by(CHUNK).map(move |cx| (cx, cz))).collect();
-        meshes.extend(par::map(&corners, |&(cx, cz)| {
-            let mut mb = MeshBuilder::new();
-            let (sx, sz) = ((nx - cx).min(CHUNK), (nz - cz).min(CHUNK));
-            let p0 = dlo + Vec2::new(cx as f32, cz as f32) * CELL;
+    if detail_high_snapped.x > detail_low_snapped.x && detail_high_snapped.y > detail_low_snapped.y {
+        detail_cells = ((detail_high_snapped - detail_low_snapped) / CELL_SIZE).round();
+        let (columns, rows) = (detail_cells.x as usize, detail_cells.y as usize);
+        let chunk_corners: Vec<(usize, usize)> =
+            (0..rows).step_by(CHUNK_CELLS).flat_map(|first_row| (0..columns).step_by(CHUNK_CELLS).map(move |first_column| (first_column, first_row))).collect();
+        meshes.extend(parallel::map(&chunk_corners, |&(first_column, first_row)| {
+            let mut mesh = MeshBuilder::new();
+            let (chunk_columns, chunk_rows) = ((columns - first_column).min(CHUNK_CELLS), (rows - first_row).min(CHUNK_CELLS));
+            let corner = detail_low_snapped + Vec2::new(first_column as f32, first_row as f32) * CELL_SIZE;
             // skirts on the edges of the detailed region (towards the coarse cells)
-            let skirts = [cz == 0, cx + sx == nx, cz + sz == nz, cx == 0];
-            patch(&mut mb, p0, sx, sz, CELL, skirts);
-            mb
+            let skirts = [first_row == 0, first_column + chunk_columns == columns, first_row + chunk_rows == rows, first_column == 0];
+            ground_patch(&mut mesh, corner, chunk_columns, chunk_rows, CELL_SIZE, skirts);
+            mesh
         }));
     }
-    // coarse surroundings, in blocks of COARSE x COARSE cells
-    let step = CELL * COARSE as f32;
-    let span = step * COARSE as f32;
-    let (lo, hi) = if gw > 0 { (origin - Vec2::splat(reach), gmax + Vec2::splat(reach)) } else { (detail_lo - Vec2::splat(reach), detail_hi + Vec2::splat(reach)) };
+    // coarse surroundings, in blocks of COARSE_CELLS x COARSE_CELLS cells
+    let coarse_cell_size = CELL_SIZE * COARSE_CELLS as f32;
+    let block_size = coarse_cell_size * COARSE_CELLS as f32;
+    let (low, high) = if grid_columns > 0 {
+        (origin - Vec2::splat(reach), grid_end + Vec2::splat(reach))
+    } else {
+        (detail_low - Vec2::splat(reach), detail_high + Vec2::splat(reach))
+    };
     // align the coarse lattice with the detailed region's corner
-    let base = dlo + ((lo - dlo) / span).floor() * span;
-    let inside = |p: Vec2| detail_cells != Vec2::ZERO && p.x >= dlo.x - 0.5 && p.y >= dlo.y - 0.5 && p.x <= dhi.x + 0.5 && p.y <= dhi.y + 0.5;
+    let first_block = detail_low_snapped + ((low - detail_low_snapped) / block_size).floor() * block_size;
+    let in_detail = |point: Vec2| {
+        detail_cells != Vec2::ZERO
+            && point.x >= detail_low_snapped.x - 0.5
+            && point.y >= detail_low_snapped.y - 0.5
+            && point.x <= detail_high_snapped.x + 0.5
+            && point.y <= detail_high_snapped.y + 0.5
+    };
     let mut blocks = Vec::new();
-    let mut bz = base.y;
-    while bz < hi.y {
-        let mut bx = base.x;
-        while bx < hi.x {
-            blocks.push(Vec2::new(bx, bz));
-            bx += span;
+    let mut block_z = first_block.y;
+    while block_z < high.y {
+        let mut block_x = first_block.x;
+        while block_x < high.x {
+            blocks.push(Vec2::new(block_x, block_z));
+            block_x += block_size;
         }
-        bz += span;
+        block_z += block_size;
     }
-    meshes.extend(par::map(&blocks, |b| {
-        let mut mb = MeshBuilder::new();
-        for k in 0..COARSE * COARSE {
-            let p0 = *b + Vec2::new((k % COARSE) as f32, (k / COARSE) as f32) * step;
-            let c = p0 + Vec2::splat(step * 0.5);
-            if inside(c) {
+    meshes.extend(parallel::map(&blocks, |block| {
+        let mut mesh = MeshBuilder::new();
+        for cell in 0..COARSE_CELLS * COARSE_CELLS {
+            let corner = *block + Vec2::new((cell % COARSE_CELLS) as f32, (cell / COARSE_CELLS) as f32) * coarse_cell_size;
+            let centre = corner + Vec2::splat(coarse_cell_size * 0.5);
+            if in_detail(centre) {
                 continue;
             }
-            // skirts where the cell meets the detailed region
-            let n = [c - Vec2::new(0.0, step), c + Vec2::new(step, 0.0), c + Vec2::new(0.0, step), c - Vec2::new(step, 0.0)];
-            patch(&mut mb, p0, 1, 1, step, n.map(inside));
+            // skirts where the cell meets the detailed region (north, east, south, west)
+            let neighbours = [
+                centre - Vec2::new(0.0, coarse_cell_size),
+                centre + Vec2::new(coarse_cell_size, 0.0),
+                centre + Vec2::new(0.0, coarse_cell_size),
+                centre - Vec2::new(coarse_cell_size, 0.0),
+            ];
+            ground_patch(&mut mesh, corner, 1, 1, coarse_cell_size, neighbours.map(in_detail));
         }
-        mb
+        mesh
     }));
-    meshes.iter().filter_map(|mb| renderer.upload(mb)).collect()
+    meshes.iter().filter_map(|mesh| renderer.upload(mesh)).collect()
 }
 
-/// A grid of `nx` x `nz` cells of size `step` from `p0`, split like the height grid, with
-/// optional skirts hanging from the edges (north, east, south, west) to hide cracks against
-/// neighbours of another resolution.
-fn patch(mb: &mut MeshBuilder, p0: Vec2, nx: usize, nz: usize, step: f32, skirts: [bool; 4]) {
-    let pt = |i: usize, j: usize| p0 + Vec2::new(i as f32, j as f32) * step;
-    let y = |p: Vec2| height(p) - GROUND_SINK;
-    let normal = |p: Vec2| {
-        let e = step.min(CELL);
-        let dx = height(p + Vec2::new(e, 0.0)) - height(p - Vec2::new(e, 0.0));
-        let dz = height(p + Vec2::new(0.0, e)) - height(p - Vec2::new(0.0, e));
-        Vec3::new(-dx, 2.0 * e, -dz)
+/// A grid of `columns` x `rows` cells of size `cell_size` from `corner`, split like the height
+/// grid, with optional skirts hanging from the edges (north, east, south, west) to hide cracks
+/// against neighbours of another resolution.
+fn ground_patch(mesh: &mut MeshBuilder, corner: Vec2, columns: usize, rows: usize, cell_size: f32, skirts: [bool; 4]) {
+    let point = |column: usize, row: usize| corner + Vec2::new(column as f32, row as f32) * cell_size;
+    let surface_height = |point: Vec2| height(point) - GROUND_SINK;
+    let normal = |point: Vec2| {
+        let step = cell_size.min(CELL_SIZE);
+        let rise_x = height(point + Vec2::new(step, 0.0)) - height(point - Vec2::new(step, 0.0));
+        let rise_z = height(point + Vec2::new(0.0, step)) - height(point - Vec2::new(0.0, step));
+        Vec3::new(-rise_x, 2.0 * step, -rise_z)
     };
-    let base = mb.v.len() as u32;
-    for j in 0..=nz {
-        for i in 0..=nx {
-            let p = pt(i, j);
-            mb.vert_m(Vec3::new(p.x, y(p), p.y), shade(GROUND, normal(p)), MAT_TINT, GROUND_UV);
+    let first = mesh.next_index();
+    for row in 0..=rows {
+        for column in 0..=columns {
+            let position = point(column, row);
+            mesh.vertex_with_material(Vec3::new(position.x, surface_height(position), position.y), shade(GROUND_COLOR, normal(position)), MATERIAL_TINT, GROUND_UV);
         }
     }
-    let idx = |i: usize, j: usize| base + (j * (nx + 1) + i) as u32;
-    for j in 0..nz {
-        for i in 0..nx {
-            let (a, b, c, d) = (idx(i, j), idx(i + 1, j), idx(i + 1, j + 1), idx(i, j + 1));
-            mb.i.extend_from_slice(&[a, b, c, a, c, d]);
+    let index = |column: usize, row: usize| first + (row * (columns + 1) + column) as u32;
+    for row in 0..rows {
+        for column in 0..columns {
+            let (top_left, top_right, bottom_right, bottom_left) = (index(column, row), index(column + 1, row), index(column + 1, row + 1), index(column, row + 1));
+            mesh.indices.extend_from_slice(&[top_left, top_right, bottom_right, top_left, bottom_right, bottom_left]);
         }
     }
-    let drop = 6.0;
     let edges: [Vec<(usize, usize)>; 4] = [
-        (0..=nx).map(|i| (i, 0)).collect(),
-        (0..=nz).map(|j| (nx, j)).collect(),
-        (0..=nx).map(|i| (i, nz)).collect(),
-        (0..=nz).map(|j| (0, j)).collect(),
+        (0..=columns).map(|column| (column, 0)).collect(),
+        (0..=rows).map(|row| (columns, row)).collect(),
+        (0..=columns).map(|column| (column, rows)).collect(),
+        (0..=rows).map(|row| (0, row)).collect(),
     ];
-    for (e, on) in edges.iter().zip(skirts) {
-        if !on {
+    for (edge, has_skirt) in edges.iter().zip(skirts) {
+        if !has_skirt {
             continue;
         }
-        for w in e.windows(2) {
-            let (p, q) = (pt(w[0].0, w[0].1), pt(w[1].0, w[1].1));
-            let c = shade(GROUND, Vec3::Y);
-            let (yp, yq) = (y(p), y(q));
-            let k = mb.v.len() as u32;
-            mb.vert_m(Vec3::new(p.x, yp, p.y), c, MAT_TINT, GROUND_UV);
-            mb.vert_m(Vec3::new(q.x, yq, q.y), c, MAT_TINT, GROUND_UV);
-            mb.vert_m(Vec3::new(q.x, yq - drop, q.y), c, MAT_TINT, GROUND_UV);
-            mb.vert_m(Vec3::new(p.x, yp - drop, p.y), c, MAT_TINT, GROUND_UV);
-            mb.i.extend_from_slice(&[k, k + 1, k + 2, k, k + 2, k + 3]);
+        for pair in edge.windows(2) {
+            let (start, end) = (point(pair[0].0, pair[0].1), point(pair[1].0, pair[1].1));
+            let color = shade(GROUND_COLOR, Vec3::Y);
+            let (start_height, end_height) = (surface_height(start), surface_height(end));
+            let first = mesh.next_index();
+            mesh.vertex_with_material(Vec3::new(start.x, start_height, start.y), color, MATERIAL_TINT, GROUND_UV);
+            mesh.vertex_with_material(Vec3::new(end.x, end_height, end.y), color, MATERIAL_TINT, GROUND_UV);
+            mesh.vertex_with_material(Vec3::new(end.x, end_height - SKIRT_DEPTH, end.y), color, MATERIAL_TINT, GROUND_UV);
+            mesh.vertex_with_material(Vec3::new(start.x, start_height - SKIRT_DEPTH, start.y), color, MATERIAL_TINT, GROUND_UV);
+            mesh.indices.extend_from_slice(&[first, first + 1, first + 2, first, first + 2, first + 3]);
         }
     }
 }
@@ -526,18 +599,18 @@ mod tests {
     /// out, where a careless area test dropped metre-sized pieces and left holes in the ground).
     #[test]
     fn conform_covers_the_triangle_far_out() {
-        let (w, h) = (16, 16);
-        let hts = (0..w * h).map(|k| ((k * 7919) % 13) as f32 * 0.5).collect();
-        let t = Terrain { origin: Vec2::new(1300.0, -13300.0), w, h, hts, block_max: Vec::new(), bw: 0 };
-        let area = |p: &[Vec2]| (1..p.len() - 1).map(|k| (p[k] - p[0]).perp_dot(p[k + 1] - p[0]) as f64).sum::<f64>().abs() * 0.5;
-        for k in 0..200 {
-            let a = Vec2::new(1340.0 + (k % 20) as f32 * 3.7, -13250.0 + (k / 20) as f32 * 4.1);
-            let s = 1.0 + (k % 7) as f32 * 2.3;
-            let tri = [a, a + Vec2::new(s, 0.3 * s), a + Vec2::new(0.2 * s, 0.9 * s)];
-            let mut sum = 0.0;
-            t.conform(tri, &mut |q: &[Vec2]| sum += area(&q.iter().map(|p| *p - a).collect::<Vec<_>>()), 0);
-            let want = area(&tri.map(|p| p - a));
-            assert!((sum - want).abs() < 1e-3 * want.max(1.0), "triangle {k}: pieces {sum} m², triangle {want} m²");
+        let (columns, rows) = (16, 16);
+        let heights = (0..columns * rows).map(|index| ((index * 7919) % 13) as f32 * 0.5).collect();
+        let terrain = Terrain { origin: Vec2::new(1300.0, -13300.0), columns, rows, heights, block_highest: Vec::new(), block_columns: 0 };
+        let area = |polygon: &[Vec2]| (1..polygon.len() - 1).map(|corner| (polygon[corner] - polygon[0]).perp_dot(polygon[corner + 1] - polygon[0]) as f64).sum::<f64>().abs() * 0.5;
+        for case in 0..200 {
+            let corner = Vec2::new(1340.0 + (case % 20) as f32 * 3.7, -13250.0 + (case / 20) as f32 * 4.1);
+            let size = 1.0 + (case % 7) as f32 * 2.3;
+            let triangle = [corner, corner + Vec2::new(size, 0.3 * size), corner + Vec2::new(0.2 * size, 0.9 * size)];
+            let mut covered = 0.0;
+            terrain.conform(triangle, &mut |piece: &[Vec2]| covered += area(&piece.iter().map(|point| *point - corner).collect::<Vec<_>>()), 0);
+            let expected = area(&triangle.map(|point| point - corner));
+            assert!((covered - expected).abs() < 1e-3 * expected.max(1.0), "triangle {case}: pieces {covered} m², triangle {expected} m²");
         }
     }
 }

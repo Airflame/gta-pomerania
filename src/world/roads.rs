@@ -1,9 +1,9 @@
 //! Road, railway and waterway classification from OSM tags, and road segment lookups.
 
-use crate::geom::{self, Grid};
+use super::style::parse_number;
+use crate::geometry::{self, Grid};
 use crate::osm::Tags;
 use macroquad::math::Vec2;
-use super::style::parse_num;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum RoadKind {
@@ -39,32 +39,50 @@ impl RoadKind {
     }
 }
 
-pub struct RoadSeg {
-    pub a: Vec2,
-    pub b: Vec2,
+/// A straight piece of a road's centre line.
+pub struct RoadSegment {
+    pub start: Vec2,
+    pub end: Vec2,
     pub kind: RoadKind,
+    /// the street's name (an index into the world's names)
     pub name: Option<u32>,
 }
 
-/// (half width, colour, y, kind)
+/// How a road is drawn.
+#[derive(Clone, Copy)]
+pub struct RoadStyle {
+    pub half_width: f32,
+    pub color: [u8; 3],
+    /// height of the surface above the ground, m
+    pub lift: f32,
+    pub kind: RoadKind,
+}
+
+const ASPHALT: [u8; 3] = [50, 48, 60];
+/// Major roads tagged with their lane count are this wide per lane, plus the edges (m)...
+const LANE_WIDTH: f32 = 3.3;
+const LANE_EDGES_WIDTH: f32 = 1.0;
+/// ...but not much narrower than their class's usual width.
+const MIN_LANE_TAGGED_SHARE: f32 = 0.7;
+
+/// The style of a road; None for other ways (and for plazas, which are areas).
 ///
 /// Every class has a height of its own, so that where roads meet the higher class lies on top
 /// rather than z-fighting: major 0.40 (markings 0.44), minor 0.35 (markings 0.39, under major
 /// asphalt), living 0.34, kerb 0.33, service 0.32, pavement 0.31, plazas (`area_style`)
 /// 0.30-0.31 over the pedestrian ways across them at 0.29, track 0.28, cycle 0.26, foot 0.24.
-pub fn road_style(tags: &Tags) -> Option<(f32, [u8; 3], f32, RoadKind)> {
-    let hw = tags.get("highway")?.as_str();
-    if matches!(tags.get("area").map(|s| s.as_str()), Some("yes")) {
+pub fn road_style(tags: &Tags) -> Option<RoadStyle> {
+    let highway = tags.get("highway")?.as_str();
+    if matches!(tags.get("area").map(|value| value.as_str()), Some("yes")) {
         return None;
     }
-    let lanes = tags.get("lanes").and_then(|l| parse_num(l));
-    let asphalt = [50, 48, 60];
-    let (w, col, y, kind) = match hw {
-        "motorway" | "trunk" => (14.0, asphalt, 0.40, RoadKind::Major),
-        "primary" => (11.0, asphalt, 0.40, RoadKind::Major),
-        "secondary" => (9.5, asphalt, 0.40, RoadKind::Major),
-        "tertiary" => (8.0, asphalt, 0.40, RoadKind::Major),
-        "motorway_link" | "trunk_link" | "primary_link" | "secondary_link" | "tertiary_link" => (6.0, asphalt, 0.40, RoadKind::Major),
+    let lanes = tags.get("lanes").and_then(|lanes| parse_number(lanes));
+    let (width, color, lift, kind) = match highway {
+        "motorway" | "trunk" => (14.0, ASPHALT, 0.40, RoadKind::Major),
+        "primary" => (11.0, ASPHALT, 0.40, RoadKind::Major),
+        "secondary" => (9.5, ASPHALT, 0.40, RoadKind::Major),
+        "tertiary" => (8.0, ASPHALT, 0.40, RoadKind::Major),
+        "motorway_link" | "trunk_link" | "primary_link" | "secondary_link" | "tertiary_link" => (6.0, ASPHALT, 0.40, RoadKind::Major),
         "residential" | "unclassified" | "road" => (6.5, [58, 56, 68], 0.35, RoadKind::Minor),
         "living_street" => (5.0, [96, 84, 102], 0.34, RoadKind::Living),
         "service" => (4.2, [70, 66, 80], 0.32, RoadKind::Service),
@@ -74,98 +92,116 @@ pub fn road_style(tags: &Tags) -> Option<(f32, [u8; 3], f32, RoadKind)> {
         "cycleway" => (2.4, [176, 70, 126], 0.26, RoadKind::Cycle),
         _ => return None,
     };
-    let w = match (kind, lanes) {
-        (RoadKind::Major, Some(l)) => (l * 3.3 + 1.0).max(w * 0.7),
-        _ => w,
+    let width = match (kind, lanes) {
+        (RoadKind::Major, Some(lanes)) => (lanes * LANE_WIDTH + LANE_EDGES_WIDTH).max(width * MIN_LANE_TAGGED_SHARE),
+        _ => width,
     };
-    Some((w * 0.5, col, y, kind))
+    Some(RoadStyle { half_width: width * 0.5, color, lift, kind })
 }
 
-/// Railways that are drawn: (gauge, whether it has rails); None in tunnels.
-pub fn rail_style(tags: &Tags) -> Option<(f32, bool)> {
-    let style = match tags.get("railway")?.as_str() {
-        "rail" | "light_rail" => (1.435, true),
-        "narrow_gauge" => (1.0, true),
-        "disused" | "abandoned" => (1.435, false),
+/// How a railway is drawn.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct RailStyle {
+    /// distance between the rails, m
+    pub gauge: f32,
+    /// false on disused lines: only the overgrown track bed is left
+    pub has_rails: bool,
+}
+
+const STANDARD_GAUGE: f32 = 1.435;
+const NARROW_GAUGE: f32 = 1.0;
+
+/// Railways that are drawn; None in tunnels.
+pub fn rail_style(tags: &Tags) -> Option<RailStyle> {
+    let (gauge, has_rails) = match tags.get("railway")?.as_str() {
+        "rail" | "light_rail" => (STANDARD_GAUGE, true),
+        "narrow_gauge" => (NARROW_GAUGE, true),
+        "disused" | "abandoned" => (STANDARD_GAUGE, false),
         _ => return None,
     };
-    (!tags.contains_key("tunnel")).then_some(style)
+    (!tags.contains_key("tunnel")).then_some(RailStyle { gauge, has_rails })
 }
 
 /// Half width of a drawn waterway; None in tunnels and culverts.
 pub fn waterway_half_width(tags: &Tags) -> Option<f32> {
-    let hw = match tags.get("waterway")?.as_str() {
+    let half_width = match tags.get("waterway")?.as_str() {
         "river" => 6.0,
         "canal" => 3.0,
         "stream" => 1.6,
         "ditch" | "drain" => 0.8,
         _ => return None,
     };
-    (!tags.contains_key("tunnel") && !tags.contains_key("culvert")).then_some(hw)
+    (!tags.contains_key("tunnel") && !tags.contains_key("culvert")).then_some(half_width)
 }
 
 /// Is this a road in a tunnel that is left out of the world (only streets are drawn in tunnels)?
 pub fn hidden_tunnel(tags: &Tags, kind: RoadKind) -> bool {
-    matches!(tags.get("tunnel").map(|s| s.as_str()), Some("yes" | "building_passage")) && kind != RoadKind::Major && kind != RoadKind::Minor
+    matches!(tags.get("tunnel").map(|value| value.as_str()), Some("yes" | "building_passage")) && kind != RoadKind::Major && kind != RoadKind::Minor
 }
 
 /// Is the road one-way (or a roundabout)?
-pub(super) fn oneway(t: &Tags) -> bool {
-    matches!(t.get("oneway").map(|s| s.as_str()), Some("yes" | "-1" | "true" | "1")) || t.get("junction").is_some_and(|j| j == "roundabout")
+pub(super) fn oneway(tags: &Tags) -> bool {
+    matches!(tags.get("oneway").map(|value| value.as_str()), Some("yes" | "-1" | "true" | "1")) || tags.get("junction").is_some_and(|junction| junction == "roundabout")
 }
 
 /// The road segments and a grid of them, for finding the roads near a point.
 #[derive(Clone, Copy)]
 pub struct Roads<'a> {
-    pub segs: &'a [RoadSeg],
+    pub segments: &'a [RoadSegment],
     pub grid: &'a Grid,
 }
 
+/// `facing` ignores roads closer than this (a point on the road has no side to face), m.
+const MIN_FACING_DISTANCE: f32 = 0.3;
+
 impl Roads<'_> {
-    /// Does a segment of a kind accepted by `kind` pass within `r` of `p`?
-    pub fn any_near(&self, p: Vec2, r: f32, kind: impl Fn(RoadKind) -> bool) -> bool {
-        let mut hit = false;
-        self.grid.query(p - Vec2::splat(r), p + Vec2::splat(r), |i| {
-            let s = &self.segs[i as usize];
-            if hit || !kind(s.kind) {
-                return;
-            }
-            let (q, _) = geom::closest_point_on_segment(p, s.a, s.b);
-            hit = q.distance_squared(p) < r * r;
-        });
-        hit
+    /// Calls `visit` with every segment that may pass within `radius` of `point`.
+    fn query(&self, point: Vec2, radius: f32, mut visit: impl FnMut(&RoadSegment)) {
+        self.grid.query(point - Vec2::splat(radius), point + Vec2::splat(radius), |index| visit(&self.segments[index as usize]));
     }
 
-    /// The nearest segment of a kind accepted by `kind` within `r` of `p`: (closest point, unit
-    /// direction, kind).
-    pub fn nearest(&self, p: Vec2, r: f32, kind: impl Fn(RoadKind) -> bool) -> Option<(Vec2, Vec2, RoadKind)> {
+    /// Does a segment of a kind accepted by `accept` pass within `radius` of `point`?
+    pub fn any_near(&self, point: Vec2, radius: f32, accept: impl Fn(RoadKind) -> bool) -> bool {
+        let mut found = false;
+        self.query(point, radius, |segment| {
+            if found || !accept(segment.kind) {
+                return;
+            }
+            let (closest, _) = geometry::closest_point_on_segment(point, segment.start, segment.end);
+            found = closest.distance_squared(point) < radius * radius;
+        });
+        found
+    }
+
+    /// The nearest segment of a kind accepted by `accept` within `radius` of `point`: (closest
+    /// point, unit direction, kind).
+    pub fn nearest(&self, point: Vec2, radius: f32, accept: impl Fn(RoadKind) -> bool) -> Option<(Vec2, Vec2, RoadKind)> {
         let mut best: Option<(f32, Vec2, Vec2, RoadKind)> = None;
-        self.grid.query(p - Vec2::splat(r), p + Vec2::splat(r), |i| {
-            let s = &self.segs[i as usize];
-            if !kind(s.kind) {
+        self.query(point, radius, |segment| {
+            if !accept(segment.kind) {
                 return;
             }
-            let (q, _) = geom::closest_point_on_segment(p, s.a, s.b);
-            let d = q.distance(p);
-            if d < r && best.is_none_or(|b| d < b.0) {
-                best = Some((d, q, (s.b - s.a).normalize_or_zero(), s.kind));
+            let (closest, _) = geometry::closest_point_on_segment(point, segment.start, segment.end);
+            let distance = closest.distance(point);
+            if distance < radius && best.is_none_or(|(best_distance, ..)| distance < best_distance) {
+                best = Some((distance, closest, (segment.end - segment.start).normalize_or_zero(), segment.kind));
             }
         });
-        best.map(|(_, q, d, k)| (q, d, k))
+        best.map(|(_, closest, direction, kind)| (closest, direction, kind))
     }
 
-    /// The unit normal of the nearest road or path within `r` of `p`, pointing towards `p`.
-    pub fn facing(&self, p: Vec2, r: f32) -> Option<Vec2> {
+    /// The unit normal of the nearest road or path within `radius` of `point`, pointing towards
+    /// `point`.
+    pub fn facing(&self, point: Vec2, radius: f32) -> Option<Vec2> {
         let mut best: Option<(f32, Vec2)> = None;
-        self.grid.query(p - Vec2::splat(r), p + Vec2::splat(r), |i| {
-            let s = &self.segs[i as usize];
-            let (q, _) = geom::closest_point_on_segment(p, s.a, s.b);
-            let d = q.distance(p);
-            if d > 0.3 && best.is_none_or(|b| d < b.0) {
-                best = Some((d, (q - p) / d));
+        self.query(point, radius, |segment| {
+            let (closest, _) = geometry::closest_point_on_segment(point, segment.start, segment.end);
+            let distance = closest.distance(point);
+            if distance > MIN_FACING_DISTANCE && best.is_none_or(|(best_distance, _)| distance < best_distance) {
+                best = Some((distance, (closest - point) / distance));
             }
         });
-        best.map(|b| b.1)
+        best.map(|(_, normal)| normal)
     }
 }
 
@@ -174,18 +210,17 @@ mod tests {
     use super::*;
     use crate::osm::Tags;
 
-    fn tags(kv: &[(&str, &str)]) -> Tags {
-        kv.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    fn tags(pairs: &[(&str, &str)]) -> Tags {
+        pairs.iter().map(|(key, value)| (key.to_string(), value.to_string())).collect()
     }
 
     #[test]
     fn classification() {
-        let (_, _, _, kind) = road_style(&tags(&[("highway", "primary")])).unwrap();
-        assert_eq!(kind, RoadKind::Major);
+        assert_eq!(road_style(&tags(&[("highway", "primary")])).unwrap().kind, RoadKind::Major);
         assert!(road_style(&tags(&[("highway", "pedestrian"), ("area", "yes")])).is_none());
         assert!(hidden_tunnel(&tags(&[("tunnel", "yes")]), RoadKind::Foot));
         assert!(!hidden_tunnel(&tags(&[("tunnel", "yes")]), RoadKind::Major));
-        assert_eq!(rail_style(&tags(&[("railway", "rail")])), Some((1.435, true)));
+        assert_eq!(rail_style(&tags(&[("railway", "rail")])), Some(RailStyle { gauge: STANDARD_GAUGE, has_rails: true }));
         assert_eq!(rail_style(&tags(&[("railway", "rail"), ("tunnel", "yes")])), None);
         assert_eq!(waterway_half_width(&tags(&[("waterway", "river")])), Some(6.0));
         assert_eq!(waterway_half_width(&tags(&[("waterway", "stream"), ("culvert", "yes")])), None);
@@ -194,21 +229,29 @@ mod tests {
     }
 
     #[test]
+    fn lane_count_widens_major_roads() {
+        let half_width = |pairs: &[(&str, &str)]| road_style(&tags(pairs)).unwrap().half_width;
+        assert_eq!(half_width(&[("highway", "primary")]), 5.5);
+        assert_eq!(half_width(&[("highway", "primary"), ("lanes", "4")]), (4.0 * LANE_WIDTH + LANE_EDGES_WIDTH) * 0.5);
+        assert_eq!(half_width(&[("highway", "primary"), ("lanes", "1")]), 11.0 * MIN_LANE_TAGGED_SHARE * 0.5);
+    }
+
+    #[test]
     fn lookups() {
-        let seg = |a: (f32, f32), b: (f32, f32), kind| RoadSeg { a: Vec2::from(a), b: Vec2::from(b), kind, name: None };
-        let segs = [seg((0.0, 0.0), (100.0, 0.0), RoadKind::Foot), seg((0.0, 20.0), (100.0, 20.0), RoadKind::Major)];
+        let segment = |start: (f32, f32), end: (f32, f32), kind| RoadSegment { start: Vec2::from(start), end: Vec2::from(end), kind, name: None };
+        let segments = [segment((0.0, 0.0), (100.0, 0.0), RoadKind::Foot), segment((0.0, 20.0), (100.0, 20.0), RoadKind::Major)];
         let mut grid = Grid::new(40.0);
-        for (i, s) in segs.iter().enumerate() {
-            grid.insert_segment(s.a, s.b, i as u32);
+        for (index, segment) in segments.iter().enumerate() {
+            grid.insert_segment(segment.start, segment.end, index as u32);
         }
-        let roads = Roads { segs: &segs, grid: &grid };
-        let p = Vec2::new(50.0, 5.0);
-        assert!(roads.any_near(p, 6.0, |_| true));
-        assert!(!roads.any_near(p, 6.0, RoadKind::wide));
-        assert!(roads.any_near(p, 16.0, RoadKind::wide));
-        let (q, dir, kind) = roads.nearest(p, 30.0, RoadKind::drivable).unwrap();
-        assert_eq!((q, dir, kind), (Vec2::new(50.0, 20.0), Vec2::X, RoadKind::Major));
-        assert_eq!(roads.facing(p, 30.0), Some(Vec2::new(0.0, -1.0)));
-        assert!(roads.nearest(p, 10.0, RoadKind::drivable).is_none());
+        let roads = Roads { segments: &segments, grid: &grid };
+        let point = Vec2::new(50.0, 5.0);
+        assert!(roads.any_near(point, 6.0, |_| true));
+        assert!(!roads.any_near(point, 6.0, RoadKind::wide));
+        assert!(roads.any_near(point, 16.0, RoadKind::wide));
+        let (closest, direction, kind) = roads.nearest(point, 30.0, RoadKind::drivable).unwrap();
+        assert_eq!((closest, direction, kind), (Vec2::new(50.0, 20.0), Vec2::X, RoadKind::Major));
+        assert_eq!(roads.facing(point, 30.0), Some(Vec2::new(0.0, -1.0)));
+        assert!(roads.nearest(point, 10.0, RoadKind::drivable).is_none());
     }
 }

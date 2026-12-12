@@ -8,7 +8,7 @@
   stained-glass lancets, plain brick, storefront, half-timbered (Fachwerk) and modernist. Street-facing ground
   floors get shop neon and striped awnings; roofs get chimneys, vents, aerials, parapets and neon trims.
 * **Hand-modelled landmarks**, built on top of their real OSM footprints and placed automatically by name and tags
-  (see `src/landmarks.rs`):
+  (see `src/scenery/landmarks/`):
   * **Katedra Niepokalanego Poczęcia NMP** (1300–1333): a three-nave brick Gothic basilica with a nave higher than its aisles,
     a polygonal chancel, stepped buttresses, a hexagonal stair turret and a ridge turret. The four-storey west tower has
     clock faces (the clock dates from 1754), a tent roof, a hexagonal gallery, a lantern and an onion helm, about 56 m in total.
@@ -23,15 +23,15 @@
   * **Kościół pw. Matki Boskiej Różańcowej in Jamno** and the other village churches: brick Gothic with a west tower,
     or an onion-domed Orthodox church.
   * **Politechnika Koszalińska**, all three campuses, modelled from photographs and the university's own campus
-    illustration on the real OSM footprints (see `src/campus.rs`)
+    illustration on the real OSM footprints (see `src/scenery/campus/`)
   * **Filharmonia Koszalińska im. S. Moniuszki** (Piastowska 2, Jacek Bułat's studio, built 2010–2014), from the
-    city's description of the design (see `src/park.rs`). It has four storeys of 3.9 m. The back of house at the
+    city's description of the design (see `src/scenery/park/`). It has four storeys of 3.9 m. The back of house at the
     southern end is clad in clinker panels. The foyer has fully glazed side walls, and its zinc-titanium front on
     Piastowska leans out over the glazed entrance, with standing seams, a canopy and the lit name. The zinc roof
     folds over the front. The concert hall is a faceted body of natural wood with timber battens. It rises above the
     roof, higher over the stage, and breaks out through the west glass wall to lean over the square by the river.
 * **Politechnika Koszalińska**, all three campuses, modelled from photographs and the university's own campus
-  illustration on the real OSM footprints (see `src/campus.rs`):
+  illustration on the real OSM footprints (see `src/scenery/campus/`):
   * **Śniadeckich 2** (main campus, teleport key 4): the two 8-storey slabs on a red ground floor. The north slab (C)
     has green-grey bands, a glazed stair shaft, antenna masts and the name in gold letters. The south slab (A) has a
     gold-glazed stair strip. Between them is the dark-glass entrance pavilion B with the lit "POLITECHNIKA KOSZALIŃSKA"
@@ -48,7 +48,7 @@
     E (with a roof lantern), H, J, L, M and W (with green fins). They are cream, with dark roofs and orange copings,
     and have the storey counts shown in the university's illustration.
   * The prefab blocks of Osiedle Śniadeckich get their pale yellow and peach paint.
-* **Park Książąt Pomorskich** (see `src/park.rs`), laid out from 1817 below the town walls and revitalised in
+* **Park Książąt Pomorskich** (see `src/scenery/park/`), laid out from 1817 below the town walls and revitalised in
   2011–2012:
   * the main fountain on its OSM outline, built as the project describes it: a low outer bowl and a higher inner
     basin. Water spills over the inner basin's rim, and it has a central jet with a crown of spray and a ring of jets
@@ -59,7 +59,7 @@
     Cyprian Kamil Norwid on its pillar, a gazebo, and park lanterns along the lit paths;
   * mostly broadleaf trees and few palms. The city's oldest tree, a maple that is a natural monument, is a big
     spreading tree, like the other natural-monument trees.
-* **Mielno and Unieście** (see `src/mielno.rs`), the seaside resort on the spit between Jezioro Jamno and the Baltic,
+* **Mielno and Unieście** (see `src/scenery/mielno/`), the seaside resort on the spit between Jezioro Jamno and the Baltic,
   have a look of their own: a flashy, over-the-top Polish beach resort, luxurious and a bit trashy. All of it is placed
   from the OSM data:
   * hotels and apartment blocks become marble-and-gold *apartamentowce*, with gold floor bands, glass balconies

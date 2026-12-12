@@ -1,0 +1,426 @@
+//! Building meshes on the CPU: the vertex format, the material codes, baked face shading and the
+//! `MeshBuilder` with its shape primitives.
+
+use crate::terrain;
+use macroquad::prelude::{Vec2, Vec3};
+use std::f32::consts::{PI, TAU};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct MeshVertex {
+    pub position: [f32; 3],
+    /// rgb + material code in alpha (see `MATERIAL_*`)
+    pub color: [u8; 4],
+    /// On facades uv.x is the distance along the facade and uv.y the height above the ground;
+    /// uv.y < 0 means no windows, uv.y <= -1.25 a ground layer (see `CROP_ROWS_UV`,
+    /// `MOWING_STRIPES_UV`)
+    pub uv: [f32; 2],
+}
+
+/// uv of geometry without a facade pattern.
+pub const PLAIN_UV: [f32; 2] = [0.0, -1.0];
+/// uv.y of farmland: crop rows in the direction uv.x (radians).
+pub const CROP_ROWS_UV: f32 = -2.0;
+/// uv.y of lawns: mowing stripes in the direction uv.x (radians).
+pub const MOWING_STRIPES_UV: f32 = -3.0;
+
+/// Light direction used for baked shading. The scene shader divides this back out and relights
+/// faces by the time of day (keep in sync with `BAKED_LIGHT` in `scene.frag`).
+pub const BAKED_LIGHT_DIRECTION: Vec3 = Vec3::new(-0.78, 0.52, -0.34);
+/// Brightness of a face turned away from the baked light (keep in sync with `scene.frag`).
+pub const BAKED_AMBIENT: f32 = 0.52;
+/// Extra brightness of a face turned fully towards the baked light (keep in sync with `scene.frag`).
+pub const BAKED_DIFFUSE: f32 = 0.55;
+
+/// Facade styles: the facade uv.x is `style * FACADE_STYLE_STRIDE + distance along the facade`.
+/// Adding `FACADE_SHOP_STYLES` to the style marks a street-facing facade with shop-front neon.
+pub const FACADE_STYLE_STRIDE: f32 = 4000.0;
+pub const FACADE_SHOP_STYLES: f32 = 10.0;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Facade {
+    House = 0,
+    Tenement = 1,
+    Prefab = 2,
+    Glass = 3,
+    Industrial = 4,
+    Gothic = 5,
+    Brick = 6,
+    Storefront = 7,
+    Timber = 8,
+    Modernist = 9,
+}
+
+impl Facade {
+    /// Width of a window cell (must match the shader).
+    pub fn window_cell_width(self) -> f32 {
+        match self {
+            Facade::House => 3.6,
+            Facade::Tenement | Facade::Timber => 2.8,
+            Facade::Prefab | Facade::Brick => 3.0,
+            Facade::Glass => 1.6,
+            Facade::Industrial => 6.0,
+            Facade::Gothic => 4.2,
+            Facade::Storefront => 3.3,
+            Facade::Modernist => 1.8,
+        }
+    }
+
+    /// The uv.x offset that selects this style (with shop-front neon if `shop`).
+    pub fn uv_offset(self, shop: bool) -> f32 {
+        (self as i32 as f32 + if shop { FACADE_SHOP_STYLES } else { 0.0 }) * FACADE_STYLE_STRIDE
+    }
+}
+
+// Material codes, stored in the vertex colour alpha.
+/// plain, lit by the baked light and graded
+pub const MATERIAL_PLAIN: u8 = 0;
+/// as plain, but multiplied by the per-draw tint (car paint)
+pub const MATERIAL_TINT: u8 = 255;
+/// self-lit neon: not graded, barely fogged
+pub const MATERIAL_GLOW: u8 = 128;
+/// wet asphalt: reflects the sky at grazing angles
+pub const MATERIAL_WET: u8 = 64;
+/// water: rippled sky reflection
+pub const MATERIAL_WATER: u8 = 32;
+/// additive light (drawn in the glow pass only)
+pub const MATERIAL_ADDITIVE: u8 = 96;
+/// additive light multiplied by the per-draw tint
+pub const MATERIAL_ADDITIVE_TINT: u8 = 192;
+/// tree crowns: plain, but coloured by the season (uv.x: the crown's kind and seed, see `leaf_uv`)
+pub const MATERIAL_LEAF: u8 = 160;
+
+/// Kinds of tree crown, for the colours of the seasons.
+#[derive(Clone, Copy)]
+pub enum Crown {
+    /// turns gold, orange, red or rust in autumn and is bare in winter; some blossom in spring
+    Broadleaf = 0,
+    /// birches and poplars: turn gold
+    Birch = 1,
+    /// evergreen
+    Conifer = 2,
+    Palm = 3,
+}
+
+/// Largest fraction a seed may have in `leaf_uv`, so that it stays below the next kind.
+const MAX_SEED_FRACTION: f32 = 0.999;
+
+/// uv of a tree crown's vertices: its kind and a random number of its own (0..1), which spreads
+/// out when each tree turns and drops its leaves and picks its autumn colour.
+pub fn leaf_uv(kind: Crown, seed: f32) -> [f32; 2] {
+    [kind as i32 as f32 + seed.rem_euclid(1.0).min(MAX_SEED_FRACTION), -1.0]
+}
+
+/// A colour with the face shading of the baked light for a face with this normal.
+pub fn shade(color: [u8; 3], normal: Vec3) -> [u8; 3] {
+    let unit_normal = normal.normalize_or_zero();
+    let diffuse = unit_normal.dot(BAKED_LIGHT_DIRECTION.normalize()).max(0.0);
+    let brightness = BAKED_AMBIENT + BAKED_DIFFUSE * diffuse;
+    color.map(|channel| (channel as f32 * brightness).min(255.0) as u8)
+}
+
+/// A point of the ground plane lifted to height `y`.
+pub fn to_3d(point: Vec2, y: f32) -> Vec3 {
+    Vec3::new(point.x, y, point.y)
+}
+
+/// How vertices added to a mesh are put on the terrain (heights given relative to the ground).
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub enum Placement {
+    /// as given (vehicle models, the map, geometry with absolute heights)
+    #[default]
+    Local,
+    /// draped over the terrain vertex by vertex (ground layers)
+    Drape,
+    /// an object standing on the ground at height `base`: it is lifted rigidly, but its lowest
+    /// metres stretch down (or up) to meet the ground under each vertex, so walls on a slope
+    /// neither float nor hang in the air
+    Stand(f32),
+    /// lifted rigidly by this much (things on bridges and ramps)
+    Lift(f32),
+}
+
+/// Height of the band at the foot of standing objects that follows the ground.
+const STAND_BLEND_HEIGHT: f32 = 4.0;
+/// How far the foot of a standing object stretches to meet the ground at most.
+const STAND_MAX_STRETCH: f32 = 0.8 * STAND_BLEND_HEIGHT;
+
+impl Placement {
+    pub fn apply(self, point: Vec3) -> Vec3 {
+        let y = match self {
+            Placement::Local => return point,
+            Placement::Drape => point.y + terrain::height(Vec2::new(point.x, point.z)),
+            Placement::Stand(base) => {
+                let ground = terrain::height(Vec2::new(point.x, point.z));
+                let follow_ground = (1.0 - point.y / STAND_BLEND_HEIGHT).clamp(0.0, 1.0);
+                point.y + base + (ground - base).clamp(-STAND_MAX_STRETCH, STAND_MAX_STRETCH) * follow_ground
+            }
+            Placement::Lift(base) => point.y + base,
+        };
+        Vec3::new(point.x, y, point.z)
+    }
+}
+
+/// Corners of a light's fan (see `MeshBuilder::glow_fan`).
+const GLOW_FAN_SEGMENTS: u32 = 12;
+/// Offset of the facade pattern on the sides of a frustum (where its window columns start).
+const FRUSTUM_FACADE_SHIFT: f32 = 13.2;
+/// A frustum whose top radius is below this comes to a point.
+const POINTED_RADIUS: f32 = 1e-4;
+/// Beams steeper than this (the y of their unit direction) are squared up to the x axis.
+const STEEP_BEAM: f32 = 0.9;
+
+pub struct MeshBuilder {
+    pub vertices: Vec<MeshVertex>,
+    pub indices: Vec<u32>,
+    pub min: Vec3,
+    pub max: Vec3,
+    /// placement of vertices added from now on
+    pub placement: Placement,
+}
+
+impl Default for MeshBuilder {
+    /// An empty mesh with an empty (inverted) bounding box, so the first vertex sets it.
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MeshBuilder {
+    pub fn new() -> Self {
+        MeshBuilder {
+            vertices: Vec::new(),
+            indices: Vec::new(),
+            min: Vec3::splat(f32::MAX),
+            max: Vec3::splat(f32::MIN),
+            placement: Placement::Local,
+        }
+    }
+
+    pub fn with_capacity(vertices: usize, indices: usize) -> Self {
+        MeshBuilder { vertices: Vec::with_capacity(vertices), indices: Vec::with_capacity(indices), ..Self::new() }
+    }
+
+    /// The index the next vertex added will get.
+    pub fn next_index(&self) -> u32 {
+        self.vertices.len() as u32
+    }
+
+    pub fn vertex(&mut self, position: Vec3, color: [u8; 3], tinted: bool, uv: [f32; 2]) -> u32 {
+        self.vertex_with_material(position, color, if tinted { MATERIAL_TINT } else { MATERIAL_PLAIN }, uv)
+    }
+
+    /// Vertex with an explicit material code.
+    pub fn vertex_with_material(&mut self, position: Vec3, color: [u8; 3], material: u8, uv: [f32; 2]) -> u32 {
+        let position = self.placement.apply(position);
+        self.min = self.min.min(position);
+        self.max = self.max.max(position);
+        self.vertices.push(MeshVertex { position: position.to_array(), color: [color[0], color[1], color[2], material], uv });
+        (self.vertices.len() - 1) as u32
+    }
+
+    /// Triangle with a material code.
+    pub fn triangle_with_material(&mut self, corner_a: Vec3, corner_b: Vec3, corner_c: Vec3, color: [u8; 3], material: u8) {
+        let first = self.vertex_with_material(corner_a, color, material, PLAIN_UV);
+        let second = self.vertex_with_material(corner_b, color, material, PLAIN_UV);
+        let third = self.vertex_with_material(corner_c, color, material, PLAIN_UV);
+        self.indices.extend_from_slice(&[first, second, third]);
+    }
+
+    pub fn triangle(&mut self, corner_a: Vec3, corner_b: Vec3, corner_c: Vec3, color: [u8; 3]) {
+        let first = self.vertex(corner_a, color, true, PLAIN_UV);
+        let second = self.vertex(corner_b, color, true, PLAIN_UV);
+        let third = self.vertex(corner_c, color, true, PLAIN_UV);
+        self.indices.extend_from_slice(&[first, second, third]);
+    }
+
+    /// The two triangles of a quad whose four vertices were just added, from `first` on.
+    fn quad_indices(&mut self, first: u32) {
+        self.indices.extend_from_slice(&[first, first + 1, first + 2, first, first + 2, first + 3]);
+    }
+
+    /// Quad with per-corner colours and a material code.
+    pub fn quad_with_corner_colors(&mut self, corners: [Vec3; 4], colors: [[u8; 3]; 4], material: u8) {
+        let first = self.next_index();
+        for (corner, color) in corners.into_iter().zip(colors) {
+            self.vertex_with_material(corner, color, material, PLAIN_UV);
+        }
+        self.quad_indices(first);
+    }
+
+    /// Quad with its corners in order around its perimeter.
+    pub fn quad_with_uv(&mut self, corners: [Vec3; 4], color: [u8; 3], tinted: bool, uvs: [[f32; 2]; 4]) {
+        let first = self.next_index();
+        for (corner, uv) in corners.into_iter().zip(uvs) {
+            self.vertex(corner, color, tinted, uv);
+        }
+        self.quad_indices(first);
+    }
+
+    pub fn quad(&mut self, corners: [Vec3; 4], color: [u8; 3]) {
+        self.quad_with_uv(corners, color, true, [PLAIN_UV; 4]);
+    }
+
+    /// Flat horizontal quad from a 2D quad at height `y`.
+    pub fn flat_quad(&mut self, corner_a: Vec2, corner_b: Vec2, corner_c: Vec2, corner_d: Vec2, y: f32, color: [u8; 3]) {
+        self.quad([to_3d(corner_a, y), to_3d(corner_b, y), to_3d(corner_c, y), to_3d(corner_d, y)], color);
+    }
+
+    /// Radial light: a fan from a bright centre to a dark rim (for the additive pass).
+    /// `axis_x` and `axis_y` are the semi-axes of the ellipse.
+    pub fn glow_fan(&mut self, centre: Vec3, axis_x: Vec3, axis_y: Vec3, color: [u8; 3], material: u8) {
+        let hub = self.vertex_with_material(centre, color, material, PLAIN_UV);
+        for segment in 0..GLOW_FAN_SEGMENTS {
+            let angle = segment as f32 / GLOW_FAN_SEGMENTS as f32 * TAU;
+            self.vertex_with_material(centre + axis_x * angle.cos() + axis_y * angle.sin(), [0, 0, 0], material, PLAIN_UV);
+        }
+        for segment in 0..GLOW_FAN_SEGMENTS {
+            self.indices.extend_from_slice(&[hub, hub + 1 + segment, hub + 1 + (segment + 1) % GLOW_FAN_SEGMENTS]);
+        }
+    }
+
+    /// Makes the vertices from `first` on self-lit in `color`.
+    pub fn mark_self_lit(&mut self, first: usize, color: [u8; 3]) {
+        for vertex in &mut self.vertices[first..] {
+            vertex.color = [color[0], color[1], color[2], MATERIAL_GLOW];
+        }
+    }
+
+    /// Makes the vertices from `first` on a tree crown of this kind (see `leaf_uv`).
+    pub fn mark_leaves(&mut self, first: usize, kind: Crown, seed: f32) {
+        let uv = leaf_uv(kind, seed);
+        for vertex in &mut self.vertices[first..] {
+            vertex.color[3] = MATERIAL_LEAF;
+            vertex.uv = uv;
+        }
+    }
+
+    /// Appends another mesh as it is (already placed).
+    pub fn extend(&mut self, other: &MeshBuilder) {
+        let first = self.next_index();
+        self.vertices.extend_from_slice(&other.vertices);
+        self.indices.extend(other.indices.iter().map(|index| index + first));
+        self.min = self.min.min(other.min);
+        self.max = self.max.max(other.max);
+    }
+
+    /// Appends another mesh (placed by this mesh's `placement`).
+    pub fn append(&mut self, other: &MeshBuilder) {
+        if other.indices.is_empty() {
+            return;
+        }
+        let first = self.next_index();
+        if self.placement == Placement::Local {
+            self.vertices.extend_from_slice(&other.vertices);
+            self.min = self.min.min(other.min);
+            self.max = self.max.max(other.max);
+        } else {
+            for vertex in &other.vertices {
+                let position = self.placement.apply(Vec3::from(vertex.position));
+                self.min = self.min.min(position);
+                self.max = self.max.max(position);
+                self.vertices.push(MeshVertex { position: position.to_array(), ..*vertex });
+            }
+        }
+        self.indices.extend(other.indices.iter().map(|index| index + first));
+    }
+
+    /// Regular `sides`-sided frustum around a vertical axis (a prism if the radii are equal, a
+    /// pyramid if the top radius is 0), lit per face. `rotation` turns the polygon. `facade` =
+    /// Some(style offset) puts the facade pattern on the sides (window rows of 3 per metre-floor),
+    /// None leaves them plain.
+    pub fn frustum(&mut self, centre: Vec2, bottom_radius: f32, top_radius: f32, bottom_y: f32, top_y: f32, sides: usize, rotation: f32, color: [u8; 3], facade: Option<f32>) {
+        let corner = |index: usize, radius: f32, y: f32| {
+            let angle = rotation + index as f32 / sides as f32 * TAU;
+            Vec3::new(centre.x + angle.cos() * radius, y, centre.y + angle.sin() * radius)
+        };
+        let side_width = 2.0 * bottom_radius * (PI / sides as f32).sin();
+        for side in 0..sides {
+            let (bottom_start, bottom_end) = (corner(side, bottom_radius, bottom_y), corner(side + 1, bottom_radius, bottom_y));
+            let (top_end, top_start) = (corner(side + 1, top_radius, top_y), corner(side, top_radius, top_y));
+            let normal = (bottom_end - bottom_start).cross(top_start - bottom_start).normalize_or_zero();
+            let outwards = Vec3::new(bottom_start.x - centre.x, 0.0, bottom_start.z - centre.y);
+            let normal = if normal.dot(outwards) < 0.0 { -normal } else { normal };
+            let side_color = shade(color, normal);
+            match facade {
+                Some(style_offset) => {
+                    let u_start = style_offset + FRUSTUM_FACADE_SHIFT + side as f32 * side_width;
+                    let height = (top_y - bottom_y).max(0.0);
+                    let uvs = [[u_start, 0.0], [u_start + side_width, 0.0], [u_start + side_width, height], [u_start, height]];
+                    self.quad_with_uv([bottom_start, bottom_end, top_end, top_start], side_color, true, uvs);
+                }
+                None if top_radius <= POINTED_RADIUS => {
+                    let first = self.vertex(bottom_start, side_color, true, PLAIN_UV);
+                    let second = self.vertex(bottom_end, side_color, true, PLAIN_UV);
+                    let apex = self.vertex(top_start, side_color, true, PLAIN_UV);
+                    self.indices.extend_from_slice(&[first, second, apex]);
+                }
+                None => self.quad([bottom_start, bottom_end, top_end, top_start], side_color),
+            }
+        }
+    }
+
+    /// Thin square beam between two points (lattice members, posts, braces).
+    pub fn beam(&mut self, start: Vec3, end: Vec3, half_width: f32, color: [u8; 3]) {
+        let direction = (end - start).normalize_or_zero();
+        if direction == Vec3::ZERO {
+            return;
+        }
+        let up = if direction.y.abs() > STEEP_BEAM { Vec3::X } else { Vec3::Y };
+        let side = direction.cross(up).normalize() * half_width;
+        let other_side = direction.cross(side).normalize() * half_width;
+        let corners = [side + other_side, side - other_side, -side - other_side, -side + other_side];
+        for index in 0..4 {
+            let (corner, next) = (corners[index], corners[(index + 1) % 4]);
+            let normal = (corner + next).normalize_or_zero();
+            self.quad([start + corner, start + next, end + next, end + corner], shade(color, normal));
+        }
+    }
+
+    /// Axis-aligned self-lit box (no baked shading).
+    pub fn glow_box(&mut self, min: Vec3, max: Vec3, color: [u8; 3]) {
+        let first = self.vertices.len();
+        self.cuboid(min, max, color, false);
+        self.mark_self_lit(first, color);
+    }
+
+    /// Axis-aligned box in local space, with lighting baked by face normal.
+    pub fn cuboid(&mut self, min: Vec3, max: Vec3, color: [u8; 3], tinted: bool) {
+        let (low, high) = (min, max);
+        let faces: [([Vec3; 4], Vec3); 6] = [
+            ([Vec3::new(low.x, high.y, low.z), Vec3::new(high.x, high.y, low.z), Vec3::new(high.x, high.y, high.z), Vec3::new(low.x, high.y, high.z)], Vec3::Y),
+            ([Vec3::new(low.x, low.y, low.z), Vec3::new(high.x, low.y, low.z), Vec3::new(high.x, low.y, high.z), Vec3::new(low.x, low.y, high.z)], -Vec3::Y),
+            ([Vec3::new(high.x, low.y, low.z), Vec3::new(high.x, high.y, low.z), Vec3::new(high.x, high.y, high.z), Vec3::new(high.x, low.y, high.z)], Vec3::X),
+            ([Vec3::new(low.x, low.y, low.z), Vec3::new(low.x, high.y, low.z), Vec3::new(low.x, high.y, high.z), Vec3::new(low.x, low.y, high.z)], -Vec3::X),
+            ([Vec3::new(low.x, low.y, high.z), Vec3::new(high.x, low.y, high.z), Vec3::new(high.x, high.y, high.z), Vec3::new(low.x, high.y, high.z)], Vec3::Z),
+            ([Vec3::new(low.x, low.y, low.z), Vec3::new(high.x, low.y, low.z), Vec3::new(high.x, high.y, low.z), Vec3::new(low.x, high.y, low.z)], -Vec3::Z),
+        ];
+        for (corners, normal) in faces {
+            self.quad_with_uv(corners, shade(color, normal), tinted, [PLAIN_UV; 4]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounds_start_empty_and_grow() {
+        for mut mesh in [MeshBuilder::new(), MeshBuilder::default(), MeshBuilder::with_capacity(3, 3)] {
+            mesh.triangle(Vec3::new(5.0, 1.0, 5.0), Vec3::new(6.0, 1.0, 5.0), Vec3::new(5.0, 2.0, 6.0), [9, 9, 9]);
+            assert_eq!((mesh.min, mesh.max), (Vec3::new(5.0, 1.0, 5.0), Vec3::new(6.0, 2.0, 6.0)));
+        }
+    }
+
+    #[test]
+    fn extend_offsets_the_indices() {
+        let mut first = MeshBuilder::new();
+        first.triangle(Vec3::ZERO, Vec3::X, Vec3::Z, [1, 1, 1]);
+        let mut second = MeshBuilder::new();
+        second.triangle(Vec3::Y, Vec3::X + Vec3::Y, Vec3::Z + Vec3::Y, [2, 2, 2]);
+        first.extend(&second);
+        assert_eq!(first.indices, vec![0, 1, 2, 3, 4, 5]);
+        assert_eq!((first.min, first.max), (Vec3::ZERO, Vec3::ONE));
+    }
+}

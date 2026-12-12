@@ -1,0 +1,336 @@
+//! The game: the player (on foot or in a vehicle), the traffic, the camera, the time of day and
+//! the weather, and drawing it all.
+//!
+//! - `controls`: the keys and the mouse, the clock and the settings
+//! - `on_foot`: the player on foot, getting in and out of vehicles
+//! - `vehicles`: the physics of the player's and the parked vehicles, collisions between them,
+//!   the tractor beam, spawning
+//! - `traffic`: AI traffic around the player
+//! - `teleport`: the landmarks to jump to
+//! - `camera`: the chase, far, hood and top cameras
+//! - `scene`: drawing the 3D world
+//! - `overlay`: drawing the HUD, the full-screen map and the help
+
+mod camera;
+mod controls;
+mod on_foot;
+mod overlay;
+mod scene;
+mod teleport;
+mod traffic;
+mod vehicles;
+
+pub use camera::CameraMode;
+
+use crate::cli::{Args, StartMenu};
+use crate::environment::daynight;
+use crate::environment::season::{Calendar, Season};
+use crate::environment::weather::{Weather, WeatherKind};
+use crate::osm;
+use crate::render::{GpuMesh, Renderer};
+use crate::settings::Settings;
+use crate::terrain;
+use crate::ui::hud::Hud;
+use crate::ui::menu::{self, Fleet, Menu};
+use crate::vehicle::aircraft;
+use crate::vehicle::car::{GLOW_COLORS, PAINT};
+use crate::vehicle::{self, forward, Vehicle, VehicleKind};
+use crate::world::World;
+use camera::Camera;
+use macroquad::prelude::*;
+use on_foot::OnFoot;
+
+/// Things further apart in height than this are on different levels (a bridge and the road
+/// under it), m.
+const SAME_LEVEL: f32 = 2.5;
+/// How long a message stays on the screen, s.
+const MESSAGE_TIME: f32 = 3.0;
+/// The longest time step: slower frames slow the game down rather than make the physics jump, s.
+const MAX_TIME_STEP: f32 = 1.0 / 20.0;
+/// The frame rate shown is smoothed: each frame it keeps this share of the last value and takes
+/// this share of the new one. It starts at this.
+const FPS_KEPT: f32 = 0.95;
+const FPS_TAKEN: f32 = 0.05;
+const INITIAL_FPS: f32 = 60.0;
+/// The camera's speed (which the rain streaks past) is smoothed, taking this share of the new
+/// value each frame, and capped, m/s.
+const CAMERA_VELOCITY_SMOOTHING: f32 = 0.3;
+const MAX_CAMERA_SPEED: f32 = 120.0;
+/// The player's first car: hot pink with a cyan underglow.
+const PLAYER_PAINT: [f32; 3] = PAINT[0];
+const PLAYER_GLOW: [f32; 3] = GLOW_COLORS[1];
+/// An aircraft started in the air flies at this share above its stall speed, at this throttle.
+const AIRBORNE_START_SPEED: f32 = 1.5;
+const AIRBORNE_START_THROTTLE: f32 = 0.6;
+
+/// Inputs from the command line held all the time, for demos and screenshots.
+struct DemoInput {
+    throttle: f32,
+    steering: f32,
+    /// a saucer's tractor beam stays on
+    beam: bool,
+}
+
+pub struct Game {
+    world: World,
+    hud: Hud,
+    renderer: Renderer,
+    /// body and additive light (beams, tail glow, underglow) per kind of vehicle, in the order of
+    /// `VehicleKind::ALL`
+    models: Vec<GpuMesh>,
+    glow_models: Vec<GpuMesh>,
+    person: GpuMesh,
+    /// shadows, propeller, afterburner and tractor beam of the aircraft
+    aircraft: aircraft::Meshes,
+    vehicles: Vec<Vehicle>,
+    /// the player, when not in a vehicle
+    on_foot: Option<OnFoot>,
+    camera: Camera,
+    show_map: bool,
+    map_zoom: f32,
+    /// how far the full-screen map is moved from the player, m
+    map_pan: Vec2,
+    show_help: bool,
+    /// the message on the screen and how long it stays, s
+    message: Option<(String, f32)>,
+    last_mouse: Vec2,
+    fps: f32,
+    /// time of day in hours (0..24)
+    time_of_day: f32,
+    /// the date (the seasons) and the weather
+    calendar: Calendar,
+    weather: Weather,
+    /// the season and weather settings last applied (they change in the menu, and with L and K)
+    applied_settings: (Option<Season>, Option<WeatherKind>),
+    /// how fast the camera moves (the rain streaks past it), and where it was last frame
+    camera_velocity: Vec3,
+    last_eye: Option<Vec3>,
+    /// time of day stands still (P)
+    time_paused: bool,
+    /// the player is in the Mielno resort (for the welcome message)
+    in_resort: bool,
+    demo: DemoInput,
+    settings: Settings,
+    /// the pause menu (Esc); the game stands still while it is open
+    menu: Menu,
+}
+
+impl Game {
+    /// The game in the built `world`, at the time, date and weather of `args` (or of the
+    /// settings), with nobody in it yet (see `start`).
+    pub fn new(world: World, hud: Hud, renderer: Renderer, args: &Args) -> Game {
+        let models = VehicleKind::ALL.iter().map(|kind| vehicle::build_model(*kind, &renderer)).collect();
+        let glow_models = VehicleKind::ALL.iter().map(|kind| vehicle::build_glow(*kind, &renderer)).collect();
+        let person = on_foot::build_person(&renderer);
+        let aircraft = aircraft::Meshes::new(&renderer);
+
+        // the year starts today (or on --date) and runs, unless a season is held; the game starts
+        // a little before sunset. The weather is random, except in screenshots.
+        let settings = Settings::load();
+        let held_season = args.season.unwrap_or(settings.season);
+        let held_weather = args.weather.unwrap_or(settings.weather);
+        let mut calendar = Calendar::new(held_season);
+        if let (Some((month, day)), None) = (args.date, held_season) {
+            calendar.set_date(month, day);
+        }
+        let time_of_day = args.time.unwrap_or_else(|| daynight::start_hour(calendar.declination())).rem_euclid(daynight::HOURS_PER_DAY);
+        let seed = if args.screenshot.is_some() {
+            1
+        } else {
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |since| since.as_nanos() as u64)
+        };
+        let weather = Weather::new(held_weather, &calendar, time_of_day, seed);
+
+        Game {
+            world,
+            hud,
+            renderer,
+            models,
+            glow_models,
+            person,
+            aircraft,
+            vehicles: Vec::new(),
+            on_foot: None,
+            camera: Camera::new(args.camera.unwrap_or(CameraMode::Chase), args.pitch, args.zoom),
+            show_map: args.map,
+            map_zoom: args.map_zoom,
+            map_pan: Vec2::ZERO,
+            show_help: false,
+            message: None,
+            last_mouse: Vec2::from(mouse_position()),
+            fps: INITIAL_FPS,
+            time_of_day,
+            calendar,
+            weather,
+            // (the command line's choices stand until the settings change)
+            applied_settings: (settings.season, settings.weather),
+            camera_velocity: Vec3::ZERO,
+            last_eye: None,
+            time_paused: false,
+            in_resort: false,
+            demo: DemoInput { throttle: args.throttle, steering: args.steering, beam: args.beam },
+            settings,
+            menu: Menu::new(),
+        }
+    }
+
+    /// Puts the player in their first vehicle (an aircraft with `--fly` or `--craft`) at the
+    /// starting place, opens a menu if asked to and places the camera.
+    pub fn start(&mut self, args: &Args) {
+        let kind = match (args.craft, args.fly) {
+            (Some(kind), _) => kind,
+            (None, Some(_)) => VehicleKind::Plane,
+            _ => VehicleKind::Hatchback,
+        };
+        let mut player = Vehicle::new(kind, Vec2::ZERO, 0.0, 0.0, PLAYER_PAINT, PLAYER_GLOW);
+        player.is_player = true;
+        self.vehicles.push(player);
+        self.teleport(args.landmark.unwrap_or(0).min(teleport::LANDMARKS.len() - 1));
+        if let Some((latitude, longitude)) = args.position {
+            self.teleport_to("position", osm::project(latitude, longitude));
+        }
+        if let Some(yaw) = args.yaw {
+            if let Some(index) = self.player_index() {
+                self.vehicles[index].heading = yaw;
+            }
+            self.camera.yaw = yaw;
+        }
+        if let (Some(altitude), Some(index)) = (args.fly, self.player_index()) {
+            let vehicle = &mut self.vehicles[index];
+            if let Some(flight) = vehicle.flight.as_mut() {
+                flight.altitude = altitude.max(0.0);
+                vehicle.y += flight.altitude;
+                if vehicle.kind != VehicleKind::Saucer {
+                    flight.speed = if flight.altitude > 0.0 { vehicle.kind.aero().stall_speed * AIRBORNE_START_SPEED } else { 0.0 };
+                    flight.throttle = AIRBORNE_START_THROTTLE;
+                    vehicle.velocity = forward(vehicle.heading) * flight.speed;
+                }
+            }
+        }
+        self.show_message("Welcome to Koszalin! Press H for controls.");
+        match args.menu {
+            Some(StartMenu::Cars) => self.menu.open_spawn(Fleet::Cars),
+            Some(StartMenu::Aircraft) => self.menu.open_spawn(Fleet::Aircraft),
+            Some(page) => self.menu.open_at(page == StartMenu::Settings),
+            None => {}
+        }
+        let (eye, _, _) = self.update_camera(1.0);
+        self.camera.eye = eye;
+    }
+
+    /// The game loop, until the player quits (or the screenshot of `args` is taken).
+    pub async fn run(&mut self, args: &Args) {
+        let mut frame = 0u32;
+        loop {
+            let frame_time = get_frame_time();
+            let dt = frame_time.min(MAX_TIME_STEP);
+            self.fps = self.fps * FPS_KEPT + (1.0 / frame_time.max(1e-4)) * FPS_TAKEN;
+            // the game stands still while the pause menu is open (and in the frame that closes it)
+            let paused = self.menu.open;
+            match self.menu.update(&mut self.settings) {
+                menu::Action::Quit => break,
+                // no camera jump from the mouse having moved over the menu
+                menu::Action::Resume => self.last_mouse = Vec2::from(mouse_position()),
+                menu::Action::Spawn(kind) => {
+                    self.spawn_picked(kind);
+                    self.last_mouse = Vec2::from(mouse_position());
+                }
+                menu::Action::None => {}
+            }
+            self.apply_settings();
+            let dt = if paused { 0.0 } else { dt };
+            if !paused {
+                self.update(dt);
+            }
+            let (eye, target, up) = self.update_camera(dt);
+            let (eye, target, up) = match (args.eye, args.look) {
+                (Some(eye), Some(look)) => {
+                    // heights above the ground
+                    let (eye_point, look_point) = (osm::project(eye.0, eye.1), osm::project(look.0, look.1));
+                    (
+                        Vec3::new(eye_point.x, eye.2 + terrain::height(eye_point), eye_point.y),
+                        Vec3::new(look_point.x, look.2 + terrain::height(look_point), look_point.y),
+                        Vec3::Y,
+                    )
+                }
+                _ => (eye, target, up),
+            };
+            if let Some(last) = self.last_eye
+                && dt > 0.0
+            {
+                self.camera_velocity = self.camera_velocity.lerp(((eye - last) / dt).clamp_length_max(MAX_CAMERA_SPEED), CAMERA_VELOCITY_SMOOTHING);
+            }
+            self.last_eye = Some(eye);
+            self.draw_world(eye, target, up);
+            self.draw_overlay();
+
+            frame += 1;
+            if let Some(path) = &args.screenshot
+                && frame == args.frames
+            {
+                save_screenshot(path);
+                break;
+            }
+            next_frame().await;
+        }
+    }
+
+    /// One step of the game, `dt` seconds long.
+    fn update(&mut self, dt: f32) {
+        self.handle_toggles();
+        self.advance_clock(dt);
+        self.greet_resort();
+        self.handle_spawn_keys();
+        self.handle_mouse(dt);
+        let arrows = controls::Arrows::read();
+        self.walk(arrows, dt);
+        self.move_vehicles(arrows, dt);
+        self.run_tractor_beam(dt);
+        self.drive_traffic(dt);
+        self.collide_vehicles();
+        self.manage_traffic();
+        if let Some((_, time_left)) = self.message.as_mut() {
+            *time_left -= dt;
+            if *time_left <= 0.0 {
+                self.message = None;
+            }
+        }
+    }
+
+    fn player_index(&self) -> Option<usize> {
+        self.vehicles.iter().position(|vehicle| vehicle.is_player)
+    }
+
+    /// Height of the player's feet or wheels.
+    fn player_height(&self) -> f32 {
+        if let Some(person) = &self.on_foot {
+            return person.y;
+        }
+        self.player_index().map(|index| self.vehicles[index].y).unwrap_or(0.0)
+    }
+
+    /// Where the player is, and which way they face.
+    fn player_pose(&self) -> (Vec2, f32) {
+        if let Some(person) = &self.on_foot {
+            return (person.position, person.heading);
+        }
+        match self.player_index() {
+            Some(index) => (self.vehicles[index].position, self.vehicles[index].heading),
+            None => (Vec2::ZERO, 0.0),
+        }
+    }
+
+    fn show_message(&mut self, text: impl Into<String>) {
+        self.message = Some((text.into(), MESSAGE_TIME));
+    }
+}
+
+/// Saves the screen as a PNG (opaque: the alpha the scene leaves behind is not wanted).
+fn save_screenshot(path: &str) {
+    let mut image = get_screen_data();
+    for pixel in image.bytes.chunks_mut(4) {
+        pixel[3] = 255;
+    }
+    image.export_png(path);
+    println!("Screenshot saved to {path}");
+}

@@ -1,0 +1,193 @@
+//! The keys and the mouse (besides driving and flying, see `vehicles`, and walking, see
+//! `on_foot`): the map, the help, the camera, the time of day, the season and the weather,
+//! teleports and spawning.
+
+use super::Game;
+use crate::environment::daynight::{self, HOURS_PER_DAY, MINUTES_PER_HOUR};
+use crate::geometry::lerp_angle;
+use crate::scenery::mielno;
+use crate::ui::menu::Fleet;
+use macroquad::prelude::*;
+
+/// Arrow keys or WASD held down.
+#[derive(Clone, Copy)]
+pub(super) struct Arrows {
+    pub left: bool,
+    pub right: bool,
+    pub up: bool,
+    pub down: bool,
+}
+
+impl Arrows {
+    pub fn read() -> Arrows {
+        Arrows {
+            left: is_key_down(KeyCode::A) || is_key_down(KeyCode::Left),
+            right: is_key_down(KeyCode::D) || is_key_down(KeyCode::Right),
+            up: is_key_down(KeyCode::W) || is_key_down(KeyCode::Up),
+            down: is_key_down(KeyCode::S) || is_key_down(KeyCode::Down),
+        }
+    }
+
+    /// Right (+1), left (-1) or neither.
+    pub fn sideways(self) -> f32 {
+        (self.right as i32 - self.left as i32) as f32
+    }
+
+    /// Up (+1), down (-1) or neither.
+    pub fn forwards(self) -> f32 {
+        (self.up as i32 - self.down as i32) as f32
+    }
+}
+
+/// The number keys jump to the landmarks, in this order.
+const TELEPORT_KEYS: [KeyCode; 10] = [KeyCode::Key1, KeyCode::Key2, KeyCode::Key3, KeyCode::Key4, KeyCode::Key5, KeyCode::Key6, KeyCode::Key7, KeyCode::Key8, KeyCode::Key9, KeyCode::Key0];
+/// The welcome to Mielno is shown when the resort's zone reaches this, and again after it has
+/// dropped below this.
+const RESORT_ARRIVAL: f32 = 0.6;
+const RESORT_DEPARTURE: f32 = 0.3;
+/// Each notch of the mouse wheel zooms the map by this factor, within these limits.
+const MAP_ZOOM_STEP: f32 = 1.2;
+const MIN_MAP_ZOOM: f32 = 0.8;
+const MAX_MAP_ZOOM: f32 = 48.0;
+/// Each notch of the mouse wheel moves the camera this factor nearer, within these limits.
+const CAMERA_ZOOM_STEP: f32 = 0.88;
+const MIN_CAMERA_ZOOM: f32 = 0.4;
+const MAX_CAMERA_ZOOM: f32 = 4.0;
+/// Dragging turns the camera round by this many radians per pixel and pitches it by this many,
+/// within these limits; let go, it swings back behind the player at this rate (1/s).
+const ORBIT_PER_PIXEL: f32 = 0.006;
+const PITCH_PER_PIXEL: f32 = 0.004;
+const MIN_PITCH: f32 = -0.25;
+const MAX_PITCH: f32 = 1.2;
+const ORBIT_RETURN_RATE: f32 = 1.5;
+
+impl Game {
+    /// Map, help, camera mode, getting in and out, weather, season, teleports.
+    pub(super) fn handle_toggles(&mut self) {
+        if is_key_pressed(KeyCode::M) {
+            self.show_map = !self.show_map;
+            self.map_pan = Vec2::ZERO;
+        }
+        if is_key_pressed(KeyCode::H) || is_key_pressed(KeyCode::F1) {
+            self.show_help = !self.show_help;
+        }
+        if is_key_pressed(KeyCode::V) || is_key_pressed(KeyCode::C) {
+            self.camera.mode = self.camera.mode.next();
+        }
+        if is_key_pressed(KeyCode::F) || is_key_pressed(KeyCode::Enter) {
+            self.get_in_or_out();
+        }
+        if is_key_pressed(KeyCode::K) {
+            self.settings.step_weather(1, true);
+            self.settings.save();
+            self.show_message(match self.settings.weather {
+                Some(weather) => format!("Weather: {} (K: next)", weather.name().to_lowercase()),
+                None => "The weather changes by itself (K: next)".to_string(),
+            });
+        }
+        if is_key_pressed(KeyCode::L) {
+            self.settings.step_season(1, true);
+            self.settings.save();
+            self.show_message(match self.settings.season {
+                Some(season) => format!("Season: {} (L: next)", season.name().to_lowercase()),
+                None => format!("The year runs on: {}, {} (L: next)", self.calendar.season().name().to_lowercase(), self.calendar.date_text()),
+            });
+        }
+        for (landmark, key) in TELEPORT_KEYS.iter().enumerate() {
+            if is_key_pressed(*key) {
+                self.teleport(landmark);
+            }
+        }
+    }
+
+    /// Time of day (P: pause, hold T: fast-forward, also while paused), and the seasons and the
+    /// weather with it.
+    pub(super) fn advance_clock(&mut self, dt: f32) {
+        if is_key_pressed(KeyCode::P) {
+            self.time_paused = !self.time_paused;
+            self.show_message(if self.time_paused { "Time paused (P to resume)" } else { "Time resumed" });
+        }
+        let rate = daynight::MINUTES_PER_SECOND
+            * if is_key_down(KeyCode::T) {
+                daynight::FAST_FORWARD
+            } else if self.time_paused {
+                0.0
+            } else {
+                1.0
+            };
+        let minutes = dt * rate;
+        self.time_of_day = (self.time_of_day + minutes / MINUTES_PER_HOUR).rem_euclid(HOURS_PER_DAY);
+        // the seasons and the weather go with the clock (lightning and falling rain with real time)
+        self.calendar.advance(minutes / MINUTES_PER_HOUR);
+        self.weather.update(minutes, dt, &self.calendar, self.time_of_day);
+    }
+
+    /// Applies season and weather settings changed in the menu or with L and K.
+    pub(super) fn apply_settings(&mut self) {
+        let (season, weather) = (self.settings.season, self.settings.weather);
+        if season != self.applied_settings.0 {
+            self.calendar.hold(season);
+            // a jump to another season brings its ground with it (snow, frozen lakes)
+            if season.is_some() {
+                self.weather.settle_ground(&self.calendar, self.time_of_day);
+            }
+        }
+        if weather != self.applied_settings.1 {
+            self.weather.hold(weather);
+        }
+        self.applied_settings = (season, weather);
+    }
+
+    /// A message when the player arrives in the resort.
+    pub(super) fn greet_resort(&mut self) {
+        let resort = mielno::zone(self.player_pose().0);
+        if resort > RESORT_ARRIVAL && !self.in_resort {
+            self.in_resort = true;
+            self.show_message("Witamy w Mielnie! Między dwoma wodami");
+        } else if resort < RESORT_DEPARTURE {
+            self.in_resort = false;
+        }
+    }
+
+    /// R: back to the road, N: the car menu, J: the aircraft menu.
+    pub(super) fn handle_spawn_keys(&mut self) {
+        if is_key_pressed(KeyCode::R)
+            && let Some(index) = self.player_index()
+            && self.reset_to_road(index)
+        {
+            self.show_message("Vehicle reset to the nearest road");
+        }
+        if is_key_pressed(KeyCode::N) {
+            self.menu.open_spawn(Fleet::Cars);
+        }
+        if is_key_pressed(KeyCode::J) {
+            self.menu.open_spawn(Fleet::Aircraft);
+        }
+    }
+
+    /// Mouse: camera orbit and zoom, or map pan and zoom.
+    pub(super) fn handle_mouse(&mut self, dt: f32) {
+        let mouse = Vec2::from(mouse_position());
+        let moved = mouse - self.last_mouse;
+        self.last_mouse = mouse;
+        let wheel = mouse_wheel().1;
+        if self.show_map {
+            if wheel != 0.0 {
+                self.map_zoom = (self.map_zoom * if wheel > 0.0 { MAP_ZOOM_STEP } else { 1.0 / MAP_ZOOM_STEP }).clamp(MIN_MAP_ZOOM, MAX_MAP_ZOOM);
+            }
+            if is_mouse_button_down(MouseButton::Left) {
+                self.map_pan -= moved / self.hud.map.full_map_scale(self.map_zoom);
+            }
+        } else {
+            if wheel != 0.0 {
+                self.camera.zoom = (self.camera.zoom * if wheel > 0.0 { CAMERA_ZOOM_STEP } else { 1.0 / CAMERA_ZOOM_STEP }).clamp(MIN_CAMERA_ZOOM, MAX_CAMERA_ZOOM);
+            }
+            if is_mouse_button_down(MouseButton::Right) || is_mouse_button_down(MouseButton::Left) {
+                self.camera.orbit += moved.x * ORBIT_PER_PIXEL;
+                self.camera.pitch = (self.camera.pitch + moved.y * PITCH_PER_PIXEL).clamp(MIN_PITCH, MAX_PITCH);
+            } else {
+                self.camera.orbit = lerp_angle(self.camera.orbit, 0.0, (ORBIT_RETURN_RATE * dt).min(1.0));
+            }
+        }
+    }
+}

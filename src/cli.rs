@@ -1,0 +1,184 @@
+//! Command-line options, for screenshots, tests and demos: where to start and in what, the
+//! camera, the time of day, the season and the weather.
+
+use crate::environment::daynight;
+use crate::environment::season::Season;
+use crate::environment::weather::WeatherKind;
+use crate::game::CameraMode;
+use crate::vehicle::VehicleKind;
+
+/// Frames rendered before a screenshot is taken.
+const DEFAULT_SCREENSHOT_FRAMES: u32 = 90;
+/// Height above the ground of an `--eye` or `--look` point without one, m.
+const DEFAULT_POINT_HEIGHT: f32 = 1.5;
+
+/// The menu to start with open.
+#[derive(Clone, Copy, PartialEq)]
+pub enum StartMenu {
+    Main,
+    Settings,
+    Cars,
+    Aircraft,
+}
+
+pub struct Args {
+    /// save a screenshot here after `frames` frames, then quit
+    pub screenshot: Option<String>,
+    pub frames: u32,
+    /// start at this landmark (`--at`, numbered like the keys: 1-9, then 0 for the tenth)
+    pub landmark: Option<usize>,
+    /// start with the full-screen map open, at this zoom
+    pub map: bool,
+    pub map_zoom: f32,
+    /// start with a menu open (`--menu`, or `--menu settings` on its settings page,
+    /// `--menu cars` / `--menu aircraft` for a spawn menu)
+    pub menu: Option<StartMenu>,
+    pub camera: Option<CameraMode>,
+    /// heading of the player and the camera, and the camera's pitch, rad (given in degrees)
+    pub yaw: Option<f32>,
+    pub pitch: Option<f32>,
+    /// camera distance, as a share of the usual
+    pub zoom: f32,
+    /// throttle and steering held all the time (for demos)
+    pub throttle: f32,
+    pub steering: f32,
+    /// start at the road nearest to this latitude, longitude
+    pub position: Option<(f64, f64)>,
+    /// fixed camera for screenshots: eye and target as latitude, longitude, height above the ground
+    pub eye: Option<(f64, f64, f32)>,
+    pub look: Option<(f64, f64, f32)>,
+    /// time of day in hours
+    pub time: Option<f32>,
+    /// start in an aircraft flying at this height
+    pub fly: Option<f32>,
+    /// which aircraft (`--craft plane|jet|saucer`)
+    pub craft: Option<VehicleKind>,
+    /// a saucer's tractor beam stays on (for screenshots)
+    pub beam: bool,
+    /// the weather and the season for this run (`Some(None)`: changing by itself), instead of
+    /// the settings'; and the date to start on (month, day)
+    pub weather: Option<Option<WeatherKind>>,
+    pub season: Option<Option<Season>>,
+    pub date: Option<(u32, u32)>,
+}
+
+/// "lat, lon" or "lat, lon, height" -> the point (the height defaults to eye height).
+fn parse_point(text: &str) -> Option<(f64, f64, f32)> {
+    let mut parts = text.split(',').map(|part| part.trim());
+    let latitude = parts.next()?.parse().ok()?;
+    let longitude = parts.next()?.parse().ok()?;
+    Some((latitude, longitude, parts.next().and_then(|height| height.parse().ok()).unwrap_or(DEFAULT_POINT_HEIGHT)))
+}
+
+/// "19.5" or "19:30" -> hours
+fn parse_time(text: &str) -> Option<f32> {
+    match text.split_once(':') {
+        Some((hours, minutes)) => Some(hours.trim().parse::<f32>().ok()? + minutes.trim().parse::<f32>().ok()? / daynight::MINUTES_PER_HOUR),
+        None => text.trim().parse().ok(),
+    }
+}
+
+/// "auto" -> Some(None), a name -> Some(Some(..)), anything else -> None
+fn parse_choice<T>(text: Option<&str>, parse: impl Fn(&str) -> Option<T>) -> Option<Option<T>> {
+    let text = text?;
+    if text.eq_ignore_ascii_case("auto") { Some(None) } else { parse(text).map(Some) }
+}
+
+/// "a<separator>b" -> the two numbers.
+fn parse_pair<A: std::str::FromStr, B: std::str::FromStr>(text: &str, separators: &[char]) -> Option<(A, B)> {
+    let (first, second) = text.split_once(separators)?;
+    Some((first.trim().parse().ok()?, second.trim().parse().ok()?))
+}
+
+pub fn parse_args() -> Args {
+    let mut args = Args {
+        screenshot: None,
+        frames: DEFAULT_SCREENSHOT_FRAMES,
+        landmark: None,
+        map: false,
+        map_zoom: 1.0,
+        menu: None,
+        camera: None,
+        yaw: None,
+        pitch: None,
+        zoom: 1.0,
+        throttle: 0.0,
+        steering: 0.0,
+        position: None,
+        eye: None,
+        look: None,
+        time: None,
+        fly: None,
+        craft: None,
+        beam: false,
+        weather: None,
+        season: None,
+        date: None,
+    };
+    let words: Vec<String> = std::env::args().collect();
+    let mut index = 1;
+    while index < words.len() {
+        let next = words.get(index + 1).cloned();
+        let number = |default: f32| next.as_deref().and_then(|text| text.parse().ok()).unwrap_or(default);
+        let degrees = || next.as_deref().and_then(|text| text.parse::<f32>().ok()).map(|degrees| degrees.to_radians());
+        // whether the word after the option was its value
+        let mut took_value = true;
+        match words[index].as_str() {
+            "--screenshot" => args.screenshot = next.clone(),
+            "--frames" => args.frames = next.as_deref().and_then(|text| text.parse().ok()).unwrap_or(DEFAULT_SCREENSHOT_FRAMES),
+            // same numbering as the keys: 1-9, then 0 for the tenth place
+            "--at" => args.landmark = next.as_deref().and_then(|text| text.parse::<usize>().ok()).map(|key| if key == 0 { 9 } else { key - 1 }),
+            "--yaw" => args.yaw = degrees(),
+            "--pitch" => args.pitch = degrees(),
+            "--map" => {
+                args.map = true;
+                took_value = false;
+            }
+            "--menu" => {
+                let page = match next.as_deref() {
+                    Some("settings") => Some(StartMenu::Settings),
+                    Some("cars") => Some(StartMenu::Cars),
+                    Some("aircraft") => Some(StartMenu::Aircraft),
+                    _ => None,
+                };
+                took_value = page.is_some();
+                args.menu = Some(page.unwrap_or(StartMenu::Main));
+            }
+            "--map-zoom" => args.map_zoom = number(1.0),
+            "--throttle" => args.throttle = number(1.0),
+            "--steer" => args.steering = number(0.0),
+            "--zoom" => args.zoom = number(1.0),
+            "--pos" => args.position = next.as_deref().and_then(|text| parse_pair(text, &[','])),
+            "--eye" => args.eye = next.as_deref().and_then(parse_point),
+            "--look" => args.look = next.as_deref().and_then(parse_point),
+            "--time" => args.time = next.as_deref().and_then(parse_time),
+            "--fly" => args.fly = next.as_deref().and_then(|text| text.parse().ok()),
+            "--craft" => {
+                args.craft = Some(match next.as_deref() {
+                    Some("jet") => VehicleKind::Jet,
+                    Some("saucer") => VehicleKind::Saucer,
+                    _ => VehicleKind::Plane,
+                })
+            }
+            "--beam" => {
+                args.beam = true;
+                took_value = false;
+            }
+            "--weather" => args.weather = parse_choice(next.as_deref(), WeatherKind::parse),
+            "--season" => args.season = parse_choice(next.as_deref(), Season::parse),
+            // "12-24": month and day
+            "--date" => args.date = next.as_deref().and_then(|text| parse_pair(text, &['-', '.', '/'])),
+            "--cam" => {
+                args.camera = Some(match next.as_deref() {
+                    Some("far") => CameraMode::Far,
+                    Some("hood") => CameraMode::Hood,
+                    Some("top") => CameraMode::Top,
+                    _ => CameraMode::Chase,
+                })
+            }
+            _ => took_value = false,
+        }
+        index += if took_value { 2 } else { 1 };
+    }
+    args
+}

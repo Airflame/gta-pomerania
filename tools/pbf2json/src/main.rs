@@ -19,195 +19,225 @@ use std::io::{BufWriter, Write};
 
 type Tags = Vec<(String, String)>;
 
+/// Node coordinates are kept this far beyond the box (degrees of latitude and longitude, about
+/// 15 km), so that ways crossing its edge keep their whole shape.
+const NEAR_MARGIN_LATITUDE: f64 = 0.15;
+const NEAR_MARGIN_LONGITUDE: f64 = 0.25;
+/// Coordinates are written to 7 decimals (about a centimetre), like OSM stores them.
+const COORDINATE_SCALE: f64 = 1e7;
+/// The start of the bounding box setting in an Overpass query.
+const BBOX_SETTING: &str = "[bbox:";
+/// What Overpass writes before the elements.
+const HEADER: &str = "{\"version\":0.6,\"generator\":\"pbf2json\",\"osm3s\":{\"copyright\":\"The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.\"},\"elements\":[";
+const USAGE: &str = "usage: pbf2json <input.osm.pbf> <output.json> (--query scripts/query.overpassql | --bbox s,w,n,e)";
+
 #[derive(Clone, Copy)]
-struct BBox {
-    s: f64,
-    w: f64,
-    n: f64,
-    e: f64,
+struct BoundingBox {
+    south: f64,
+    west: f64,
+    north: f64,
+    east: f64,
 }
 
-impl BBox {
-    fn contains(&self, lat: f64, lon: f64) -> bool {
-        lat >= self.s && lat <= self.n && lon >= self.w && lon <= self.e
+impl BoundingBox {
+    fn contains(&self, latitude: f64, longitude: f64) -> bool {
+        latitude >= self.south && latitude <= self.north && longitude >= self.west && longitude <= self.east
     }
-    fn grow(&self, dlat: f64, dlon: f64) -> BBox {
-        BBox { s: self.s - dlat, w: self.w - dlon, n: self.n + dlat, e: self.e + dlon }
+
+    fn grow(&self, latitude_margin: f64, longitude_margin: f64) -> BoundingBox {
+        BoundingBox {
+            south: self.south - latitude_margin,
+            west: self.west - longitude_margin,
+            north: self.north + latitude_margin,
+            east: self.east + longitude_margin,
+        }
     }
 }
 
-fn get<'a>(t: &'a Tags, k: &str) -> Option<&'a str> {
-    t.iter().find(|(a, _)| a == k).map(|(_, v)| v.as_str())
+fn tag<'a>(tags: &'a Tags, key: &str) -> Option<&'a str> {
+    tags.iter().find(|(tag_key, _)| tag_key == key).map(|(_, value)| value.as_str())
 }
 
-fn has(t: &Tags, k: &str) -> bool {
-    get(t, k).is_some()
+fn has(tags: &Tags, key: &str) -> bool {
+    tag(tags, key).is_some()
 }
 
-fn is(t: &Tags, k: &str, vals: &[&str]) -> bool {
-    get(t, k).map(|v| vals.contains(&v)).unwrap_or(false)
+fn is(tags: &Tags, key: &str, values: &[&str]) -> bool {
+    tag(tags, key).map(|value| values.contains(&value)).unwrap_or(false)
 }
 
 /// `way[...]` statements of the query.
-fn way_wanted(t: &Tags) -> bool {
-    ["highway", "building", "landuse", "natural", "leisure", "waterway", "railway"].iter().any(|k| has(t, k))
-        || is(t, "amenity", &["parking", "fountain"])
-        || is(t, "barrier", &["city_wall", "wall", "hedge"])
-        || is(t, "man_made", &["pier", "tower", "breakwater", "groyne", "mast"])
+fn way_wanted(tags: &Tags) -> bool {
+    ["highway", "building", "landuse", "natural", "leisure", "waterway", "railway"].iter().any(|key| has(tags, key))
+        || is(tags, "amenity", &["parking", "fountain"])
+        || is(tags, "barrier", &["city_wall", "wall", "hedge"])
+        || is(tags, "man_made", &["pier", "tower", "breakwater", "groyne", "mast"])
 }
 
 /// `relation[type=multipolygon][...]` statements of the query.
-fn relation_wanted(t: &Tags) -> bool {
-    is(t, "type", &["multipolygon"]) && ["landuse", "natural", "leisure", "building"].iter().any(|k| has(t, k))
+fn relation_wanted(tags: &Tags) -> bool {
+    is(tags, "type", &["multipolygon"]) && ["landuse", "natural", "leisure", "building"].iter().any(|key| has(tags, key))
 }
 
 /// `node[...]` statements of the query.
-fn node_wanted(t: &Tags) -> bool {
-    is(t, "natural", &["tree"])
-        || has(t, "place")
-        || is(t, "railway", &["station"])
-        || is(t, "man_made", &["tower", "mast", "lighthouse"])
-        || is(t, "highway", &["traffic_signals", "bus_stop"])
-        || is(t, "amenity", &["bench", "fountain", "shelter"])
-        || is(t, "historic", &["memorial", "monument"])
-        || is(t, "tourism", &["artwork"])
+fn node_wanted(tags: &Tags) -> bool {
+    is(tags, "natural", &["tree"])
+        || has(tags, "place")
+        || is(tags, "railway", &["station"])
+        || is(tags, "man_made", &["tower", "mast", "lighthouse"])
+        || is(tags, "highway", &["traffic_signals", "bus_stop"])
+        || is(tags, "amenity", &["bench", "fountain", "shelter"])
+        || is(tags, "historic", &["memorial", "monument"])
+        || is(tags, "tourism", &["artwork"])
 }
 
-fn tags_json(t: &Tags) -> Value {
-    let mut m = Map::new();
-    for (k, v) in t {
-        m.insert(k.clone(), Value::String(v.clone()));
+fn tags_json(tags: &Tags) -> Value {
+    let mut object = Map::new();
+    for (key, value) in tags {
+        object.insert(key.clone(), Value::String(value.clone()));
     }
-    Value::Object(m)
+    Value::Object(object)
 }
 
-fn collect<'a>(it: impl Iterator<Item = (&'a str, &'a str)>) -> Tags {
-    it.map(|(k, v)| (k.to_string(), v.to_string())).collect()
+fn collect_tags<'a>(tags: impl Iterator<Item = (&'a str, &'a str)>) -> Tags {
+    tags.map(|(key, value)| (key.to_string(), value.to_string())).collect()
 }
 
-fn round7(x: f64) -> f64 {
-    (x * 1e7).round() / 1e7
+fn round_coordinate(degrees: f64) -> f64 {
+    (degrees * COORDINATE_SCALE).round() / COORDINATE_SCALE
 }
 
-fn parse_bbox(s: &str) -> Result<BBox, String> {
-    let v: Vec<f64> = s.split(',').map(|x| x.trim().parse::<f64>()).collect::<Result<_, _>>().map_err(|e| format!("bad bbox '{s}': {e}"))?;
-    if v.len() != 4 {
-        return Err(format!("bbox needs 4 numbers (s,w,n,e), got '{s}'"));
+fn parse_bbox(text: &str) -> Result<BoundingBox, String> {
+    let numbers: Vec<f64> = text.split(',').map(|number| number.trim().parse::<f64>()).collect::<Result<_, _>>().map_err(|error| format!("bad bbox '{text}': {error}"))?;
+    if numbers.len() != 4 {
+        return Err(format!("bbox needs 4 numbers (s,w,n,e), got '{text}'"));
     }
-    Ok(BBox { s: v[0], w: v[1], n: v[2], e: v[3] })
+    Ok(BoundingBox { south: numbers[0], west: numbers[1], north: numbers[2], east: numbers[3] })
 }
 
-fn bbox_from_query(path: &str) -> Result<BBox, String> {
-    let q = std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?;
-    let start = q.find("[bbox:").ok_or_else(|| format!("no [bbox:...] setting in {path}"))? + 6;
-    let end = q[start..].find(']').ok_or("unterminated [bbox:")? + start;
-    parse_bbox(&q[start..end])
+fn bbox_from_query(path: &str) -> Result<BoundingBox, String> {
+    let query = std::fs::read_to_string(path).map_err(|error| format!("cannot read {path}: {error}"))?;
+    let start = query.find(BBOX_SETTING).ok_or_else(|| format!("no [bbox:...] setting in {path}"))? + BBOX_SETTING.len();
+    let end = query[start..].find(']').ok_or("unterminated [bbox:")? + start;
+    parse_bbox(&query[start..end])
+}
+
+/// A member of a relation: its element type, id and role.
+struct Member {
+    kind: &'static str,
+    id: i64,
+    role: String,
 }
 
 struct Relation {
     id: i64,
     tags: Tags,
-    /// (type, ref, role)
-    members: Vec<(&'static str, i64, String)>,
+    members: Vec<Member>,
+}
+
+/// The input and output paths and the box, from the command line.
+fn parse_args() -> Result<(String, String, BoundingBox), String> {
+    let args: Vec<String> = std::env::args().collect();
+    let mut paths = Vec::new();
+    let mut bbox = None;
+    let mut index = 1;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--bbox" => {
+                bbox = Some(parse_bbox(args.get(index + 1).ok_or("--bbox needs a value")?)?);
+                index += 1;
+            }
+            "--query" => {
+                bbox = Some(bbox_from_query(args.get(index + 1).ok_or("--query needs a path")?)?);
+                index += 1;
+            }
+            path => paths.push(path.to_string()),
+        }
+        index += 1;
+    }
+    match (paths.first(), paths.get(1), bbox) {
+        (Some(input), Some(output), Some(bbox)) => Ok((input.clone(), output.clone(), bbox)),
+        _ => Err(USAGE.into()),
+    }
 }
 
 fn run() -> Result<(), String> {
-    let args: Vec<String> = std::env::args().collect();
-    let mut pos = Vec::new();
-    let mut bbox = None;
-    let mut i = 1;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--bbox" => {
-                bbox = Some(parse_bbox(args.get(i + 1).ok_or("--bbox needs a value")?)?);
-                i += 1;
-            }
-            "--query" => {
-                bbox = Some(bbox_from_query(args.get(i + 1).ok_or("--query needs a path")?)?);
-                i += 1;
-            }
-            a => pos.push(a.to_string()),
-        }
-        i += 1;
-    }
-    let (Some(input), Some(output), Some(bbox)) = (pos.first(), pos.get(1), bbox) else {
-        return Err("usage: pbf2json <input.osm.pbf> <output.json> (--query scripts/query.overpassql | --bbox s,w,n,e)".into());
-    };
-    let near = bbox.grow(0.15, 0.25);
-    let t0 = std::time::Instant::now();
-    let read = |what: &str| ElementReader::from_path(input).map_err(|e| format!("cannot open {input} for {what}: {e}"));
+    let (input, output, bbox) = parse_args()?;
+    let near = bbox.grow(NEAR_MARGIN_LATITUDE, NEAR_MARGIN_LONGITUDE);
+    let started = std::time::Instant::now();
+    let read = |what: &str| ElementReader::from_path(&input).map_err(|error| format!("cannot open {input} for {what}: {error}"));
 
     // ---- pass 1: multipolygon relations of the wanted kinds
     let mut relations: Vec<Relation> = Vec::new();
     read("relations")?
-        .for_each(|el| {
-            if let Element::Relation(r) = el {
-                let tags = collect(r.tags());
+        .for_each(|element| {
+            if let Element::Relation(relation) = element {
+                let tags = collect_tags(relation.tags());
                 if relation_wanted(&tags) {
-                    let members = r
+                    let members = relation
                         .members()
-                        .map(|m| {
-                            let typ = match m.member_type {
+                        .map(|member| {
+                            let kind = match member.member_type {
                                 RelMemberType::Node => "node",
                                 RelMemberType::Way => "way",
                                 RelMemberType::Relation => "relation",
                             };
-                            (typ, m.member_id, m.role().unwrap_or("").to_string())
+                            Member { kind, id: member.member_id, role: member.role().unwrap_or("").to_string() }
                         })
                         .collect();
-                    relations.push(Relation { id: r.id(), tags, members });
+                    relations.push(Relation { id: relation.id(), tags, members });
                 }
             }
         })
-        .map_err(|e| e.to_string())?;
-    let member_ways: HashSet<i64> = relations.iter().flat_map(|r| r.members.iter().filter(|m| m.0 == "way").map(|m| m.1)).collect();
-    eprintln!("pass 1: {} multipolygon relations ({:.1}s)", relations.len(), t0.elapsed().as_secs_f32());
+        .map_err(|error| error.to_string())?;
+    let member_ways: HashSet<i64> = relations.iter().flat_map(|relation| relation.members.iter().filter(|member| member.kind == "way").map(|member| member.id)).collect();
+    eprintln!("pass 1: {} multipolygon relations ({:.1}s)", relations.len(), started.elapsed().as_secs_f32());
 
     // ---- pass 2: node coordinates near the box, point features inside it
-    let mut coords: Vec<(i64, f64, f64)> = Vec::new();
+    let mut coordinates: Vec<(i64, f64, f64)> = Vec::new();
     let mut points: Vec<Value> = Vec::new();
-    let mut node = |id: i64, lat: f64, lon: f64, tags: Tags| {
-        if near.contains(lat, lon) {
-            coords.push((id, lat, lon));
-            if !tags.is_empty() && bbox.contains(lat, lon) && node_wanted(&tags) {
-                points.push(json!({"type": "node", "id": id, "lat": round7(lat), "lon": round7(lon), "tags": tags_json(&tags)}));
+    let mut add_node = |id: i64, latitude: f64, longitude: f64, tags: Tags| {
+        if near.contains(latitude, longitude) {
+            coordinates.push((id, latitude, longitude));
+            if !tags.is_empty() && bbox.contains(latitude, longitude) && node_wanted(&tags) {
+                points.push(json!({"type": "node", "id": id, "lat": round_coordinate(latitude), "lon": round_coordinate(longitude), "tags": tags_json(&tags)}));
             }
         }
     };
     read("nodes")?
-        .for_each(|el| match el {
-            Element::Node(n) => node(n.id(), n.lat(), n.lon(), collect(n.tags())),
-            Element::DenseNode(n) => node(n.id(), n.lat(), n.lon(), collect(n.tags())),
+        .for_each(|element| match element {
+            Element::Node(node) => add_node(node.id(), node.lat(), node.lon(), collect_tags(node.tags())),
+            Element::DenseNode(node) => add_node(node.id(), node.lat(), node.lon(), collect_tags(node.tags())),
             _ => {}
         })
-        .map_err(|e| e.to_string())?;
-    coords.sort_unstable_by_key(|c| c.0);
-    let lookup = |id: i64| coords.binary_search_by_key(&id, |c| c.0).ok().map(|i| (coords[i].1, coords[i].2));
-    eprintln!("pass 2: {} nodes near the area, {} point features ({:.1}s)", coords.len(), points.len(), t0.elapsed().as_secs_f32());
+        .map_err(|error| error.to_string())?;
+    coordinates.sort_unstable_by_key(|&(id, _, _)| id);
+    let lookup = |id: i64| coordinates.binary_search_by_key(&id, |&(node_id, _, _)| node_id).ok().map(|index| (coordinates[index].1, coordinates[index].2));
+    eprintln!("pass 2: {} nodes near the area, {} point features ({:.1}s)", coordinates.len(), points.len(), started.elapsed().as_secs_f32());
 
     // ---- pass 3: ways
     let mut ways: Vec<Value> = Vec::new();
     // geometry of multipolygon member ways, and whether they touch the box
-    let mut member_geom: HashMap<i64, (Vec<Value>, bool)> = HashMap::new();
+    let mut member_geometry: HashMap<i64, (Vec<Value>, bool)> = HashMap::new();
     read("ways")?
-        .for_each(|el| {
-            if let Element::Way(w) = el {
-                let tags = collect(w.tags());
+        .for_each(|element| {
+            if let Element::Way(way) = element {
+                let tags = collect_tags(way.tags());
                 let wanted = way_wanted(&tags);
-                let member = member_ways.contains(&w.id());
+                let member = member_ways.contains(&way.id());
                 if !wanted && !member {
                     return;
                 }
-                let refs: Vec<i64> = w.refs().collect();
+                let node_ids: Vec<i64> = way.refs().collect();
                 let mut inside = false;
                 let mut known = 0;
-                let geom: Vec<Value> = refs
+                let geometry: Vec<Value> = node_ids
                     .iter()
-                    .map(|&r| match lookup(r) {
-                        Some((lat, lon)) => {
+                    .map(|&node_id| match lookup(node_id) {
+                        Some((latitude, longitude)) => {
                             known += 1;
-                            inside |= bbox.contains(lat, lon);
-                            json!({"lat": round7(lat), "lon": round7(lon)})
+                            inside |= bbox.contains(latitude, longitude);
+                            json!({"lat": round_coordinate(latitude), "lon": round_coordinate(longitude)})
                         }
                         None => Value::Null,
                     })
@@ -216,68 +246,67 @@ fn run() -> Result<(), String> {
                     return;
                 }
                 if member {
-                    member_geom.insert(w.id(), (geom.clone(), inside));
+                    member_geometry.insert(way.id(), (geometry.clone(), inside));
                 }
                 if wanted && inside {
-                    ways.push(json!({"type": "way", "id": w.id(), "nodes": refs, "geometry": geom, "tags": tags_json(&tags)}));
+                    ways.push(json!({"type": "way", "id": way.id(), "nodes": node_ids, "geometry": geometry, "tags": tags_json(&tags)}));
                 }
             }
         })
-        .map_err(|e| e.to_string())?;
-    eprintln!("pass 3: {} ways ({:.1}s)", ways.len(), t0.elapsed().as_secs_f32());
+        .map_err(|error| error.to_string())?;
+    eprintln!("pass 3: {} ways ({:.1}s)", ways.len(), started.elapsed().as_secs_f32());
 
     // ---- relations that touch the box, with member geometry
-    let mut rels: Vec<Value> = Vec::new();
-    for r in &relations {
-        if !r.members.iter().any(|m| m.0 == "way" && member_geom.get(&m.1).map(|g| g.1).unwrap_or(false)) {
+    let mut relations_json: Vec<Value> = Vec::new();
+    for relation in &relations {
+        let touches_box = relation.members.iter().any(|member| member.kind == "way" && member_geometry.get(&member.id).map(|(_, inside)| *inside).unwrap_or(false));
+        if !touches_box {
             continue;
         }
-        let members: Vec<Value> = r
+        let members: Vec<Value> = relation
             .members
             .iter()
-            .map(|(typ, id, role)| {
-                let mut m = json!({"type": typ, "ref": id, "role": role});
-                if let Some((g, _)) = member_geom.get(id).filter(|_| *typ == "way") {
-                    m["geometry"] = Value::Array(g.clone());
+            .map(|member| {
+                let mut member_json = json!({"type": member.kind, "ref": member.id, "role": member.role});
+                if let Some((geometry, _)) = member_geometry.get(&member.id).filter(|_| member.kind == "way") {
+                    member_json["geometry"] = Value::Array(geometry.clone());
                 }
-                m
+                member_json
             })
             .collect();
-        rels.push(json!({"type": "relation", "id": r.id, "members": members, "tags": tags_json(&r.tags)}));
+        relations_json.push(json!({"type": "relation", "id": relation.id, "members": members, "tags": tags_json(&relation.tags)}));
     }
 
-    // ---- write
-    let tmp = format!("{output}.tmp");
+    // ---- write (to a temporary file first, so a failed run leaves the old output)
+    let partial = format!("{output}.tmp");
     {
-        let f = std::fs::File::create(&tmp).map_err(|e| format!("cannot create {tmp}: {e}"))?;
-        let mut out = BufWriter::new(f);
-        let io = |e: std::io::Error| e.to_string();
-        write!(out, "{{\"version\":0.6,\"generator\":\"pbf2json\",\"osm3s\":{{\"copyright\":\"The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.\"}},\"elements\":[").map_err(io)?;
-        let mut first = true;
-        for el in points.iter().chain(ways.iter()).chain(rels.iter()) {
-            if !first {
-                out.write_all(b",\n").map_err(io)?;
+        let file = std::fs::File::create(&partial).map_err(|error| format!("cannot create {partial}: {error}"))?;
+        let mut writer = BufWriter::new(file);
+        let io_error = |error: std::io::Error| error.to_string();
+        writer.write_all(HEADER.as_bytes()).map_err(io_error)?;
+        for (index, element) in points.iter().chain(ways.iter()).chain(relations_json.iter()).enumerate() {
+            if index > 0 {
+                writer.write_all(b",\n").map_err(io_error)?;
             }
-            first = false;
-            serde_json::to_writer(&mut out, el).map_err(|e| e.to_string())?;
+            serde_json::to_writer(&mut writer, element).map_err(|error| error.to_string())?;
         }
-        out.write_all(b"]}\n").map_err(io)?;
-        out.flush().map_err(io)?;
+        writer.write_all(b"]}\n").map_err(io_error)?;
+        writer.flush().map_err(io_error)?;
     }
-    std::fs::rename(&tmp, output).map_err(|e| format!("cannot move {tmp} to {output}: {e}"))?;
+    std::fs::rename(&partial, &output).map_err(|error| format!("cannot move {partial} to {output}: {error}"))?;
     eprintln!(
         "wrote {output}: {} nodes, {} ways, {} relations ({:.1}s)",
         points.len(),
         ways.len(),
-        rels.len(),
-        t0.elapsed().as_secs_f32()
+        relations_json.len(),
+        started.elapsed().as_secs_f32()
     );
     Ok(())
 }
 
 fn main() {
-    if let Err(e) = run() {
-        eprintln!("error: {e}");
+    if let Err(error) = run() {
+        eprintln!("error: {error}");
         std::process::exit(1);
     }
 }

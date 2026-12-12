@@ -1,0 +1,224 @@
+//! Drawing the 3D world: the sky and the light of the time of day, the season and the weather,
+//! the fog, the ground, the city and the vehicles, their lights, and the rain and snow.
+
+use super::on_foot::SHIRT;
+use super::Game;
+use crate::render::SurfaceKind;
+use crate::scenery::mielno;
+use crate::terrain;
+use crate::vehicle::Vehicle;
+use macroquad::prelude::*;
+
+/// Vertical field of view, degrees.
+const FIELD_OF_VIEW: f32 = 62.0;
+/// The fog starts at this share of the render distance; from this high above the ground the
+/// view reaches further, the fog's start by this many metres per metre of height, its end by
+/// this many (up to this distance at least).
+const FOG_START_SHARE: f32 = 0.2;
+const HIGH_VIEW_HEIGHT: f32 = 20.0;
+const FOG_START_PER_HEIGHT: f32 = 1.5;
+const FOG_END_PER_HEIGHT: f32 = 5.0;
+const HIGH_VIEW_DISTANCE: f32 = 6000.0;
+/// The near clip plane: half the free space below the camera (looking this far round it for the
+/// highest ground and building, with this much to spare), up to this far, and never nearer
+/// than this.
+const NEAR_PLANE_SHARE: f32 = 0.5;
+const FREE_SPACE_RADIUS: f32 = 600.0;
+const FREE_SPACE_MARGIN: f32 = 4.0;
+const MAX_FREE_SPACE: f32 = 600.0;
+const MIN_NEAR_PLANE: f32 = 0.8;
+/// The far plane: past the fog's end by this share (plus the camera's height), and at least this far.
+const FAR_PLANE_SHARE: f32 = 1.3;
+const MIN_FAR_PLANE: f32 = 3000.0;
+/// The player's vehicle reaches this far around its middle (its length, or a plane's wingspan,
+/// whichever is more, plus a margin), measured from this high above its wheels.
+const WINGSPAN: f32 = 10.4;
+const VEHICLE_REACH_MARGIN: f32 = 1.0;
+const VEHICLE_MIDDLE_HEIGHT: f32 = 1.5;
+/// The depth range of the player's vehicle drawn over the scene: from this near to past twice
+/// the scene's near plane by this much.
+const OVERLAY_NEAR_PLANE: f32 = 0.3;
+const OVERLAY_FAR_MARGIN: f32 = 100.0;
+/// The depth range is split in two where the split is this many times the near plane at least,
+/// and this share of the fog's end at most.
+const MIN_SPLIT_SHARE: f32 = 8.0;
+const MAX_SPLIT_SHARE: f32 = 0.7;
+/// The opaque part of the far range starts this share before the split.
+const SPLIT_OVERLAP: f32 = 0.97;
+/// The rain and snow fall with the time of day wrapped round at this many seconds (keeping it
+/// precise as an f32).
+const PRECIPITATION_TIME_WRAP: f64 = 1000.0;
+
+impl Game {
+    /// Draws the scene from `eye` looking at `target`.
+    pub(super) fn draw_world(&mut self, eye: Vec3, target: Vec3, up: Vec3) {
+        let player = self.player_index().filter(|_| self.on_foot.is_none());
+        let renderer = &mut self.renderer;
+        renderer.set_time_of_day(self.time_of_day, self.calendar.declination());
+        // the colours of the season, then the weather's sky, light and ground
+        self.calendar.apply(&mut renderer.environment);
+        self.weather.apply(&mut renderer.environment);
+        (renderer.clouds, renderer.lightning) = self.weather.sky();
+        // Mielno has a mood of its own: golden, saturated, warmer sunsets
+        mielno::mood(&mut renderer.environment, mielno::zone(Vec2::new(eye.x, eye.z)));
+        let horizon = renderer.environment.sky_horizon;
+        renderer.fog_color = [horizon[0], horizon[1], horizon[2]];
+        // the render distance from the settings at street level, much further from up high;
+        // fog, rain and snow close it in
+        let eye_point = Vec2::new(eye.x, eye.z);
+        renderer.ground_under_camera = terrain::height(eye_point);
+        let height = (eye.y - renderer.ground_under_camera - HIGH_VIEW_HEIGHT).max(0.0);
+        let distance = self.settings.render_distance;
+        let visibility = self.weather.visibility();
+        renderer.fog_start = (distance * FOG_START_SHARE + height * FOG_START_PER_HEIGHT) * visibility;
+        renderer.fog_end = (distance + height * FOG_END_PER_HEIGHT).min(distance.max(HIGH_VIEW_DISTANCE)) * visibility;
+
+        // Near clip plane as far out as the free space below the camera allows. The ground is
+        // made of layers a few centimetres apart, which a near plane at 0.8 m can only keep
+        // apart for a few hundred metres (they flicker beyond); from up high that is all of it.
+        // 0.5 keeps everything in the view frustum that is at least 2 x near away behind it.
+        let free = eye.y - terrain::highest_near(eye_point, FREE_SPACE_RADIUS) - self.world.skyline.tallest_near(eye_point, FREE_SPACE_RADIUS) - FREE_SPACE_MARGIN;
+        let mut near = (NEAR_PLANE_SHARE * free.min(MAX_FREE_SPACE)).max(MIN_NEAR_PLANE);
+        // The player's vehicle may be closer than that: then it gets a pass of its own.
+        let mut overlay = None;
+        if let Some(index) = player.filter(|_| near > MIN_NEAR_PLANE) {
+            let vehicle = &self.vehicles[index];
+            let distance = eye.distance(Vec3::new(vehicle.position.x, vehicle.y + VEHICLE_MIDDLE_HEIGHT, vehicle.position.y));
+            let reach = vehicle.kind.spec().length.max(WINGSPAN) * 0.5 + VEHICLE_REACH_MARGIN;
+            if distance + reach < near {
+                overlay = Some(index);
+            } else {
+                near = near.min(distance - reach).max(MIN_NEAR_PLANE);
+            }
+        }
+        let far = (renderer.fog_end * FAR_PLANE_SHARE + eye.y).max(MIN_FAR_PLANE);
+        clear_background(Color::new(renderer.fog_color[0], renderer.fog_color[1], renderer.fog_color[2], 1.0));
+        let aspect = screen_width() / screen_height().max(1.0);
+        let field_of_view = FIELD_OF_VIEW.to_radians();
+        let time = get_time();
+        renderer.time = time as f32;
+        // rain and snow falling around the camera
+        let precipitation = self.weather.precipitation(eye, self.camera_velocity, &renderer.environment, (time % PRECIPITATION_TIME_WRAP) as f32);
+
+        // Depth in two parts, the far one drawn first and the near one over it on a cleared depth
+        // buffer. One range from a near plane at 0.8 m leaves 24 bits of depth a step of
+        // d² / (near * 2^24): 0.1 mm at 30 m, but 7 cm at 1 km, so layers of the ground a centimetre
+        // apart flicker beyond a few hundred metres. Split where both parts are as fine at their
+        // far end as each other (the near one at the split, the far one at the fog's end): with
+        // 1100 m of fog that is ~100 m, and both steps under a millimetre.
+        let fog_end = renderer.fog_end;
+        let split = (near * fog_end * fog_end).cbrt();
+        let ranges: &[(f32, f32)] = if split > near * MIN_SPLIT_SHARE && split < fog_end * MAX_SPLIT_SHARE { &[(split, far), (near, split)] } else { &[(near, far)] };
+        for (index, &(range_near, range_far)) in ranges.iter().enumerate() {
+            let last = index + 1 == ranges.len();
+            // opaque geometry of the far part from a little before the split, so that no crack
+            // opens between the parts; the additive lights exactly from it (else counted twice)
+            let overlap = if last { 1.0 } else { SPLIT_OVERLAP };
+            self.renderer.set_camera(eye, target, up, field_of_view, aspect, range_near * overlap, range_far);
+            if index == 0 {
+                self.renderer.begin();
+            } else {
+                self.renderer.begin_overlay();
+            }
+            self.draw_opaque(overlay);
+            if overlap != 1.0 {
+                self.renderer.set_camera(eye, target, up, field_of_view, aspect, range_near, range_far);
+            }
+            self.renderer.begin_glow();
+            self.draw_glow(overlay);
+            // (the rain is all near: in the near part, over the lights)
+            if last {
+                for particles in &precipitation {
+                    self.renderer.draw_precipitation(particles);
+                }
+            }
+            self.renderer.end();
+        }
+
+        // the player's vehicle, nearer than the scene's near plane: over the finished scene
+        // (nothing of the scene lies between it and the camera) with a depth range of its own
+        if let Some(index) = overlay {
+            self.renderer.set_camera(eye, target, up, field_of_view, aspect, OVERLAY_NEAR_PLANE, near * 2.0 + OVERLAY_FAR_MARGIN);
+            let renderer = &self.renderer;
+            let vehicle = &self.vehicles[index];
+            renderer.begin_overlay();
+            renderer.set_surface(SurfaceKind::Vehicle);
+            self.draw_vehicle(vehicle);
+            renderer.set_surface(SurfaceKind::World);
+            renderer.begin_glow();
+            self.draw_vehicle_glow(vehicle);
+            renderer.end();
+        }
+    }
+
+    /// The opaque scene (all but vehicle `overlay`), for the renderer's camera.
+    fn draw_opaque(&self, overlay: Option<usize>) {
+        let renderer = &self.renderer;
+        let camera = Vec2::new(renderer.camera_position.x, renderer.camera_position.z);
+        for ground in &self.world.ground {
+            if renderer.is_visible(ground.min, ground.max) {
+                renderer.draw(ground, Mat4::IDENTITY, [1.0; 3]);
+            }
+        }
+        if let Some(sea) = &self.world.sea {
+            renderer.set_surface(SurfaceKind::Sea);
+            renderer.draw(sea, Mat4::IDENTITY, [1.0; 3]);
+            renderer.set_surface(SurfaceKind::World);
+        }
+        for chunk in &self.world.chunks {
+            if renderer.is_visible(chunk.min, chunk.max) {
+                renderer.draw(chunk, Mat4::IDENTITY, [1.0; 3]);
+            }
+        }
+        // vehicles, their shadows and the player stay clean of snow
+        renderer.set_surface(SurfaceKind::Vehicle);
+        for (index, vehicle) in self.vehicles.iter().enumerate() {
+            if vehicle.position.distance(camera) > renderer.fog_end {
+                continue;
+            }
+            self.aircraft.draw_shadow(renderer, &self.world, vehicle);
+            if overlay != Some(index) {
+                self.draw_vehicle(vehicle);
+            }
+        }
+        if let Some(person) = &self.on_foot {
+            renderer.draw(&self.person, person.transform(), SHIRT);
+        }
+        renderer.set_surface(SurfaceKind::World);
+    }
+
+    /// Additive lights: lamp pools and halos, headlights, underglow (all but vehicle `overlay`).
+    fn draw_glow(&self, overlay: Option<usize>) {
+        let renderer = &self.renderer;
+        let camera = Vec2::new(renderer.camera_position.x, renderer.camera_position.z);
+        for chunk in &self.world.glow {
+            if renderer.is_visible(chunk.min, chunk.max) {
+                renderer.draw(chunk, Mat4::IDENTITY, [1.0; 3]);
+            }
+        }
+        for (index, vehicle) in self.vehicles.iter().enumerate() {
+            if vehicle.position.distance(camera) > renderer.fog_end {
+                continue;
+            }
+            // (a beam reaches down into the scene, so it is drawn with it even from the overlay)
+            self.aircraft.draw_beam(renderer, &self.world, vehicle);
+            if overlay != Some(index) {
+                self.draw_vehicle_glow(vehicle);
+            }
+        }
+    }
+
+    /// Lights of a vehicle, in the additive pass: lamps, underglow, a jet's afterburner.
+    fn draw_vehicle_glow(&self, vehicle: &Vehicle) {
+        let renderer = &self.renderer;
+        renderer.draw(&self.glow_models[vehicle.kind.index()], vehicle.body_transform(), vehicle.glow);
+        self.aircraft.draw_lights(renderer, vehicle);
+    }
+
+    /// Body (and propeller) of a vehicle, in the opaque pass.
+    fn draw_vehicle(&self, vehicle: &Vehicle) {
+        let renderer = &self.renderer;
+        renderer.draw(&self.models[vehicle.kind.index()], vehicle.body_transform(), vehicle.color);
+        self.aircraft.draw_parts(renderer, vehicle);
+    }
+}
