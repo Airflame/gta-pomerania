@@ -1,4 +1,4 @@
-//! The pause menu (Esc): Resume, Settings (render distance), Quit; and the spawn menus, which
+//! The pause menu (Esc): Resume, Settings (render distance, season, weather), Quit; and the spawn menus, which
 //! pick a car (N) or an aircraft (J) to appear in front of the player.
 //! Works with the keyboard (arrows or W / S, Enter, Left / Right, Esc) and the mouse.
 
@@ -55,21 +55,25 @@ impl Page {
     fn rows(self) -> usize {
         match self {
             Page::Main => 3,
-            Page::Settings => 2,
+            // the values, and Back
+            Page::Settings => SETTINGS.len() + 1,
             // and Cancel
             Page::Spawn(fleet) => fleet.kinds().len() + 1,
         }
     }
 }
 
-const BOX_W: f32 = 520.0;
+/// The rows of the settings page with a value to change (Back follows them).
+const SETTINGS: [&str; 3] = ["Render distance", "Season", "Weather"];
+
+const BOX_W: f32 = 560.0;
 /// height of the title above the rows
 const TITLE_H: f32 = 110.0;
 const ROW_H: f32 = 54.0;
 /// room below the rows for the hint line
 const FOOT_H: f32 = 56.0;
 /// width of the value column of a settings row ("< 1100 m >")
-const VALUE_W: f32 = 190.0;
+const VALUE_W: f32 = 240.0;
 
 pub struct Menu {
     pub open: bool,
@@ -185,24 +189,26 @@ impl Menu {
             }
             (Page::Main, 1) if activate => self.show(Page::Settings, 0),
             (Page::Main, 2) if activate => return Action::Quit,
-            (Page::Settings, 0) if activate || step != 0 => {
-                if clicked {
-                    // the arrows around the value step down or up; the rest of the row steps up
-                    let r = self.row_rect(0);
+            (Page::Settings, i) if i < SETTINGS.len() && (activate || step != 0) => {
+                // the arrows around the value step down or up; the rest of the row (and Enter)
+                // steps up, going round at the end
+                let (step, wrap) = if clicked {
+                    let r = self.row_rect(i);
                     let mid = r.right() - 16.0 - VALUE_W * 0.5;
-                    if mouse.x > r.right() - 16.0 - VALUE_W {
-                        settings.step_distance(if mouse.x < mid { -1 } else { 1 }, false);
-                    } else {
-                        settings.step_distance(1, true);
-                    }
+                    if mouse.x > r.right() - 16.0 - VALUE_W { (if mouse.x < mid { -1 } else { 1 }, false) } else { (1, true) }
                 } else if step != 0 {
-                    settings.step_distance(step, false);
+                    (step, false)
                 } else {
-                    settings.step_distance(1, true);
+                    (1, true)
+                };
+                match i {
+                    0 => settings.step_distance(step, wrap),
+                    1 => settings.step_season(step, wrap),
+                    _ => settings.step_weather(step, wrap),
                 }
                 settings.save();
             }
-            (Page::Settings, 1) if activate => self.show(Page::Main, 1),
+            (Page::Settings, i) if i == SETTINGS.len() && activate => self.show(Page::Main, 1),
             (Page::Spawn(fleet), k) if activate => return self.pick(fleet, k),
             _ => {}
         }
@@ -239,7 +245,9 @@ impl Menu {
             let base = r.y + r.h * 0.5 + 9.0;
             let (label, value) = match (self.page, i) {
                 (Page::Main, _) => (["Resume", "Settings", "Quit"][i], None),
-                (Page::Settings, 0) => ("Render distance", Some(format!("<  {:.0} m  >", settings.render_distance))),
+                (Page::Settings, 0) => (SETTINGS[0], Some(format!("<  {:.0} m  >", settings.render_distance))),
+                (Page::Settings, 1) => (SETTINGS[1], Some(format!("<  {}  >", settings.season.map_or("Auto", |s| s.name())))),
+                (Page::Settings, 2) => (SETTINGS[2], Some(format!("<  {}  >", settings.weather.map_or("Auto", |w| w.name())))),
                 (Page::Settings, _) => ("Back", None),
                 (Page::Spawn(fleet), k) => match fleet.kinds().get(k) {
                     Some(Kind::Saucer) => (Kind::Saucer.spec().name, Some("tractor beam".to_string())),

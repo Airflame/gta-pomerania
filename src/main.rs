@@ -21,15 +21,19 @@ mod par;
 mod park;
 mod props;
 mod render;
+mod season;
 mod settings;
 mod terrain;
 mod text_cache;
 mod vehicle;
+mod weather;
 mod world;
 
 use macroquad::prelude::*;
-use render::{GpuMesh, Renderer};
+use render::{GpuMesh, Renderer, Surface};
+use season::{Calendar, Season};
 use settings::Settings;
+use weather::Weather;
 use aircraft::{FlyEvent, FlyInput, HoverInput};
 use car::Input;
 use menu::Fleet;
@@ -143,6 +147,11 @@ struct Args {
     craft: Option<Kind>,
     /// a saucer's tractor beam stays on (for screenshots)
     beam: bool,
+    /// the weather and the season for this run (`Some(None)`: changing by itself), instead of
+    /// the settings'; and the date to start on (month, day)
+    weather: Option<Option<weather::Kind>>,
+    season: Option<Option<Season>>,
+    date: Option<(u32, u32)>,
 }
 
 fn parse_point(s: &str) -> Option<(f64, f64, f32)> {
@@ -158,8 +167,17 @@ fn parse_time(s: &str) -> Option<f32> {
     }
 }
 
+/// "auto" -> Some(None), a name -> Some(Some(..)), anything else -> None
+fn parse_choice<T>(s: Option<&str>, parse: impl Fn(&str) -> Option<T>) -> Option<Option<T>> {
+    let s = s?;
+    if s.eq_ignore_ascii_case("auto") { Some(None) } else { parse(s).map(Some) }
+}
+
 fn parse_args() -> Args {
-    let mut a = Args { screenshot: None, frames: 90, at: None, map: false, menu: None, map_zoom: 1.0, cam: None, yaw: None, throttle: 0.0, steer: 0.0, zoom: 1.0, pitch: None, pos: None, eye: None, look: None, time: None, fly: None, craft: None, beam: false };
+    let mut a = Args {
+        screenshot: None, frames: 90, at: None, map: false, menu: None, map_zoom: 1.0, cam: None, yaw: None, throttle: 0.0, steer: 0.0, zoom: 1.0, pitch: None,
+        pos: None, eye: None, look: None, time: None, fly: None, craft: None, beam: false, weather: None, season: None, date: None,
+    };
     let v: Vec<String> = std::env::args().collect();
     let mut i = 1;
     while i < v.len() {
@@ -201,6 +219,16 @@ fn parse_args() -> Args {
                 i += 1;
             }
             "--beam" => a.beam = true,
+            "--weather" => { a.weather = parse_choice(next.as_deref(), weather::Kind::parse); i += 1; }
+            "--season" => { a.season = parse_choice(next.as_deref(), Season::parse); i += 1; }
+            "--date" => {
+                // "12-24": month and day
+                a.date = next.as_deref().and_then(|s| {
+                    let (m, d) = s.split_once(['-', '.', '/'])?;
+                    Some((m.trim().parse().ok()?, d.trim().parse().ok()?))
+                });
+                i += 1;
+            }
             "--zoom" => { a.zoom = next.and_then(|s| s.parse().ok()).unwrap_or(1.0); i += 1; }
             "--pitch" => { a.pitch = next.and_then(|s| s.parse::<f32>().ok()).map(|d| d.to_radians()); i += 1; }
             "--cam" => {
@@ -295,6 +323,14 @@ struct Game {
     fps: f32,
     /// time of day in hours (0..24)
     clock: f32,
+    /// the date (the seasons) and the weather
+    calendar: Calendar,
+    weather: Weather,
+    /// the season and weather settings last applied (they change in the menu, and with L and K)
+    applied: (Option<Season>, Option<weather::Kind>),
+    /// how fast the camera moves (the rain streaks past it), and where it was last frame
+    cam_vel: Vec3,
+    last_eye: Option<Vec3>,
     /// time of day stands still (P)
     time_paused: bool,
     /// the player is in the Mielno resort (for the welcome message)
@@ -473,6 +509,22 @@ impl Game {
         if is_key_pressed(KeyCode::F) || is_key_pressed(KeyCode::Enter) {
             self.toggle_vehicle();
         }
+        if is_key_pressed(KeyCode::K) {
+            self.settings.step_weather(1, true);
+            self.settings.save();
+            self.message(match self.settings.weather {
+                Some(k) => format!("Weather: {} (K: next)", k.name().to_lowercase()),
+                None => "The weather changes by itself (K: next)".to_string(),
+            });
+        }
+        if is_key_pressed(KeyCode::L) {
+            self.settings.step_season(1, true);
+            self.settings.save();
+            self.message(match self.settings.season {
+                Some(s) => format!("Season: {} (L: next)", s.name().to_lowercase()),
+                None => format!("The year runs on: {}, {} (L: next)", self.calendar.season().name().to_lowercase(), self.calendar.date_text()),
+            });
+        }
         let keys = [KeyCode::Key1, KeyCode::Key2, KeyCode::Key3, KeyCode::Key4, KeyCode::Key5, KeyCode::Key6, KeyCode::Key7, KeyCode::Key8, KeyCode::Key9, KeyCode::Key0];
         for (k, key) in keys.iter().enumerate() {
             if is_key_pressed(*key) {
@@ -489,7 +541,27 @@ impl Game {
         }
         let rate = daynight::MINUTES_PER_SECOND
             * if is_key_down(KeyCode::T) { daynight::FAST_FORWARD } else if self.time_paused { 0.0 } else { 1.0 };
-        self.clock = (self.clock + dt * rate / 60.0).rem_euclid(24.0);
+        let minutes = dt * rate;
+        self.clock = (self.clock + minutes / 60.0).rem_euclid(24.0);
+        // the seasons and the weather go with the clock (lightning and falling rain with real time)
+        self.calendar.advance(minutes / 60.0);
+        self.weather.update(minutes, dt, &self.calendar, self.clock);
+    }
+
+    /// Applies season and weather settings changed in the menu or with L and K.
+    fn apply_settings(&mut self) {
+        let (season, weather) = (self.settings.season, self.settings.weather);
+        if season != self.applied.0 {
+            self.calendar.hold(season);
+            // a jump to another season brings its ground with it (snow, frozen lakes)
+            if season.is_some() {
+                self.weather.settle_ground(&self.calendar, self.clock);
+            }
+        }
+        if weather != self.applied.1 {
+            self.weather.hold(weather);
+        }
+        self.applied = (season, weather);
     }
 
     /// A message when the player arrives in the resort.
@@ -627,6 +699,8 @@ impl Game {
         };
         let hover_idle = HoverInput { forward: 0.0, turn: 0.0, lift: 0.0 };
 
+        // wet and snowy roads are slippery
+        let traction = self.weather.traction();
         let mut event = FlyEvent::None;
         let mut crashed = None;
         for (k, v) in self.vehicles.iter_mut().enumerate().filter(|(_, v)| v.ai.is_none()) {
@@ -661,7 +735,7 @@ impl Game {
             } else {
                 let i = if v.is_player { &inp } else { &idle };
                 for _ in 0..steps {
-                    v.physics(i, dt / steps as f32, &self.world);
+                    v.physics(i, dt / steps as f32, &self.world, traction);
                 }
             }
             if !v.is_player {
@@ -683,6 +757,8 @@ impl Game {
     fn drive_traffic(&mut self, dt: f32) {
         let snapshot: Vec<(Vec2, Vec2, bool, f32)> = self.vehicles.iter().map(|v| (v.pos, forward(v.heading), v.alt() < aircraft::AIRBORNE, v.y)).collect();
         let foot_pos = self.foot.as_ref().map(|f| (f.pos, f.y));
+        // slower in the rain, the snow and the fog
+        let caution = self.weather.caution();
         for i in 0..self.vehicles.len() {
             if self.vehicles[i].ai.is_none() {
                 continue;
@@ -720,7 +796,7 @@ impl Game {
             if let Some((fp, fy)) = foot_pos {
                 check(fp, fy, None);
             }
-            self.vehicles[i].ai_step(dt, &self.world, blocked);
+            self.vehicles[i].ai_step(dt, &self.world, blocked, caution);
         }
     }
 
@@ -965,17 +1041,23 @@ impl Game {
     fn draw_world(&mut self, eye: Vec3, target: Vec3, up: Vec3) {
         let player = self.player_idx().filter(|_| self.foot.is_none());
         let r = &mut self.renderer;
-        r.set_time_of_day(self.clock);
+        r.set_time_of_day(self.clock, self.calendar.declination());
+        // the colours of the season, then the weather's sky, light and ground
+        self.calendar.apply(&mut r.env);
+        self.weather.apply(&mut r.env);
+        (r.sky_clouds, r.sky_bolt) = self.weather.sky();
         // Mielno has a mood of its own: golden, saturated, warmer sunsets
         mielno::mood(&mut r.env, mielno::zone(Vec2::new(eye.x, eye.z)));
         r.fog_color = [r.env.sky_hor[0], r.env.sky_hor[1], r.env.sky_hor[2]];
-        // the render distance from the settings at street level, much further from up high
+        // the render distance from the settings at street level, much further from up high;
+        // fog, rain and snow close it in
         let e2 = Vec2::new(eye.x, eye.z);
         r.cam_ground = terrain::height(e2);
         let h = (eye.y - r.cam_ground - 20.0).max(0.0);
         let dist = self.settings.render_distance;
-        r.fog_start = dist * 0.2 + h * 1.5;
-        r.fog_end = (dist + h * 5.0).min(dist.max(6000.0));
+        let vis = self.weather.visibility();
+        r.fog_start = (dist * 0.2 + h * 1.5) * vis;
+        r.fog_end = (dist + h * 5.0).min(dist.max(6000.0)) * vis;
 
         // Near clip plane as far out as the free space below the camera allows. The ground is
         // made of layers a few centimetres apart, which a near plane at 0.8 m can only keep
@@ -1000,6 +1082,8 @@ impl Game {
         let aspect = screen_width() / screen_height().max(1.0);
         let fov = 62f32.to_radians();
         r.time = get_time() as f32;
+        // rain and snow falling around the camera
+        let precip = self.weather.precip(eye, self.cam_vel, &r.env, (get_time() % 1000.0) as f32);
 
         // Depth in two parts, the far one drawn first and the near one over it on a cleared depth
         // buffer. One range from a near plane at 0.8 m leaves 24 bits of depth a step of
@@ -1026,6 +1110,12 @@ impl Game {
             }
             self.renderer.begin_glow();
             self.draw_glow(overlay);
+            // (the rain is all near: in the near part, over the lights)
+            if k + 1 == parts.len() {
+                for p in &precip {
+                    self.renderer.draw_precip(p);
+                }
+            }
             self.renderer.end();
         }
 
@@ -1036,7 +1126,9 @@ impl Game {
             let r = &self.renderer;
             let v = &self.vehicles[i];
             r.begin_overlay();
+            r.set_surface(Surface::Vehicle);
             self.draw_vehicle(v);
+            r.set_surface(Surface::World);
             r.begin_glow();
             self.draw_vehicle_glow(v);
             r.end();
@@ -1053,13 +1145,17 @@ impl Game {
             }
         }
         if let Some(sea) = &self.world.sea {
+            r.set_surface(Surface::Sea);
             r.draw(sea, Mat4::IDENTITY, [1.0; 3]);
+            r.set_surface(Surface::World);
         }
         for c in &self.world.chunks {
             if r.visible(c.min, c.max) {
                 r.draw(c, Mat4::IDENTITY, [1.0; 3]);
             }
         }
+        // vehicles, their shadows and the player stay clean of snow
+        r.set_surface(Surface::Vehicle);
         for (k, v) in self.vehicles.iter().enumerate() {
             if v.pos.distance(e2) > r.fog_end {
                 continue;
@@ -1074,6 +1170,7 @@ impl Game {
             let m = Mat4::from_rotation_translation(Quat::from_rotation_y(-f.heading), Vec3::new(f.pos.x, f.y + 0.3 + bob, f.pos.y));
             r.draw(&self.person, m, [1.0, 0.35, 0.62]);
         }
+        r.set_surface(Surface::World);
     }
 
     /// Additive lights: lamp pools and halos, headlights, underglow (all but vehicle `overlay`).
@@ -1145,8 +1242,13 @@ impl Game {
         self.hud.neon_right("H: help   M: map   Esc: menu", sw - 22.0, 34.0, 18.0, hud::CYAN);
         let clock = daynight::clock_text(self.clock);
         self.hud.neon_right(&clock, sw - 22.0, 76.0, 34.0, if self.time_paused { hud::LAVENDER } else { hud::PINK });
+        // the date, the temperature and the weather under the clock
+        let t = self.weather.temperature.round();
+        let t = if t == 0.0 { 0.0 } else { t };
+        let line = format!("{}   {t:.0}°C   {}", self.calendar.date_text(), self.weather.label());
+        self.hud.neon_right(&line, sw - 22.0, 102.0, 18.0, hud::CYAN);
         if self.time_paused {
-            self.hud.neon_right("paused", sw - 22.0, 98.0, 16.0, hud::CYAN);
+            self.hud.neon_right("paused", sw - 22.0, 124.0, 16.0, hud::LAVENDER);
         }
         let y = self.draw_location(pp, sw - 26.0, sh - 28.0);
         self.draw_speed(sw - 26.0, y);
@@ -1229,7 +1331,8 @@ impl Game {
             "N               spawn a car: hatchback, sedan, estate, van or city bus",
             "J               spawn an aircraft: prop plane, jet or flying saucer",
             "R               reset car to the nearest road",
-            "T (hold) / P    fast-forward / pause the time of day",
+            "T (hold) / P    fast-forward / pause the time of day (and the year)",
+            "K / L           change the weather / the season (also in Settings)",
             "1-0             teleport: Rynek, Dworzec PKP, Amfiteatr, Politechnika,",
             "                Góra Chełmska, Teatr, Os. Unii Eur., Katedra, Jamno, Mielno",
             "FLYING",
@@ -1307,6 +1410,23 @@ async fn main() {
     let person = vehicle::build_person(&renderer);
     let aircraft = aircraft::Meshes::new(&renderer);
 
+    // the year starts today (or on --date) and runs, unless a season is held; the game starts a
+    // little before sunset. The weather is random, except in screenshots.
+    let settings = Settings::load();
+    let held_season = args.season.unwrap_or(settings.season);
+    let held_weather = args.weather.unwrap_or(settings.weather);
+    let mut calendar = Calendar::new(held_season);
+    if let (Some((m, d)), None) = (args.date, held_season) {
+        calendar.set_date(m, d);
+    }
+    let clock = args.time.unwrap_or_else(|| daynight::start_hour(calendar.declination())).rem_euclid(24.0);
+    let seed = if args.screenshot.is_some() {
+        1
+    } else {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64)
+    };
+    let weather = Weather::new(held_weather, &calendar, clock, seed);
+
     let mut game = Game {
         world,
         hud,
@@ -1325,12 +1445,18 @@ async fn main() {
         msg: None,
         last_mouse: Vec2::from(mouse_position()),
         fps: 60.0,
-        clock: args.time.unwrap_or(daynight::START_HOUR).rem_euclid(24.0),
+        clock,
+        calendar,
+        weather,
+        // (the command line's choices stand until the settings change)
+        applied: (settings.season, settings.weather),
+        cam_vel: Vec3::ZERO,
+        last_eye: None,
         time_paused: false,
         in_resort: false,
         auto: (args.throttle, args.steer),
         auto_beam: args.beam,
-        settings: Settings::load(),
+        settings,
         menu: menu::Menu::new(),
     };
     let kind = match (args.craft, args.fly) {
@@ -1389,6 +1515,7 @@ async fn main() {
             }
             menu::Action::None => {}
         }
+        game.apply_settings();
         let dt = if paused { 0.0 } else { dt };
         if !paused {
             game.update(dt);
@@ -1402,6 +1529,12 @@ async fn main() {
             }
             _ => (eye, target, up),
         };
+        if let Some(last) = game.last_eye
+            && dt > 0.0
+        {
+            game.cam_vel = game.cam_vel.lerp(((eye - last) / dt).clamp_length_max(120.0), 0.3);
+        }
+        game.last_eye = Some(eye);
         game.draw_world(eye, target, up);
         game.draw_hud();
 

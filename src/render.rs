@@ -2,9 +2,13 @@
 //! a single shader with baked lighting, time-of-day colour grading (see `daynight`), sky-coloured fog,
 //! procedural lit windows and shop neon, reflective wet asphalt and water,
 //! plus an additive pass for light pools, halos, headlight beams and underglow.
+//! The weather and the seasons (see `weather` and `season`) add a cloud layer and lightning to the
+//! sky, snow, puddles, rain ripples, lake ice and the colours of the year to the scene, and a pass
+//! of falling rain and snow around the camera.
 
 use macroquad::miniquad::*;
 use macroquad::prelude::{get_internal_gl, Mat4, Vec2, Vec3};
+use std::cell::Cell;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -75,6 +79,58 @@ pub const MAT_WATER: u8 = 32;
 pub const MAT_ADD: u8 = 96;
 /// additive light multiplied by the per-draw tint
 pub const MAT_ADD_TINT: u8 = 192;
+/// tree crowns: plain, but coloured by the season (uv.x: the crown's kind and seed, see `leaf_uv`)
+pub const MAT_LEAF: u8 = 160;
+
+/// Kinds of tree crown, for the colours of the seasons.
+#[derive(Clone, Copy)]
+pub enum Crown {
+    /// turns gold, orange, red or rust in autumn and is bare in winter; some blossom in spring
+    Broadleaf = 0,
+    /// birches and poplars: turn gold
+    Birch = 1,
+    /// evergreen
+    Conifer = 2,
+    Palm = 3,
+}
+
+/// uv of a tree crown's vertices: its kind and a random number of its own (0..1), which spreads
+/// out when each tree turns and drops its leaves and picks its autumn colour.
+pub fn leaf_uv(kind: Crown, seed: f32) -> [f32; 2] {
+    [kind as i32 as f32 + seed.rem_euclid(1.0).min(0.999), -1.0]
+}
+
+/// What the weather may do to the surfaces drawn (see `Renderer::set_surface`).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Surface {
+    /// the city and the land: snow lies on it, rain wets it, lakes and rivers freeze
+    World,
+    /// the Baltic: it does not freeze
+    Sea,
+    /// vehicles and people: they stay clean and dry
+    Vehicle,
+}
+
+/// Most raindrops (or snowflakes) drawn at once.
+pub const PRECIP_MAX: usize = 14000;
+
+/// Rain or snow falling in a box around the camera (see `Renderer::draw_precip`).
+pub struct Precip {
+    /// how many of the particles to draw (up to `PRECIP_MAX`)
+    pub count: usize,
+    /// flakes (round, fluttering) rather than drops (streaks)
+    pub snow: bool,
+    /// the box, m
+    pub size: Vec3,
+    /// where the particles are in the box (they fall and the camera moves), fractions of it
+    pub shift: [f32; 3],
+    /// seconds, for the flutter of the flakes
+    pub time: f32,
+    /// how far a drop moves relative to the camera while the frame is exposed (the streak), m
+    pub streak: Vec3,
+    /// rgb and opacity
+    pub colour: [f32; 4],
+}
 
 pub fn shade(col: [u8; 3], normal: Vec3) -> [u8; 3] {
     let n = normal.normalize_or_zero();
@@ -189,6 +245,15 @@ impl MeshBuilder {
 
     pub fn with_capacity(vertices: usize, indices: usize) -> Self {
         MeshBuilder { v: Vec::with_capacity(vertices), i: Vec::with_capacity(indices), ..Self::new() }
+    }
+
+    /// Makes the vertices from `from` on a tree crown of this kind (see `leaf_uv`).
+    pub fn mark_leaves(&mut self, from: usize, kind: Crown, seed: f32) {
+        let uv = leaf_uv(kind, seed);
+        for v in &mut self.v[from..] {
+            v.col[3] = MAT_LEAF;
+            v.uv = uv;
+        }
     }
 
     /// Appends another mesh as it is (already placed).
@@ -355,9 +420,21 @@ pub struct Env {
     pub moon: [f32; 4],
     /// xyz: key light for face shading (sun by day, moon by night), w: its strength
     pub light: [f32; 4],
+    /// x: cloud cover, y: how wet the ground is, z: snow lying, w: fog (see `weather`)
+    pub weather: [f32; 4],
+    /// x: rain (ripples on water), y: lightning flash, z: lake ice
+    pub storm: [f32; 4],
+    /// tree crowns: x: autumn colours, y: leaves fallen, z: blossom, w: fresh spring green (see `season`)
+    pub foliage: [f32; 4],
+    /// grass: the hue (luminance about 1) it turns towards, and how far (w)
+    pub grass: [f32; 4],
+    /// farmland: the colour it turns to, and how far (w)
+    pub field: [f32; 4],
 }
 
-const ENV_UNIFORMS: [&str; 10] = ["sky_hor", "sky_low", "sky_mid", "sky_zen", "sky_glow", "grade_lo", "grade_hi", "env", "moon", "light"];
+const ENV_UNIFORMS: [&str; 15] = [
+    "sky_hor", "sky_low", "sky_mid", "sky_zen", "sky_glow", "grade_lo", "grade_hi", "env", "moon", "light", "weather", "storm", "foliage", "grass", "field",
+];
 
 #[repr(C)]
 struct Uniforms {
@@ -379,7 +456,18 @@ struct SkyUniforms {
     cam: [f32; 4],
     sun: [f32; 4],
     view: [f32; 4],
+    clouds: [f32; 4],
+    bolt: [f32; 4],
     env: Env,
+}
+
+#[repr(C)]
+struct PrecipUniforms {
+    mvp: Mat4,
+    pbox: [f32; 4],
+    pshift: [f32; 4],
+    streak: [f32; 4],
+    colour: [f32; 4],
 }
 
 fn with_env(mut u: Vec<UniformDesc>) -> Vec<UniformDesc> {
@@ -395,6 +483,9 @@ pub struct Renderer {
     glow_pipeline: Pipeline,
     sky_pipeline: Pipeline,
     sky_quad: Bindings,
+    /// falling rain and snow: alpha-blended particles in a box around the camera
+    precip_pipeline: Pipeline,
+    precip_quads: Bindings,
     /// world to clip space: for culling and the sky (see `set_camera`)
     pub view_proj: Mat4,
     /// camera-relative positions to clip space, for drawing
@@ -412,6 +503,12 @@ pub struct Renderer {
     pub env: Env,
     /// fixed environment for the 2D map
     flat_env: Env,
+    /// the sky's cloud layer (drift x, z, darkness) and lightning (azimuth, seed, bolt, flash);
+    /// see `Weather::sky`
+    pub sky_clouds: [f32; 4],
+    pub sky_bolt: [f32; 4],
+    /// what the weather may do to the surfaces drawn next
+    surface: Cell<Surface>,
 }
 
 /// Sky colour for a view direction; shared by the sky pass and the fog.
@@ -427,6 +524,11 @@ uniform highp vec4 grade_hi;
 uniform highp vec4 env;
 uniform highp vec4 moon;
 uniform highp vec4 light;
+uniform highp vec4 weather;
+uniform highp vec4 storm;
+uniform highp vec4 foliage;
+uniform highp vec4 grass;
+uniform highp vec4 field;
 
 vec3 sky_col(vec3 d, vec3 sun) {
     float h = d.y;
@@ -527,6 +629,71 @@ vec3 neon(float k) {
     return vec3(0.35, 1.0, 0.55);                 // mint
 }
 
+/// Smooth value noise, about 0..1, with features about one unit apart.
+float vnoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+
+/// `vnoise`, fading to its mean once a pixel (`fp` wide, in the same units) covers much of a
+/// feature, so that it does not shimmer from afar.
+float vnoise_aa(vec2 p, float fp) {
+    return mix(0.5, vnoise(p), 1.0 - smoothstep(0.35, 0.9, fp));
+}
+
+/// The time-of-day colour grade (dusk: purple shadows, warm pink light), a little extra saturation.
+vec3 grade(vec3 c) {
+    float l = dot(c, vec3(0.299, 0.587, 0.114));
+    c *= mix(grade_lo.rgb, grade_hi.rgb, smoothstep(0.12, 0.85, l));
+    float l2 = dot(c, vec3(0.299, 0.587, 0.114));
+    return max(mix(vec3(l2), c, grade_lo.w), 0.0);
+}
+
+/// A tree crown in the colours of the season. `kind`: 0 broadleaf, 1 birch or poplar, 2 conifer,
+/// 3 palm; `seed`: 0..1, the tree's own.
+vec3 foliage_col(vec3 c, float kind, float seed) {
+    float l = dot(c, vec3(0.299, 0.587, 0.114));
+    if (kind > 1.5) {
+        // evergreens darken and dull a little in winter
+        return mix(c, vec3(l) * vec3(0.9, 1.04, 0.95), 0.3 * foliage.y) * (1.0 - 0.1 * foliage.y);
+    }
+    // each tree keeps a calendar of its own: some turn and drop their leaves before others
+    float turn = clamp((foliage.x - seed * 0.45) / 0.55, 0.0, 1.0);
+    float bare = clamp((foliage.y - seed * 0.3) / 0.7, 0.0, 1.0);
+    // late spring: fresh lime green
+    c = mix(c, c * vec3(1.0, 1.22, 0.78) + vec3(0.02, 0.04, 0.0), foliage.w * 0.8);
+    // fruit trees in blossom, pink or white
+    if (kind < 0.5 && seed > 0.86) {
+        vec3 b = fract(seed * 37.0) < 0.6 ? vec3(1.0, 0.62, 0.82) : vec3(1.0, 0.95, 0.97);
+        c = mix(c, b * (l * 2.4 + 0.1), foliage.z);
+    }
+    // autumn: gold, orange, red or rust (birches and poplars go gold)
+    float k = fract(seed * 13.7);
+    vec3 a = kind > 0.5 ? vec3(1.0, 0.80, 0.25)
+           : (k < 0.35 ? vec3(1.0, 0.70, 0.16) : (k < 0.65 ? vec3(1.0, 0.44, 0.12) : (k < 0.87 ? vec3(0.92, 0.20, 0.14) : vec3(0.72, 0.42, 0.22))));
+    c = mix(c, a * (l * 1.9 + 0.04), turn);
+    // bare branches: a grey-violet haze of twigs
+    return mix(c, vec3(0.50, 0.42, 0.46) * (l * 1.4 + 0.08), bare);
+}
+
+/// Rings of raindrops spreading on water: how far they tilt its reflection (xz).
+vec2 ripples(vec2 p, float t) {
+    vec2 g = vec2(0.0);
+    for (int k = 0; k < 2; k++) {
+        float fk = float(k);
+        vec2 s = p / 0.85 + fk * vec2(0.37, 0.71);
+        vec2 cell = floor(s);
+        vec2 dv = fract(s) - 0.5 - (vec2(hash(cell + 3.7), hash(cell + 9.1)) - 0.5) * 0.5;
+        float tt = fract(t * 0.85 + hash(cell + fk * 19.0));
+        float rr = length(dv);
+        float ring = 1.0 - smoothstep(0.0, 0.07, abs(rr - tt * 0.42));
+        g += dv / max(rr, 1e-3) * ring * (1.0 - tt);
+    }
+    return g * 0.18;
+}
+
 void main() {
     vec3 sund = sun.xyz;
     vec3 V = v_world - cam.xyz;
@@ -535,6 +702,9 @@ void main() {
     float m = v_mat;
     bool glow = abs(m - 128.0) < 8.0;
     bool add = abs(m - 96.0) < 8.0 || abs(m - 192.0) < 8.0;
+    bool leaf = abs(m - 160.0) < 8.0;
+    bool road = abs(m - 64.0) < 8.0;
+    bool water = abs(m - 32.0) < 8.0;
     float fogk = clamp((dist - fog.w) / (cam.w - fog.w), 0.0, 1.0);
     vec3 fogc = haze_col(vd, horizon_dip(cam.y - view.x, cam.w), sund);
 
@@ -549,28 +719,89 @@ void main() {
     }
 
     vec3 c = v_col;
+    vec2 q = v_world.xz;
+#ifdef DYN_SHADE
+    // face normal (world space) from screen-space derivatives, and how much ground a pixel covers
+    vec3 n = normalize(cross(dFdx(v_rel), dFdy(v_rel)));
+    if (dot(n, v_rel) > 0.0) n = -n;
+    float fp = length(fwidth(q));
+#else
+    // without derivatives only the ground layers are known to face up
+    vec3 n = v_uv.y < -1.1 ? vec3(0.0, 1.0, 0.0) : vec3(0.0);
+    float fp = dist * 0.0025 / max(abs(vd.y), 0.05);
+#endif
+    // the baked face shading of the mesh colour and the time of day's relight of it
+    float baked = 1.0;
+    float relit = 1.0;
 #ifdef DYN_SHADE
     if (!glow) {
         // Relight by the time of day. Mesh colours carry face shading baked for a fixed light
-        // (`SUN` in render.rs, in model space); the face normal comes from screen-space
-        // derivatives, the baked factor is divided out and the current key light applied.
-        // Horizontal surfaces keep their brightness (the grade handles overall exposure).
-        vec3 n = normalize(cross(dFdx(v_rel), dFdy(v_rel)));
-        if (dot(n, v_rel) > 0.0) n = -n;
+        // (`SUN` in render.rs, in model space); the baked factor is divided out and the current
+        // key light applied. Horizontal surfaces keep their brightness (the grade handles overall
+        // exposure).
         vec3 nl = vec3(dot(model[0].xyz, n), dot(model[1].xyz, n), dot(model[2].xyz, n));
         vec3 baked_l = vec3(-0.7822, 0.5215, -0.3410);
-        float baked = 0.52 + 0.55 * max(dot(nl, baked_l), 0.0);
+        baked = 0.52 + 0.55 * max(dot(nl, baked_l), 0.0);
         float dif = 0.55 * light.w;
         float now = (0.52 + dif * max(dot(n, light.xyz), 0.0)) / (0.52 + dif * max(light.y, 0.0)) * (0.52 + 0.55 * baked_l.y);
-        c *= clamp(now / baked, 0.4, 1.8);
+        relit = clamp(now / baked, 0.4, 1.8);
     }
 #endif
-    if (!glow) {
-        // time-of-day grade (dusk: purple shadows, warm pink light), a little extra saturation
+
+    // the seasons: tree crowns, grass and fields change colour through the year
+    bool ground = v_uv.y < -1.1 && !glow && !road && !water;
+    if (leaf) {
+        c = foliage_col(c, floor(v_uv.x), fract(v_uv.x));
+    } else if (ground) {
         float l = dot(c, vec3(0.299, 0.587, 0.114));
-        c *= mix(grade_lo.rgb, grade_hi.rgb, smoothstep(0.12, 0.85, l));
-        float l2 = dot(c, vec3(0.299, 0.587, 0.114));
-        c = max(mix(vec3(l2), c, grade_lo.w), 0.0);
+        if (v_uv.y < -1.5 && v_uv.y > -2.5) {
+            // farmland (lit like the summer crop); each field (its rows' direction, uv.x) a little different
+            c = mix(c, field.rgb * (0.9 + 0.2 * fract(v_uv.x * 7.31)) * (l / 0.65), field.w);
+        } else {
+            c = mix(c, vec3(l) * grass.rgb, smoothstep(0.01, 0.07, c.g - max(c.r, c.b)) * grass.w);
+        }
+    }
+
+    // ground layers: large-scale tone variation, crop rows and mowing stripes. Patterns fade to
+    // their average once a pixel covers a good part of a period (they would shimmer from afar).
+    if (ground) {
+        float nz = mix(0.5, hash(floor(q / 23.0)), 1.0 - smoothstep(4.0, 11.0, fp)) * 0.5
+                 + mix(0.5, hash(floor(q / 61.0) + 7.0), 1.0 - smoothstep(10.0, 30.0, fp)) * 0.5;
+        c *= 0.9 + 0.2 * nz;
+        if (v_uv.y < -1.5) {
+            vec2 dir = vec2(cos(v_uv.x), sin(v_uv.x));
+            float s = dot(q, dir);
+#ifdef DYN_SHADE
+            float fs = fwidth(s);
+#else
+            float fs = fp;
+#endif
+            if (v_uv.y < -2.5) c *= mix(0.965, 0.93 + 0.07 * stripes(s / 6.0, 0.5, fs / 6.0), 1.0 - smoothstep(1.0, 3.0, fp)); // mowing
+            else c *= mix(1.0, 0.86 + 0.14 * stripes(s / 1.6, 0.45, fs / 1.6), ndist_ground(dist) * (1.0 - smoothstep(0.3, 0.8, fp))); // crop rows
+        }
+    }
+
+    // snow lies on what faces up (crowns catch it on their slopes): in patches while it is thin,
+    // cleared from the streets to grey slush at the sides; not on vehicles (view.z)
+    bool outdoors = view.z < 0.5;
+    float snowk = 0.0;
+    if (weather.z > 0.0 && outdoors && !glow && !water) {
+        float face = leaf ? smoothstep(0.1, 0.5, n.y) : smoothstep(0.55, 0.85, n.y);
+        if (face > 0.0) {
+            float nz = vnoise_aa(q / 7.0, fp / 7.0) * 0.65 + vnoise_aa(q / 1.9 + 31.0, fp / 1.9) * 0.35;
+            float cover = weather.z * (road ? 0.55 : 1.0);
+            snowk = face * smoothstep(nz - 0.1, nz + 0.1, cover * 1.2 - 0.1);
+            vec3 sn = road ? vec3(0.62, 0.62, 0.68) : vec3(0.93, 0.95, 1.0);
+            c = mix(c, sn * baked * (0.96 + 0.08 * nz), snowk);
+        }
+    }
+    // rain darkens what it wets (the streets reflect instead, below)
+    if (weather.y > 0.0 && outdoors && !glow && !water && !road) {
+        c *= 1.0 - 0.25 * weather.y * smoothstep(0.5, 0.9, n.y) * (1.0 - snowk);
+    }
+
+    if (!glow) {
+        c = grade(c * relit);
     }
     // share of windows with the lights on
     float wl = mix(0.15, 1.0, lights);
@@ -697,38 +928,22 @@ void main() {
         }
     }
 
-    // ground layers (uv.y <= -1.25): large-scale tone variation, crop rows and mowing stripes. Patterns fade to
-    // their average once a pixel covers a good part of a period (they would shimmer from afar).
-    if (v_uv.y < -1.1 && !glow && abs(m - 64.0) > 8.0 && abs(m - 32.0) > 8.0) {
-        vec2 q = v_world.xz;
-#ifdef DYN_SHADE
-        float fp = length(fwidth(q));
-#else
-        float fp = dist * 0.0025 / max(abs(vd.y), 0.05);
-#endif
-        float nz = mix(0.5, hash(floor(q / 23.0)), 1.0 - smoothstep(4.0, 11.0, fp)) * 0.5
-                 + mix(0.5, hash(floor(q / 61.0) + 7.0), 1.0 - smoothstep(10.0, 30.0, fp)) * 0.5;
-        c *= 0.9 + 0.2 * nz;
-        if (v_uv.y < -1.5) {
-            vec2 dir = vec2(cos(v_uv.x), sin(v_uv.x));
-            float s = dot(q, dir);
-#ifdef DYN_SHADE
-            float fs = fwidth(s);
-#else
-            float fs = fp;
-#endif
-            if (v_uv.y < -2.5) c *= mix(0.965, 0.93 + 0.07 * stripes(s / 6.0, 0.5, fs / 6.0), 1.0 - smoothstep(1.0, 3.0, fp)); // mowing
-            else c *= mix(1.0, 0.86 + 0.14 * stripes(s / 1.6, 0.45, fs / 1.6), ndist_ground(dist) * (1.0 - smoothstep(0.3, 0.8, fp))); // crop rows
-        }
-    }
-
-    if (abs(m - 64.0) < 8.0 || abs(m - 32.0) < 8.0) {
-        bool water = m < 48.0;
+    if (road || water) {
+        float t = sun.w;
         vec3 r = vec3(vd.x, -vd.y, vd.z);
         if (water) {
-            float t = sun.w;
             r.x += 0.025 * sin(v_world.z * 0.9 + t * 1.7) + 0.015 * sin(v_world.x * 1.7 - t * 2.3);
             r.z += 0.025 * sin(v_world.x * 0.8 + t * 1.3);
+        }
+        // puddles on wet streets
+        float puddle = 0.0;
+        if (road && weather.y > 0.3) {
+            float pn = vnoise_aa(q / 3.5, fp / 3.5) * 0.7 + vnoise_aa(q / 1.1 + 5.0, fp / 1.1) * 0.3;
+            puddle = smoothstep(0.64, 0.70, pn) * smoothstep(0.3, 0.8, weather.y) * (1.0 - snowk);
+        }
+        // raindrops ring the water and the puddles
+        if (storm.x > 0.01 && dist < 45.0) {
+            r.xz += ripples(q, t) * storm.x * (1.0 - smoothstep(20.0, 45.0, dist)) * (water ? 1.0 : puddle);
         }
         r.y = max(r.y, 0.005);
         float ndv = clamp(-vd.y, 0.0, 1.0);
@@ -736,8 +951,18 @@ void main() {
         vec3 refl = sky_col(normalize(r), sund);
         if (water) {
             c = mix(mix(vec3(0.03, 0.06, 0.16), vec3(0.04, 0.32, 0.44), day), refl, 0.25 + 0.7 * fres);
+            // lakes and rivers freeze over in a hard frost (the sea does not, view.y), and snow lies on the ice
+            if (storm.z > 0.0 && view.y < 0.5) {
+                float nz = vnoise_aa(q / 23.0, fp / 23.0) * 0.6 + vnoise_aa(q / 5.0 + 17.0, fp / 5.0) * 0.4;
+                float ice = smoothstep(nz - 0.06, nz + 0.06, storm.z * 1.15 - 0.08);
+                float on = smoothstep(nz - 0.15, nz + 0.15, weather.z * 1.2 - 0.1);
+                vec3 icec = grade(mix(vec3(0.55, 0.68, 0.80), vec3(0.84, 0.87, 0.95), on) * 0.81) + refl * 0.12 * (1.0 - on);
+                c = mix(c, icec, ice);
+            }
         } else {
-            c = mix(c, refl * 0.85, fres * mix(0.75, 0.45, day));
+            // dry streets keep some of the neon wet look, wet ones mirror the sky (not under snow)
+            c = mix(c, refl * 0.85, fres * mix(0.75, 0.45, day) * mix(0.6, 1.0, weather.y) * (1.0 - snowk));
+            c = mix(c, refl * 0.8, puddle * (0.3 + 0.5 * fres));
         }
     }
 
@@ -762,9 +987,30 @@ uniform highp mat4 inv_vp;
 uniform highp vec4 cam;
 uniform highp vec4 sun;
 uniform highp vec4 view;
+uniform highp vec4 clouds;
+uniform highp vec4 bolt;
 
 float hash(vec2 p) {
     return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
+}
+
+float noise2(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+
+/// Fractal noise for the clouds, about 0..1.
+float fbm(vec2 p) {
+    float s = 0.0;
+    float a = 0.5;
+    for (int k = 0; k < 5; k++) {
+        s += a * noise2(p);
+        p = p * 2.07 + vec2(13.1, 7.7);
+        a *= 0.5;
+    }
+    return s / 0.96875;
 }
 
 float hash3(vec3 p) {
@@ -842,15 +1088,16 @@ void main() {
     vec3 c = haze_col(d, dip, sund);
     float day = env.z;
     float night = moon.w;
+    // angular size of a pixel
+#ifdef DYN_SHADE
+    float pix = max(max(length(dFdx(d)), length(dFdy(d))), 1e-4);
+#else
+    float pix = 0.0012;
+#endif
 
     // Stars and the Milky Way. They sit on a celestial sphere that turns about the pole with the
     // sun's hour angle, so the night sky wheels around Polaris as the hours pass.
     if (hy > 0.0 && env.y > 0.0) {
-#ifdef DYN_SHADE
-        float pix = max(max(length(dFdx(d)), length(dFdy(d))), 1e-4);
-#else
-        float pix = 0.0012;
-#endif
         float lat = 0.9458; // 54.19 N
         vec3 pole = vec3(0.0, sin(lat), -cos(lat));
         vec3 e1 = normalize(sund - dot(sund, pole) * pole);
@@ -893,7 +1140,7 @@ void main() {
         vec3 shade_c = mix(vec3(0.55, 0.12, 0.45), vec3(0.98, 0.88, 0.96), day);
         vec3 lit_c = mix(vec3(1.0, 0.62, 0.40), vec3(1.0, 0.98, 0.95), day);
         vec3 cc = mix(mix(shade_c, lit_c, pow(az, 3.0)), vec3(0.30, 0.07, 0.30), night);
-        c = mix(c, cc, cl * mix(0.55, 0.7, day));
+        c = mix(c, cc, cl * mix(0.55, 0.7, day) * (1.0 - weather.x) * (1.0 - weather.w));
     }
 
     // big retro sun with horizontal cut-outs in its lower half (on the horizon only);
@@ -937,6 +1184,51 @@ void main() {
         c += vec3(0.55, 0.45, 1.0) * exp(-msd * 12.0) * 0.28 * env.w;
     }
 
+    // a lightning flash brightens what is left of the open sky
+    c += vec3(0.25, 0.25, 0.40) * bolt.w * 0.5;
+
+    // A layer of cloud 1500 m up, drifting with the wind: scattered in fair weather, a blanket
+    // when it rains (see `weather`). It passes over the sun, the moon and the stars.
+    float cover = weather.x * (1.0 - 0.85 * weather.w);
+    if (hy > 0.0 && cover > 0.004) {
+        // along the view ray to the cloud base (meeting the lowered horizon, like the haze)
+        float tc = max(1500.0 - cam.y, 200.0) / max(hy, 0.003);
+        float f = fbm((cam.xz + d.xz * tc + clouds.xy) / 2400.0);
+        // far off the pattern is too fine to show: it evens out into a sheet
+        f = mix(f, 0.5, smoothstep(6000.0, 30000.0, tc) * 0.7);
+        float th = 1.0 - cover;
+        float dens = max(smoothstep(th - 0.10, th + 0.16, f), smoothstep(0.85, 1.0, cover));
+        float thick = clamp((f - th) * 2.2 + cover * 0.4, 0.0, 1.0);
+        vec2 dh = normalize(d.xz + vec2(1e-5));
+        float az = max(dot(dh, normalize(sund.xz + vec2(1e-5))), 0.0);
+        // white by day, pink and gold at dusk, lit from below by the city at night; rain clouds
+        // are dark underneath
+        vec3 lit = mix(mix(sky_hor.rgb * 1.05 + 0.08, vec3(0.97, 0.96, 1.0), day), sky_hor.rgb * 0.85, night);
+        lit += sky_glow.rgb * pow(az, 4.0) * (1.0 - night);
+        vec3 cc = mix(lit, lit * mix(0.80, 0.42, clouds.z) * vec3(0.94, 0.93, 1.05), thick);
+        // the sun behind thin cloud lights up its edges
+        cc += mix(vec3(1.0, 0.62, 0.42), vec3(1.0, 0.96, 0.88), day) * pow(max(dot(d, sund), 0.0), 10.0) * (1.0 - thick) * (1.0 - night) * 0.9;
+        // lightning lights the clouds from within
+        cc += vec3(0.70, 0.70, 0.95) * bolt.w * (0.35 + 0.65 * thick);
+        // towards the horizon the clouds thin into the haze
+        c = mix(c, cc, dens * exp(-tc / 40000.0) * smoothstep(0.0, 0.03, hy));
+    }
+
+    // a lightning bolt from the cloud base down to the horizon, with a fork
+    if (bolt.z > 0.0 && hy > 0.0 && hy < 0.3) {
+        float da = mod(atan(d.z, d.x) - bolt.x + 3.14159, 6.28318) - 3.14159;
+        if (abs(da) < 0.25) {
+            float e = hy / 0.3;
+            float off = (noise2(vec2(e * 7.0, bolt.y)) - 0.5) * 0.07 + (noise2(vec2(e * 29.0, bolt.y + 5.0)) - 0.5) * 0.02;
+            float w = abs(da - off);
+            float fork = 0.4 + 0.3 * fract(bolt.y * 0.37);
+            float w2 = e < fork ? abs(da - off - (fork - e) * (fract(bolt.y) > 0.5 ? 0.3 : -0.3) - (noise2(vec2(e * 23.0, bolt.y + 9.0)) - 0.5) * 0.02) : 1.0;
+            float core = exp(-w / (pix * 1.3)) + 0.6 * exp(-w2 / pix);
+            float halo = exp(-min(w, w2) / 0.015);
+            c += vec3(0.85, 0.82, 1.0) * (core * 1.4 + halo * 0.35) * bolt.z * smoothstep(0.0, 0.1, 1.0 - e);
+        }
+    }
+
     // below the horizon: city haze
     if (hy < 0.0) {
         c = haze_col(d, dip, sund);
@@ -944,6 +1236,92 @@ void main() {
     gl_FragColor = vec4(c, 1.0);
 }
 "#;
+
+/// Rain and snow: each particle a quad at a random place in a box around the camera (`in_pos`,
+/// 0..1), which the shift moves through the box as the particles fall and the camera moves, wrapping
+/// at its sides. Raindrops are streaks along their motion relative to the camera, snowflakes
+/// round flakes that flutter as they fall. Positions are relative to the camera.
+const PRECIP_VERTEX: &str = r#"#version 100
+attribute vec3 in_pos;
+attribute vec4 in_col;
+attribute vec2 in_uv;
+uniform mat4 mvp;
+uniform vec4 pbox;
+uniform vec4 pshift;
+uniform vec4 streak;
+varying highp vec2 v_uv;
+varying highp float v_a;
+void main() {
+    vec3 rnd = in_col.rgb / 255.0;
+    vec3 p = (fract(in_pos + pshift.xyz) - 0.5) * pbox.xyz;
+    bool snow = pbox.w > 0.5;
+    float t = pshift.w;
+    if (snow) {
+        p.x += sin(t * (0.6 + rnd.x) + rnd.y * 6.283) * 0.45;
+        p.z += sin(t * (0.5 + rnd.z) + rnd.x * 6.283 + 1.7) * 0.45;
+    }
+    float dist = length(p);
+    vec3 vd = p / max(dist, 1e-3);
+    vec3 pos;
+    if (snow) {
+        vec3 side = normalize(cross(vd, vec3(0.0, 1.0, 0.0)) + vec3(1e-4, 0.0, 0.0));
+        vec3 up = cross(side, vd);
+        float size = max(0.018 + 0.024 * rnd.z, dist * 0.0016);
+        pos = p + (side * in_uv.x + up * (in_uv.y * 2.0 - 1.0)) * size;
+    } else {
+        vec3 s = streak.xyz * (0.75 + 0.5 * rnd.z);
+        vec3 side = normalize(cross(vd, s) + vec3(1e-5, 0.0, 0.0));
+        pos = p - s * in_uv.y + side * in_uv.x * max(0.004, dist * 0.0011);
+    }
+    gl_Position = mvp * vec4(pos, 1.0);
+    // fade out where they wrap at the box's sides, and right in front of the lens
+    vec3 e = abs(p) / (pbox.xyz * 0.5);
+    v_a = (1.0 - smoothstep(0.55, 1.0, max(max(e.x, e.y), e.z))) * smoothstep(0.5, 2.0, dist) * (0.55 + 0.45 * rnd.x);
+    v_uv = in_uv;
+}
+"#;
+
+const PRECIP_FRAGMENT: &str = r#"#version 100
+precision highp float;
+varying highp vec2 v_uv;
+varying highp float v_a;
+uniform vec4 pbox;
+uniform vec4 colour;
+void main() {
+    float a;
+    if (pbox.w > 0.5) {
+        a = 1.0 - smoothstep(0.3, 1.0, length(vec2(v_uv.x, v_uv.y * 2.0 - 1.0)));
+    } else {
+        a = (1.0 - abs(v_uv.x)) * (1.0 - 0.75 * v_uv.y);
+    }
+    a *= v_a * colour.a;
+    gl_FragColor = vec4(colour.rgb * a, a);
+}
+"#;
+
+/// The particles of `PRECIP_VERTEX`: random places in the unit box and random numbers, the same
+/// every run.
+fn precip_quads() -> (Vec<Vtx>, Vec<u32>) {
+    let mut state = 0x9E37_79B9_7F4A_7C15u64;
+    let mut rnd = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 40) as f32 / (1u64 << 24) as f32
+    };
+    let mut v = Vec::with_capacity(PRECIP_MAX * 4);
+    let mut i = Vec::with_capacity(PRECIP_MAX * 6);
+    for k in 0..PRECIP_MAX as u32 {
+        let pos = [rnd(), rnd(), rnd()];
+        let col = [(rnd() * 255.0) as u8, (rnd() * 255.0) as u8, (rnd() * 255.0) as u8, 0];
+        for uv in [[-1.0, 0.0], [1.0, 0.0], [1.0, 1.0], [-1.0, 1.0]] {
+            v.push(Vtx { pos, col, uv });
+        }
+        let b = k * 4;
+        i.extend_from_slice(&[b, b + 1, b + 2, b, b + 2, b + 3]);
+    }
+    (v, i)
+}
 
 fn fragment(body: &str) -> String {
     format!("#version 100\nprecision highp float;\n{SKY_FN}\n{body}")
@@ -1023,6 +1401,8 @@ impl Renderer {
                     UniformDesc::new("cam", UniformType::Float4),
                     UniformDesc::new("sun", UniformType::Float4),
                     UniformDesc::new("view", UniformType::Float4),
+                    UniformDesc::new("clouds", UniformType::Float4),
+                    UniformDesc::new("bolt", UniformType::Float4),
                 ]),
             },
         };
@@ -1042,12 +1422,45 @@ impl Renderer {
         let vb = ctx.new_buffer(BufferType::VertexBuffer, BufferUsage::Immutable, BufferSource::slice(&quad));
         let ib = ctx.new_buffer(BufferType::IndexBuffer, BufferUsage::Immutable, BufferSource::slice(&[0u16, 1, 2, 0, 2, 3]));
         let sky_quad = Bindings { vertex_buffers: vec![vb], index_buffer: ib, images: vec![] };
+        let precip_meta = ShaderMeta {
+            images: vec![],
+            uniforms: UniformBlockLayout {
+                uniforms: ["pbox", "pshift", "streak", "colour"]
+                    .iter()
+                    .fold(vec![UniformDesc::new("mvp", UniformType::Mat4)], |mut u, n| {
+                        u.push(UniformDesc::new(n, UniformType::Float4));
+                        u
+                    }),
+            },
+        };
+        let precip_shader = ctx
+            .new_shader(ShaderSource::Glsl { vertex: PRECIP_VERTEX, fragment: PRECIP_FRAGMENT }, precip_meta)
+            .unwrap_or_else(|e| panic!("precipitation shader error: {e:?}"));
+        let precip_pipeline = ctx.new_pipeline(
+            &[BufferLayout::default()],
+            &attrs,
+            precip_shader,
+            PipelineParams {
+                depth_test: Comparison::LessOrEqual,
+                depth_write: false,
+                cull_face: CullFace::Nothing,
+                // premultiplied alpha
+                color_blend: Some(BlendState::new(Equation::Add, BlendFactor::One, BlendFactor::OneMinusValue(BlendValue::SourceAlpha))),
+                ..Default::default()
+            },
+        );
+        let (pv, pi) = precip_quads();
+        let vb = ctx.new_buffer(BufferType::VertexBuffer, BufferUsage::Immutable, BufferSource::slice(&pv));
+        let ib = ctx.new_buffer(BufferType::IndexBuffer, BufferUsage::Immutable, BufferSource::slice(&pi));
+        let precip_quads = Bindings { vertex_buffers: vec![vb], index_buffer: ib, images: vec![] };
         Renderer {
             pipeline,
             flat_pipeline,
             glow_pipeline,
             sky_pipeline,
             sky_quad,
+            precip_pipeline,
+            precip_quads,
             view_proj: Mat4::IDENTITY,
             view_proj_rel: Mat4::IDENTITY,
             time: 0.0,
@@ -1059,12 +1472,16 @@ impl Renderer {
             sun_dir: SUN_SKY,
             env: crate::daynight::dusk_env(),
             flat_env: crate::daynight::dusk_env(),
+            sky_clouds: [0.0; 4],
+            sky_bolt: [0.0; 4],
+            surface: Cell::new(Surface::World),
         }
     }
 
-    /// Sets the time of day for the 3D view.
-    pub fn set_time_of_day(&mut self, hours: f32) {
-        let (sun, env) = crate::daynight::sky(hours);
+    /// Sets the time of day for the 3D view, on a day with the solar declination `declination`
+    /// (degrees, see `season`).
+    pub fn set_time_of_day(&mut self, hours: f32, declination: f32) {
+        let (sun, env) = crate::daynight::sky(hours, declination);
         self.sun_dir = sun;
         self.fog_color = [env.sky_hor[0], env.sky_hor[1], env.sky_hor[2]];
         self.env = env;
@@ -1144,6 +1561,8 @@ impl Renderer {
             cam: [self.cam_pos.x, self.cam_pos.y, self.cam_pos.z, self.fog_end],
             sun: self.sun_uniform(),
             view: [self.cam_ground, 0.0, 0.0, 0.0],
+            clouds: self.sky_clouds,
+            bolt: self.sky_bolt,
             env: self.env,
         };
         ctx.apply_uniforms(UniformsSource::table(&su));
@@ -1209,10 +1628,16 @@ impl Renderer {
         ctx.end_render_pass();
     }
 
+    /// What the weather does to the surfaces drawn from now on.
+    pub fn set_surface(&self, s: Surface) {
+        self.surface.set(s);
+    }
+
     pub fn draw(&self, mesh: &GpuMesh, model: Mat4, tint: [f32; 3]) {
         let gl = unsafe { get_internal_gl() };
         let ctx = gl.quad_context;
         ctx.apply_bindings(&mesh.bindings);
+        let s = self.surface.get();
         let u = Uniforms {
             mvp: self.view_proj_rel,
             model,
@@ -1220,12 +1645,34 @@ impl Renderer {
             fog: [self.fog_color[0], self.fog_color[1], self.fog_color[2], self.fog_start],
             tint: [tint[0], tint[1], tint[2], 1.0],
             sun: self.sun_uniform(),
-            view: [self.cam_ground, 0.0, 0.0, 0.0],
+            view: [self.cam_ground, (s == Surface::Sea) as i32 as f32, (s == Surface::Vehicle) as i32 as f32, 0.0],
             origin: [self.cam_pos.x, self.cam_pos.y, self.cam_pos.z, 0.0],
             env: self.env,
         };
         ctx.apply_uniforms(UniformsSource::table(&u));
         ctx.draw(0, mesh.count, 1);
+    }
+
+    /// Draws falling rain or snow around the camera (after the opaque scene: it is blended over it
+    /// and hidden behind what is nearer). Leaves the precipitation pipeline applied.
+    pub fn draw_precip(&self, p: &Precip) {
+        let count = p.count.min(PRECIP_MAX);
+        if count == 0 {
+            return;
+        }
+        let gl = unsafe { get_internal_gl() };
+        let ctx = gl.quad_context;
+        ctx.apply_pipeline(&self.precip_pipeline);
+        ctx.apply_bindings(&self.precip_quads);
+        let u = PrecipUniforms {
+            mvp: self.view_proj_rel,
+            pbox: [p.size.x, p.size.y, p.size.z, p.snow as i32 as f32],
+            pshift: [p.shift[0], p.shift[1], p.shift[2], p.time],
+            streak: [p.streak.x, p.streak.y, p.streak.z, 0.0],
+            colour: p.colour,
+        };
+        ctx.apply_uniforms(UniformsSource::table(&u));
+        ctx.draw(0, count as i32 * 6, 1);
     }
 
     pub fn end(&self) {

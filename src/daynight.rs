@@ -1,6 +1,6 @@
-//! Day and night cycle: the sun and moon follow a real solar path over Koszalin,
-//! and the sky, colour grade and city lights blend between four neon palettes
-//! (pastel Miami day, peach dawn, pink-orange dusk and violet night).
+//! Day and night cycle: the sun and moon follow a real solar path over Koszalin through the year
+//! (the declination comes from `season`), and the sky, colour grade and city lights blend
+//! between four neon palettes (pastel Miami day, peach dawn, pink-orange dusk and violet night).
 
 use crate::geom::smoothstep;
 use crate::render::Env;
@@ -10,12 +10,10 @@ use macroquad::prelude::{Vec2, Vec3};
 pub const MINUTES_PER_SECOND: f32 = 1.0;
 /// Extra speed while the fast-forward key is held (one game hour per second).
 pub const FAST_FORWARD: f32 = 60.0;
-/// Starting time: just before sunset, the classic neon-dusk look.
-pub const START_HOUR: f32 = 18.0;
+/// The game starts this long before sunset, for the classic neon-dusk look.
+const START_BEFORE_SUNSET: f32 = 0.75;
 
 const LATITUDE: f32 = 54.19;
-/// Solar declination: an early-autumn day, so nights are properly dark.
-const DECLINATION: f32 = 8.0;
 
 /// One mood of the sky and the scene.
 #[derive(Clone, Copy)]
@@ -103,28 +101,47 @@ fn mix_pal(a: &Palette, b: &Palette, t: f32) -> Palette {
     }
 }
 
-/// Direction towards the sun (x east, y up, z south) at a solar time in hours.
-pub fn sun_dir(hours: f32) -> Vec3 {
+/// Direction towards the sun (x east, y up, z south) at a solar time in hours, on a day with the
+/// solar declination `declination` (degrees).
+pub fn sun_dir(hours: f32, declination: f32) -> Vec3 {
     let h = (hours - 12.0) / 24.0 * std::f32::consts::TAU;
-    let (lat, dec) = (LATITUDE.to_radians(), DECLINATION.to_radians());
+    let (lat, dec) = (LATITUDE.to_radians(), declination.to_radians());
     let up = lat.sin() * dec.sin() + lat.cos() * dec.cos() * h.cos();
     let east = -dec.cos() * h.sin();
     let north = lat.cos() * dec.sin() - lat.sin() * dec.cos() * h.cos();
     Vec3::new(east, up, -north).normalize()
 }
 
-/// Sun direction and the shader environment for a time of day in hours.
-pub fn sky(hours: f32) -> (Vec3, Env) {
+/// Solar time of sunset (the sun's centre on the horizon) on a day with this declination.
+pub fn sunset(declination: f32) -> f32 {
+    let (lat, dec) = (LATITUDE.to_radians(), declination.to_radians());
+    let h = (-lat.tan() * dec.tan()).clamp(-1.0, 1.0).acos();
+    12.0 + h / std::f32::consts::TAU * 24.0
+}
+
+/// The time of day the game starts at: a little before sunset.
+pub fn start_hour(declination: f32) -> f32 {
+    sunset(declination) - START_BEFORE_SUNSET
+}
+
+/// Sun direction and the shader environment for a time of day in hours, on a day with the solar
+/// declination `declination` (degrees).
+pub fn sky(hours: f32, declination: f32) -> (Vec3, Env) {
     let hours = hours.rem_euclid(24.0);
-    let sun = sun_dir(hours);
+    let sun = sun_dir(hours, declination);
     let s = sun.y;
-    let day = smoothstep(0.08, 0.5, s);
+    // On short days the sun stays low: the day's light is reckoned against the height the sun
+    // reaches at noon, so that a winter noon is day rather than a long golden hour (the eye gets
+    // used to the low light). Days longer than early autumn's keep the thresholds as they are.
+    let (lat, dec) = (LATITUDE.to_radians(), declination.to_radians());
+    let k = ((lat - dec).cos() / 0.69).clamp(0.45, 1.0);
+    let day = smoothstep(0.08 * k, 0.5 * k, s);
     let night = 1.0 - smoothstep(-0.22, -0.02, s);
     let golden = if hours < 12.0 { &DAWN } else { &DUSK };
     let p = mix_pal(&mix_pal(golden, &DAY, day), &NIGHT, night);
     // street lamps and windows switch on as the sun gets low
-    let lights = 1.0 - smoothstep(0.10, 0.30, s);
-    let stars = 1.0 - smoothstep(0.08, 0.30, s);
+    let lights = 1.0 - smoothstep(0.10 * k, 0.30 * k, s);
+    let stars = 1.0 - smoothstep(0.08 * k, 0.30 * k, s);
     // full moon: opposite the sun
     let moon = -sun;
     let moon_vis = (1.0 - smoothstep(0.0, 0.2, s)) * smoothstep(-0.05, 0.05, moon.y);
@@ -160,6 +177,30 @@ fn to_env(p: &Palette, env: [f32; 4], moon: [f32; 4], light: [f32; 4]) -> Env {
         env,
         moon,
         light,
+        // no weather and no season (see `weather` and `season`, which fill these in)
+        weather: [0.0; 4],
+        storm: [0.0; 4],
+        foliage: [0.0; 4],
+        grass: [1.0, 1.0, 1.0, 0.0],
+        field: [1.0, 1.0, 1.0, 0.0],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn days_are_long_in_summer_and_short_in_winter() {
+        // solar time at 54.2 N: about 20:20 at midsummer, 15:40 at midwinter, 18:00 at the equinox
+        assert!((sunset(23.44) - 20.4).abs() < 0.25, "{}", sunset(23.44));
+        assert!((sunset(-23.44) - 15.6).abs() < 0.25, "{}", sunset(-23.44));
+        assert!((sunset(0.0) - 18.0).abs() < 1e-3);
+        // the sun is on the horizon at sunset
+        for dec in [-23.0, -5.0, 8.0, 23.0] {
+            assert!(sun_dir(sunset(dec), dec).y.abs() < 1e-3);
+            assert!(sun_dir(start_hour(dec), dec).y > 0.0);
+        }
     }
 }
 

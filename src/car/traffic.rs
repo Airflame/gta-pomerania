@@ -33,9 +33,10 @@ pub fn random_kind() -> Kind {
 }
 
 impl Vehicle {
-    /// AI step: follow the road graph, keep to the right, brake for vehicles ahead.
-    pub fn ai_step(&mut self, dt: f32, world: &World, blocked: bool) {
-        let speed_factor = self.kind_speed_factor();
+    /// AI step: follow the road graph, keep to the right, brake for vehicles ahead; `caution` is
+    /// the share of the usual speed the weather allows.
+    pub fn ai_step(&mut self, dt: f32, world: &World, blocked: bool, caution: f32) {
+        let speed_factor = self.kind_speed_factor() * caution;
         let Some(ai) = self.ai.as_mut() else { return };
         let node = &world.nodes[ai.from as usize];
         let Some(edge) = node.edges.get(ai.edge as usize) else { return };

@@ -70,13 +70,15 @@ stay at ground level, the line above is raised over them and the passage under i
 | V / C | camera mode: chase / far / bonnet / top-down |
 | Mouse drag, wheel | look around, camera distance |
 | M | full map of Koszalin with street names (wheel: zoom, drag: pan) |
-| Esc | pause menu: resume, settings (render distance; saved to `settings.json`), quit |
+| Esc | pause menu: resume, settings (render distance, season, weather; saved to `settings.json`), quit |
 | N | spawn a car in front of you |
 | J | spawn a plane in front of you |
 | R | put the car back on the nearest road |
 | 1–9, 0 | teleport: Rynek Staromiejski, Dworzec PKP, Amfiteatr, Politechnika (Śniadeckich campus), Góra Chełmska, Bałtycki Teatr Dramatyczny, Os. Unii Europejskiej, Katedra, Jamno, Mielno (Jezioro Jamno) |
-| T (hold) | fast-forward the time of day (one game hour per second, also while paused) |
+| T (hold) | fast-forward the time of day and the calendar (one game hour per second, also while paused) |
 | P | pause / resume the passage of time |
+| K | weather: Auto (changes by itself), then clear, cloudy, rain, thunderstorm, fog, snow |
+| L | season: Auto (the calendar runs), then spring, summer, autumn, winter |
 | H / F1 | help |
 
 ### Flying
@@ -103,11 +105,11 @@ the Mielno resort, street furniture, roads, land use, trees, traffic and the HUD
 ## Look
 
 The city runs through a full day and night cycle (one game minute per real second, so a day takes 24 minutes;
-the clock is in the top-right corner). The game starts at 18:00, just before the neon-soaked dusk: a pink-to-indigo
+the clock is in the top-right corner). The game starts three quarters of an hour before sunset, just before the neon-soaked dusk: a pink-to-indigo
 sky with a striped retro sun on the horizon and cloud streaks. After dusk the stars come out: thousands of twinkling
 stars in a few colours, the brightest with a soft glint, a faint Milky Way and Polaris in the north; the whole sky turns about
 the pole as the hours pass. The sun and a full moon follow a real solar path
-over Koszalin (early autumn, solar time). The sky, haze and colour grade blend between four moods: a peach dawn, a
+over Koszalin (for the date in the game's calendar, solar time). The sky, haze and colour grade blend between four moods: a peach dawn, a
 pastel turquoise day with a pink horizon haze, the pink-orange dusk and a violet night with a magenta city glow.
 Walls, roofs and cars are lit from the side the sun is on (by the moon, more softly, at night), so the light moves
 around the buildings during the day. Street lamps, headlights and most windows switch on as the sun gets low; shop neon and underglow stay on all day.
@@ -115,6 +117,25 @@ Other details: pastel art-deco facades with lit windows, shop-front neon and
 glowing rooftop trims; wet asphalt and water that reflect the sky; coloured street lamps with
 pools of light; palm trees; glowing car lights, headlight beams and neon underglow; and a pink/cyan
 HUD with a dark neon map.
+
+### Seasons and weather
+
+The calendar starts on today's date and runs a month per game day (24 real minutes), so the seasons go round in about
+five hours of play; holding a season in Settings or with L stops it there (at the end of April, mid-July, mid-October
+or late January). The date, the temperature and the weather are under the clock. The year moves the sun: long, high summer days
+and short winter ones where the sun barely clears the roofs. Deciduous trees bud in April, blossom pink and white
+in spring, turn orange and red in October and stand bare from late November to April; conifers and palms stay green. Lawns
+are fresh in spring, lush in summer and straw-coloured in a dry August; fields go from bare soil to green shoots,
+yellow rapeseed, golden wheat and stubble.
+
+The weather changes by itself after anything from half an hour (a thunderstorm) to six game hours (a clear spell), with odds that follow the season and the hour: showers and
+thunderstorms in summer, fog in autumn mornings, snow only when it is cold enough (rain falls as snow below freezing).
+Clouds drift across the sky in the wind and the light under them goes flat and grey; in rain and snow the far city
+fades into the murk. Rain falls in streaks that slant with the wind and your speed, the streets get wet and
+reflective, puddles collect and ripple, and they dry slowly afterwards. Snow flutters down, settles on roofs, lawns,
+fields and tree tops, turns to slush on the roads, and melts when it warms up; lakes freeze in a hard winter.
+Thunderstorms bring lightning: a forked bolt over the horizon and a flash that lights up the whole city. Wet roads
+and snow reduce grip and braking (ice most of all), and traffic drives more carefully in bad weather and fog.
 
 The loading screen is a comic-panel collage of photos of Koszalin, Mielno and Jezioro Jamno from Wikimedia Commons,
 redrawn in the same neon-sunset style: painterly patches, sunset skies, turquoise water, ink outlines and halftone
@@ -152,6 +173,8 @@ cargo run --release --manifest-path tools/loading_art/Cargo.toml
 | `src/campus.rs` | Politechnika Koszalińska: the Śniadeckich, Kwiatkowskiego and Racławicka campuses, the sports hall, Hasior's "Płomienne ptaki" |
 | `src/props.rs` | street furniture, walls, piers, masts, boats, beach umbrellas, sea polygon from the coastline |
 | `src/daynight.rs` | day and night cycle: sun and moon path, sky palettes, colour grade and city lights by time of day |
+| `src/season.rs` | the calendar: date, sun declination, mean temperature, leaf, lawn and field colours through the year |
+| `src/weather.rs` | weather: changes with seasonal odds, clouds, rain, snow, fog, lightning, wet roads, snow cover and ice, grip |
 | `src/render.rs` | miniquad renderer: sky shader, static GPU chunks, frustum culling, sky-coloured fog, colour grading, procedural windows and neon, reflective materials, additive glow pass |
 | `src/vehicle.rs` | car and plane models, arcade driving and flight physics, AI traffic |
 | `src/hud.rs` | map overview texture plus vector map for close zoom, minimap, full map with street labels, text |
@@ -166,7 +189,9 @@ Debug flags for automated screenshots:
 `--at` uses the same numbers as the teleport keys (1–9, 0). `--pos 54.2628,16.0560` starts at the road nearest to a
 latitude and longitude. `--eye lat,lon,height --look lat,lon,height` fixes the camera anywhere, for close-ups;
 both heights are metres above the ground there.
-`--time 12` or `--time 21:30` sets the starting time of day. `--fly 120` starts in a plane flying 120 m up
+`--time 12` or `--time 21:30` sets the starting time of day. `--season winter` and `--weather rain` hold a season or
+the weather (`auto` lets them change; both are also kept in `settings.json`), and `--date 07-15` starts the calendar on a
+given day. Screenshots use a fixed seed for the weather, so they come out the same each time. `--fly 120` starts in a plane flying 120 m up
 (`--fly 0`: parked on the road; `--throttle` then opens the throttle).
 
 ## Licence of the data

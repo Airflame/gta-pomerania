@@ -25,7 +25,7 @@ use crate::campus::{glyph, lettering};
 use crate::geom;
 use crate::landmarks::{obox, obox_walls, Frame};
 use crate::osm::{self, tag, Area, MapData, Tags};
-use crate::render::{shade, v3, Env, Facade, MeshBuilder, MAT_ADD, MAT_GLOW, MAT_WATER};
+use crate::render::{shade, v3, Crown, Env, Facade, MeshBuilder, MAT_ADD, MAT_GLOW, MAT_WATER};
 use crate::world::{join_chains, perp, pick, scale, Chunks, RoadKind, Roads};
 use macroquad::math::{Vec2, Vec3};
 use std::f32::consts::TAU;
@@ -175,6 +175,7 @@ fn potted_palm(mb: &mut MeshBuilder, p: Vec2, y: f32, height: f32, h: f32) {
     let top = v3(p + Vec2::new(la.cos(), la.sin()) * (height * 0.1), y + height);
     mb.beam(v3(p, y + 0.5), top, 0.08 + height * 0.015, [150, 116, 86]);
     let greens: [[u8; 3]; 3] = [[64, 150, 82], [50, 132, 90], [82, 160, 74]];
+    let crown = mb.v.len();
     for f in 0..7 {
         let a = f as f32 / 7.0 * TAU + h * 5.0;
         let dir = Vec3::new(a.cos(), 0.0, a.sin());
@@ -186,6 +187,7 @@ fn potted_palm(mb: &mut MeshBuilder, p: Vec2, y: f32, height: f32, h: f32) {
         mb.tri(top, mid + side * (len * 0.2), tip, col);
         mb.tri(top, tip, mid - side * (len * 0.2), col);
     }
+    mb.mark_leaves(crown, Crown::Palm, h);
 }
 
 // ------------------------------------------------------------------ buildings

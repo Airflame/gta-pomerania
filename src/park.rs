@@ -26,7 +26,7 @@ use crate::campus::{clip, lettering, offset_ring};
 use crate::geom::{self, Grid};
 use crate::landmarks::obox;
 use crate::osm::{tag, Area, MapData, Tags};
-use crate::render::{shade, v3, Facade, MeshBuilder, MAT_ADD, MAT_GLOW, MAT_WATER};
+use crate::render::{shade, v3, Crown, Facade, MeshBuilder, MAT_ADD, MAT_GLOW, MAT_WATER};
 use crate::world::{perp, road_style, Chunks, Map2D, RoadKind};
 use macroquad::math::{Vec2, Vec3};
 use std::f32::consts::{PI, TAU};
@@ -621,18 +621,20 @@ pub fn old_tree(mb: &mut MeshBuilder, p: Vec2, h: f32) {
         mb.beam(fork, v3(tip, ty), 0.28, bark);
         let r = 3.4 + 1.4 * geom::hash01(p.x - k as f32, p.y, 7);
         let col = greens[k % 3];
-        crown(mb, tip, ty - 1.0, r, r * 1.3, col);
+        crown(mb, tip, ty - 1.0, r, r * 1.3, col, h);
     }
-    crown(mb, p, height * 0.62, 5.0, height * 0.4, greens[1]);
+    crown(mb, p, height * 0.62, 5.0, height * 0.4, greens[1], h);
 }
 
-/// A low-poly crown: a bowl below and a dome above.
-fn crown(mb: &mut MeshBuilder, c: Vec2, y: f32, r: f32, h: f32, col: [u8; 3]) {
+/// A low-poly crown: a bowl below and a dome above (`seed`: the tree's, for its season colours).
+fn crown(mb: &mut MeshBuilder, c: Vec2, y: f32, r: f32, h: f32, col: [u8; 3], seed: f32) {
+    let start = mb.v.len();
     let mid = y + h * 0.4;
     mb.frustum(c, r * 0.45, r, y, mid, 7, c.x, col, None);
     mb.frustum(c, r, r * 0.35, mid, y + h * 0.85, 7, c.x, col, None);
     mb.frustum(c, r * 0.35, 0.0, y + h * 0.85, y + h, 7, c.x, col, None);
     disc(mb, c, r * 0.45, y, 7, shade(col, -Vec3::Y), crate::render::MAT_TINT);
+    mb.mark_leaves(start, Crown::Broadleaf, seed);
 }
 
 // ------------------------------------------------------------------ Filharmonia Koszalińska

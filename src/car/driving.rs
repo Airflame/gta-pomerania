@@ -6,8 +6,10 @@ use crate::world::World;
 use macroquad::math::Vec2;
 
 impl Vehicle {
-    /// Arcade physics step for player-controlled (or coasting) vehicles.
-    pub fn physics(&mut self, inp: &Input, dt: f32, world: &World) -> f32 {
+    /// Arcade physics step for player-controlled (or coasting) vehicles. `traction` is the grip
+    /// of the road as a share of the dry grip (wet and snowy roads are slippery, see `weather`):
+    /// the tyres spin, brake and hold the corners less.
+    pub fn physics(&mut self, inp: &Input, dt: f32, world: &World, traction: f32) -> f32 {
         let s = self.kind.spec();
         let fwd = forward(self.heading);
         let right = Vec2::new(-fwd.y, fwd.x);
@@ -20,12 +22,12 @@ impl Vehicle {
                 vf += 14.0 * dt; // braking from reverse
             } else {
                 let k = (1.0 - vf / s.max_speed).max(0.0);
-                vf += s.accel * inp.throttle * (0.35 + 0.65 * k) * dt * if vf < s.max_speed { 1.0 } else { 0.0 };
+                vf += s.accel * inp.throttle * (0.35 + 0.65 * k) * (0.55 + 0.45 * traction) * dt * if vf < s.max_speed { 1.0 } else { 0.0 };
             }
         }
         if inp.brake > 0.0 {
             if vf > 0.5 {
-                vf -= 15.0 * inp.brake * dt;
+                vf -= 15.0 * (0.45 + 0.55 * traction) * inp.brake * dt;
             } else {
                 vf = (vf - s.accel * 0.6 * dt).max(-11.0);
             }
@@ -53,7 +55,7 @@ impl Vehicle {
         self.heading += yaw * dt;
 
         // lateral grip
-        let grip = if inp.handbrake { 1.4 } else { 9.0 };
+        let grip = if inp.handbrake { 1.4 * (0.6 + 0.4 * traction) } else { 9.0 * traction };
         vr *= (-grip * dt).exp();
 
         let fwd2 = forward(self.heading);

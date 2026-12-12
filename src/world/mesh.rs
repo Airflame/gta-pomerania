@@ -2,7 +2,7 @@
 
 use crate::elevation::Profile;
 use crate::geom;
-use crate::render::{shade, v3, MeshBuilder, Place as MeshPlace, MAT_ADD};
+use crate::render::{shade, v3, Crown, MeshBuilder, Place as MeshPlace, MAT_ADD};
 use crate::terrain::{self, height, GROUND_UV};
 use crate::{mielno, par};
 use macroquad::math::{Vec2, Vec3};
@@ -164,6 +164,7 @@ pub fn palm(mb: &mut MeshBuilder, p: Vec2, h01: f32, h02: f32) {
     }
     let top = pt(1.0);
     let greens: [[u8; 3]; 3] = [[64, 150, 82], [50, 132, 90], [82, 160, 74]];
+    let crown = mb.v.len();
     let fronds = 8;
     for f in 0..fronds {
         let a = f as f32 / fronds as f32 * std::f32::consts::TAU + h02 * 5.0;
@@ -181,6 +182,7 @@ pub fn palm(mb: &mut MeshBuilder, p: Vec2, h01: f32, h02: f32) {
         let i3 = mb.vert(tip, shade(col, dir), true, [0.0, -1.0]);
         mb.i.extend_from_slice(&[i0, i1, i2, i1, i3, i2]);
     }
+    mb.mark_leaves(crown, Crown::Palm, h01 * 3.1 + h02);
     // coconuts
     let nut = [96, 70, 48];
     mb.cuboid(top - Vec3::new(0.32, 0.55, 0.32), top + Vec3::new(0.32, -0.05, 0.32), nut, true);
@@ -519,6 +521,8 @@ pub(super) fn tree(mb: &mut MeshBuilder, p: Vec2, h01: f32, h02: f32) {
         let (a, b) = (base + k, base + (k + 1) % n as u32);
         mb.i.extend_from_slice(&[a, b, top, a, b, bot]);
     }
+    let kind = if conifer { Crown::Conifer } else if birch || poplar { Crown::Birch } else { Crown::Broadleaf };
+    mb.mark_leaves(base as usize, kind, h01 * 7.13 + h02 * 3.71);
 }
 
 #[cfg(test)]

@@ -1,5 +1,7 @@
-//! Player settings (render distance), kept in `settings.json` between runs.
+//! Player settings (render distance, season, weather), kept in `settings.json` between runs.
 
+use crate::season::Season;
+use crate::weather;
 use serde::{Deserialize, Serialize};
 
 const FILE: &str = "settings.json";
@@ -12,12 +14,25 @@ pub const RENDER_DISTANCES: [f32; 7] = [600.0, 800.0, 1100.0, 1600.0, 2400.0, 32
 #[serde(default)]
 pub struct Settings {
     pub render_distance: f32,
+    /// a season held all the time; `None`: the year runs from today's date
+    pub season: Option<Season>,
+    /// a kind of weather held all the time; `None`: it changes by itself
+    pub weather: Option<weather::Kind>,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { render_distance: 1100.0 }
+        Settings { render_distance: 1100.0, season: None, weather: None }
     }
+}
+
+/// The choice after `current` in `options` (`step` 1) or before it (-1), where `None` (auto) comes
+/// first; past the ends it stops, or with `wrap` goes round to the other end.
+fn step_option<T: Copy + PartialEq>(current: Option<T>, options: &[T], step: i32, wrap: bool) -> Option<T> {
+    let n = options.len() as i32 + 1;
+    let i = current.and_then(|c| options.iter().position(|o| *o == c)).map_or(0, |i| i as i32 + 1) + step;
+    let i = if wrap { i.rem_euclid(n) } else { i.clamp(0, n - 1) };
+    if i == 0 { None } else { Some(options[i as usize - 1]) }
 }
 
 impl Settings {
@@ -49,5 +64,45 @@ impl Settings {
         let i = self.distance_index() as i32 + step;
         let i = if wrap { i.rem_euclid(n) } else { i.clamp(0, n - 1) };
         self.render_distance = RENDER_DISTANCES[i as usize];
+    }
+
+    /// The next or previous season setting: Auto, Spring, Summer, Autumn, Winter.
+    pub fn step_season(&mut self, step: i32, wrap: bool) {
+        self.season = step_option(self.season, &Season::ALL, step, wrap);
+    }
+
+    /// The next or previous weather setting: Auto, Clear, Cloudy, Rain, Thunderstorm, Fog, Snow.
+    pub fn step_weather(&mut self, step: i32, wrap: bool) {
+        self.weather = step_option(self.weather, &weather::Kind::ALL, step, wrap);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn options_step_through_auto_and_back() {
+        let mut s = Settings::default();
+        s.step_weather(1, true);
+        assert_eq!(s.weather, Some(weather::Kind::Clear));
+        s.step_weather(-1, true);
+        assert_eq!(s.weather, None);
+        s.step_weather(-1, true);
+        assert_eq!(s.weather, Some(weather::Kind::Snow));
+        s.step_weather(1, false);
+        assert_eq!(s.weather, Some(weather::Kind::Snow));
+        s.step_season(-1, false);
+        assert_eq!(s.season, None);
+        s.step_season(2, false);
+        assert_eq!(s.season, Some(Season::Summer));
+    }
+
+    #[test]
+    fn old_settings_files_still_load() {
+        let s: Settings = serde_json::from_str(r#"{ "render_distance": 1600.0 }"#).unwrap();
+        assert_eq!((s.render_distance, s.season, s.weather), (1600.0, None, None));
+        let s: Settings = serde_json::from_str(r#"{ "season": "winter", "weather": "storm" }"#).unwrap();
+        assert_eq!((s.season, s.weather), (Some(Season::Winter), Some(weather::Kind::Storm)));
     }
 }
