@@ -8,6 +8,7 @@
 mod aircraft;
 mod buildings;
 mod campus;
+mod car;
 mod daynight;
 mod elevation;
 mod geom;
@@ -30,7 +31,9 @@ use macroquad::prelude::*;
 use render::{GpuMesh, Renderer};
 use settings::Settings;
 use aircraft::{FlyEvent, FlyInput, HoverInput};
-use vehicle::{forward, lerp_angle, Ai, Input, Kind, Vehicle, KINDS};
+use car::Input;
+use menu::Fleet;
+use vehicle::{forward, lerp_angle, Kind, Vehicle, KINDS};
 use world::World;
 
 /// Arrow keys or WASD held down.
@@ -118,7 +121,7 @@ struct Args {
     at: Option<usize>,
     map: bool,
     /// start with the pause menu open (`--menu`, or `--menu settings` on its settings page,
-    /// `--menu aircraft` for the aircraft menu)
+    /// `--menu cars` / `--menu aircraft` for a spawn menu)
     menu: Option<&'static str>,
     map_zoom: f32,
     cam: Option<CamMode>,
@@ -171,6 +174,7 @@ fn parse_args() -> Args {
             "--menu" => {
                 a.menu = Some(match next.as_deref() {
                     Some("settings") => "settings",
+                    Some("cars") => "cars",
                     Some("aircraft") => "aircraft",
                     _ => "main",
                 });
@@ -499,7 +503,7 @@ impl Game {
         }
     }
 
-    /// R: back to the road, N: a new car, J: the aircraft menu.
+    /// R: back to the road, N: the car menu, J: the aircraft menu.
     fn handle_spawn_keys(&mut self) {
         if is_key_pressed(KeyCode::R)
             && let Some(i) = self.player_idx()
@@ -508,20 +512,18 @@ impl Game {
             self.message("Vehicle reset to the nearest road");
         }
         if is_key_pressed(KeyCode::N) {
-            // spawn a fresh car next to the player
-            let kind = KINDS[macroquad::rand::gen_range(0, 3)];
-            self.spawn_in_front(kind, 7.0);
-            self.message("A car appeared in front of you (F to get in)");
+            self.menu.open_spawn(Fleet::Cars);
         }
         if is_key_pressed(KeyCode::J) {
-            self.menu.open_aircraft();
+            self.menu.open_spawn(Fleet::Aircraft);
         }
     }
 
-    /// Parks the aircraft picked in the menu in front of the player.
-    fn spawn_aircraft(&mut self, kind: Kind) {
+    /// Parks the vehicle picked in a spawn menu in front of the player.
+    fn spawn_picked(&mut self, kind: Kind) {
         self.spawn_in_front(kind, 6.0 + kind.spec().length * 0.6);
-        self.message(format!("A {} appeared in front of you (F to get in, H for controls)", kind.spec().name.to_lowercase()));
+        let hint = if kind.flies() { "F to get in, H for controls" } else { "F to get in" };
+        self.message(format!("A {} appeared in front of you ({hint})", kind.spec().name.to_lowercase()));
     }
 
     /// The tractor beam of the player's saucer: hold E to lift cars into the hold, Q drops one.
@@ -764,8 +766,8 @@ impl Game {
                     }
                 }
                 let (mi, mj) = (
-                    if self.vehicles[i].ai.is_some() { 0.0 } else { 1.0 / mass(self.vehicles[i].kind) },
-                    if self.vehicles[j].ai.is_some() { 0.0 } else { 1.0 / mass(self.vehicles[j].kind) },
+                    if self.vehicles[i].ai.is_some() { 0.0 } else { 1.0 / self.vehicles[i].kind.mass() },
+                    if self.vehicles[j].ai.is_some() { 0.0 } else { 1.0 / self.vehicles[j].kind.mass() },
                 );
                 let tot = mi + mj;
                 if tot == 0.0 {
@@ -808,7 +810,7 @@ impl Game {
         let color = vehicle::random_color(kind);
         let pos = p + forward(h) * dist;
         let y = self.world.ground_y(pos, self.player_y());
-        self.vehicles.push(Vehicle::new(kind, pos, y, h, color, vehicle::random_glow()));
+        self.vehicles.push(Vehicle::new(kind, pos, y, h, color, car::random_glow()));
     }
 
     /// Puts vehicle `i` back on the nearest road node, stopped (and landed).
@@ -853,11 +855,11 @@ impl Game {
         if self.vehicles.iter().any(|v| v.pos.distance(pos) < 14.0) {
             return;
         }
-        let kind = vehicle::random_kind();
+        let kind = car::random_kind();
         let speed = edge.speed * 0.6;
         let y = w.ground_y(pos, w.nodes[from as usize].y);
-        let mut v = Vehicle::new(kind, pos, y, d.y.atan2(d.x), vehicle::random_color(kind), vehicle::random_glow());
-        v.ai = Some(Ai { from, edge: e, next: None, s: 0.0, speed, stuck: 0.0 });
+        let mut v = Vehicle::new(kind, pos, y, d.y.atan2(d.x), vehicle::random_color(kind), car::random_glow());
+        v.ai = Some(car::Ai { from, edge: e, next: None, s: 0.0, speed, stuck: 0.0 });
         self.vehicles.push(v);
     }
 
@@ -1224,7 +1226,7 @@ impl Game {
             "Mouse wheel     camera distance",
             "M               map of Koszalin",
             "Esc             pause menu (settings, quit)",
-            "N               spawn a car in front of you",
+            "N               spawn a car: hatchback, sedan, estate, van or city bus",
             "J               spawn an aircraft: prop plane, jet or flying saucer",
             "R               reset car to the nearest road",
             "T (hold) / P    fast-forward / pause the time of day",
@@ -1255,15 +1257,6 @@ impl Game {
                 self.hud.text(l, bx + 24.0, y, 19.0, Color::from_rgba(245, 235, 255, 255));
             }
         }
-    }
-}
-
-fn mass(k: Kind) -> f32 {
-    match k {
-        Kind::Bus => 12.0,
-        Kind::Van => 2.2,
-        Kind::Saucer => 8.0,
-        _ => 1.3,
     }
 }
 
@@ -1372,7 +1365,8 @@ async fn main() {
     }
     game.message("Welcome to Koszalin! Press H for controls.");
     match args.menu {
-        Some("aircraft") => game.menu.open_aircraft(),
+        Some("cars") => game.menu.open_spawn(Fleet::Cars),
+        Some("aircraft") => game.menu.open_spawn(Fleet::Aircraft),
         Some(page) => game.menu.open_at(page == "settings"),
         None => {}
     }
@@ -1390,7 +1384,7 @@ async fn main() {
             // no camera jump from the mouse having moved over the menu
             menu::Action::Resume => game.last_mouse = Vec2::from(mouse_position()),
             menu::Action::Spawn(kind) => {
-                game.spawn_aircraft(kind);
+                game.spawn_picked(kind);
                 game.last_mouse = Vec2::from(mouse_position());
             }
             menu::Action::None => {}
