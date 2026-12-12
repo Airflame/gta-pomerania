@@ -29,7 +29,8 @@ mod world;
 use macroquad::prelude::*;
 use render::{GpuMesh, Renderer};
 use settings::Settings;
-use vehicle::{forward, lerp_angle, Ai, FlyEvent, FlyInput, HoverInput, Input, Kind, Vehicle, KINDS};
+use aircraft::{FlyEvent, FlyInput, HoverInput};
+use vehicle::{forward, lerp_angle, Ai, Input, Kind, Vehicle, KINDS};
 use world::World;
 
 /// Arrow keys or WASD held down.
@@ -276,12 +277,8 @@ struct Game {
     /// additive light per vehicle kind (beams, tail glow, underglow)
     glow_models: Vec<GpuMesh>,
     person: GpuMesh,
-    propeller: GpuMesh,
-    /// shadow on the ground per vehicle kind (aircraft only)
-    shadows: Vec<Option<GpuMesh>>,
-    afterburner: GpuMesh,
-    beam: GpuMesh,
-    beam_ring: GpuMesh,
+    /// shadows, propeller, afterburner and tractor beam of the aircraft
+    aircraft: aircraft::Meshes,
     vehicles: Vec<Vehicle>,
     foot: Option<Foot>,
     cam: Cam,
@@ -385,7 +382,7 @@ impl Game {
                 .vehicles
                 .iter()
                 .enumerate()
-                .filter(|(_, v)| v.alt() < vehicle::AIRBORNE && (v.y - f.y).abs() < 2.5)
+                .filter(|(_, v)| v.alt() < aircraft::AIRBORNE && (v.y - f.y).abs() < 2.5)
                 .map(|(i, v)| (i, v.pos.distance(f.pos) - v.kind.spec().length * 0.5))
                 .filter(|(_, d)| *d < 3.5)
                 .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
@@ -589,7 +586,7 @@ impl Game {
             self.world.collide_circle(&mut f.pos, 0.35, f.y + 0.5);
             f.y = self.world.ground_y(f.pos, f.y);
             // push away from vehicles
-            for v in self.vehicles.iter().filter(|v| v.alt() < vehicle::AIRBORNE && (v.y - f.y).abs() < 2.5) {
+            for v in self.vehicles.iter().filter(|v| v.alt() < aircraft::AIRBORNE && (v.y - f.y).abs() < 2.5) {
                 for c in v.circles() {
                     let d = f.pos - c;
                     let r = v.radius() + 0.35;
@@ -682,7 +679,7 @@ impl Game {
 
     /// AI traffic: each car follows its route and stops for what is in front of it.
     fn drive_traffic(&mut self, dt: f32) {
-        let snapshot: Vec<(Vec2, Vec2, bool, f32)> = self.vehicles.iter().map(|v| (v.pos, forward(v.heading), v.alt() < vehicle::AIRBORNE, v.y)).collect();
+        let snapshot: Vec<(Vec2, Vec2, bool, f32)> = self.vehicles.iter().map(|v| (v.pos, forward(v.heading), v.alt() < aircraft::AIRBORNE, v.y)).collect();
         let foot_pos = self.foot.as_ref().map(|f| (f.pos, f.y));
         for i in 0..self.vehicles.len() {
             if self.vehicles[i].ai.is_none() {
@@ -734,7 +731,7 @@ impl Game {
                 if a_ai && b_ai {
                     continue;
                 }
-                if self.vehicles[i].alt() >= vehicle::AIRBORNE || self.vehicles[j].alt() >= vehicle::AIRBORNE {
+                if self.vehicles[i].alt() >= aircraft::AIRBORNE || self.vehicles[j].alt() >= aircraft::AIRBORNE {
                     continue;
                 }
                 if self.vehicles[i].pos.distance_squared(self.vehicles[j].pos) > 225.0 || (self.vehicles[i].y - self.vehicles[j].y).abs() > 2.5 {
@@ -878,7 +875,7 @@ impl Game {
         // in an aircraft: its model transform, cockpit and pitch (a saucer's lean is not followed)
         let plane = self.foot.is_none().then(|| self.player_idx()).flatten().and_then(|i| {
             let v = &self.vehicles[i];
-            let pitch = |f: &vehicle::Flight| if v.kind == Kind::Saucer { 0.0 } else { f.pitch };
+            let pitch = |f: &aircraft::Flight| if v.kind == Kind::Saucer { 0.0 } else { f.pitch };
             v.flight.as_ref().map(|f| (v.transform(), v.kind.cockpit(), pitch(f)))
         });
         let fpitch = plane.map(|(_, _, p)| p).unwrap_or(0.0);
@@ -1065,18 +1062,7 @@ impl Game {
             if v.pos.distance(e2) > r.fog_end {
                 continue;
             }
-            if let (Some(f), Some(shadow)) = (&v.flight, &self.shadows[v.kind.index()]) {
-                // shadow straight below, squashed by the pitch and the bank
-                if f.alt > 0.3 && f.alt < 150.0 {
-                    let g = self.world.ground_y(v.pos, v.y);
-                    let s = Mat4::from_scale_rotation_translation(
-                        Vec3::new(f.pitch.cos(), 1.0, f.roll.cos()),
-                        Quat::from_rotation_y(-v.heading),
-                        Vec3::new(v.pos.x, g + 0.6, v.pos.y),
-                    );
-                    r.draw(shadow, s, [1.0; 3]);
-                }
-            }
+            self.aircraft.draw_shadow(r, &self.world, v);
             if overlay != Some(k) {
                 self.draw_vehicle(v);
             }
@@ -1102,7 +1088,7 @@ impl Game {
                 continue;
             }
             // (a beam reaches down into the scene, so it is drawn with it even from the overlay)
-            self.draw_beam(v);
+            self.aircraft.draw_beam(r, &self.world, v);
             if overlay != Some(k) {
                 self.draw_vehicle_glow(v);
             }
@@ -1113,44 +1099,14 @@ impl Game {
     fn draw_vehicle_glow(&self, v: &Vehicle) {
         let r = &self.renderer;
         r.draw(&self.glow_models[v.kind.index()], v.body_transform(), v.glow);
-        if let (Kind::Jet, Some(f)) = (v.kind, &v.flight)
-            && v.is_player
-        {
-            let t = f.throttle;
-            let flicker = 1.0 + 0.08 * (r.time * 37.0).sin();
-            r.draw(&self.afterburner, v.transform(), [(0.12 + 1.5 * t * t) * flicker; 3]);
-        }
-    }
-
-    /// A saucer's tractor beam: a cone of light down to the ground with rings rising in it.
-    fn draw_beam(&self, v: &Vehicle) {
-        let Some(f) = v.flight.as_ref().filter(|f| f.beam > 0.0 && f.alt > 0.0) else { return };
-        let r = &self.renderer;
-        let top = v.y + aircraft::BELLY;
-        let ground = self.world.ground_y(v.pos, v.y) + 0.15;
-        let h = (top - ground).min(aircraft::BEAM_RANGE);
-        if h < 0.5 {
-            return;
-        }
-        let k = f.beam * (1.6 + 0.15 * (r.time * 23.0).sin());
-        let spin = Quat::from_rotation_y(f.prop);
-        let at = |y: f32| Vec3::new(v.pos.x, y, v.pos.y);
-        r.draw(&self.beam, Mat4::from_scale_rotation_translation(Vec3::new(1.0, h, 1.0), spin, at(top)), [k; 3]);
-        for n in 0..4 {
-            let u = (r.time * 0.45 + n as f32 * 0.25).fract();
-            let rad = aircraft::BEAM_RADIUS + (aircraft::BEAM_TOP - aircraft::BEAM_RADIUS) * u;
-            let m = Mat4::from_scale_rotation_translation(Vec3::new(rad, 1.0, rad), spin, at(top - h * (1.0 - u)));
-            r.draw(&self.beam_ring, m, [k * (u * std::f32::consts::PI).sin(); 3]);
-        }
+        self.aircraft.draw_lights(r, v);
     }
 
     /// Body (and propeller) of a vehicle, in the opaque pass.
     fn draw_vehicle(&self, v: &Vehicle) {
         let r = &self.renderer;
         r.draw(&self.models[v.kind.index()], v.body_transform(), v.color);
-        if let (Kind::Plane, Some(f)) = (v.kind, &v.flight) {
-            r.draw(&self.propeller, v.transform() * Mat4::from_translation(vehicle::PROP_HUB) * Mat4::from_rotation_x(f.prop), [1.0; 3]);
-        }
+        self.aircraft.draw_parts(r, v);
     }
 
     fn draw_hud(&mut self) {
@@ -1356,11 +1312,7 @@ async fn main() {
     let models = KINDS.iter().map(|k| vehicle::build_model(*k, &renderer)).collect();
     let glow_models = KINDS.iter().map(|k| vehicle::build_glow(*k, &renderer)).collect();
     let person = vehicle::build_person(&renderer);
-    let propeller = vehicle::build_propeller(&renderer);
-    let shadows = KINDS.iter().map(|k| vehicle::build_shadow(*k, &renderer)).collect();
-    let afterburner = aircraft::build_afterburner(&renderer);
-    let beam = aircraft::build_beam(&renderer);
-    let beam_ring = aircraft::build_beam_ring(&renderer);
+    let aircraft = aircraft::Meshes::new(&renderer);
 
     let mut game = Game {
         world,
@@ -1369,11 +1321,7 @@ async fn main() {
         models,
         glow_models,
         person,
-        propeller,
-        shadows,
-        afterburner,
-        beam,
-        beam_ring,
+        aircraft,
         vehicles: Vec::new(),
         foot: None,
         cam: Cam { yaw: 0.0, orbit: 0.0, pitch: args.pitch.unwrap_or(0.12), mode: args.cam.unwrap_or(CamMode::Chase), eye: Vec3::ZERO, zoom: args.zoom, base: Vec3::ZERO },

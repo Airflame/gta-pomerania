@@ -1,21 +1,126 @@
-//! The jet and the flying saucer: their models, lights and shadows, and the saucer's tractor
-//! beam, which lifts cars off the road into its hold.
+//! Models of the aircraft (in local space: +x forward, y up, z right, wheels at y = 0) and the
+//! meshes drawn with them: shadows, the propeller, the jet's afterburner, the tractor beam.
 
+use super::beam::{BEAM_RADIUS, BEAM_RANGE, BEAM_TOP, BELLY};
+use super::AIRCRAFT;
 use crate::render::{shade, GpuMesh, MeshBuilder, Renderer, MAT_ADD_TINT, MAT_GLOW, MAT_PLAIN, MAT_TINT};
-use crate::vehicle::{Cargo, Kind, Vehicle, GLASS, SHADOW, TRIM, TYRE};
-use macroquad::math::{Vec2, Vec3};
+use crate::vehicle::{Kind, Vehicle, GLASS, TRIM, TYRE};
+use crate::world::World;
+use macroquad::math::{Mat4, Quat, Vec2, Vec3};
 use std::f32::consts::TAU;
 
-/// Height of a saucer's beam emitter above its `y`, m.
-pub const BELLY: f32 = 1.2;
-/// radius of the tractor beam at the emitter, m
-pub const BEAM_TOP: f32 = 1.5;
-/// radius of the tractor beam at the ground (and how far from its axis it catches cars), m
-pub const BEAM_RADIUS: f32 = 5.0;
-/// how far down the beam reaches, m
-pub const BEAM_RANGE: f32 = 90.0;
-/// a saucer has to be this high to drop a car out of its hold, m
-const DROP_ALT: f32 = 6.0;
+/// Colour of the shadows of aircraft on the ground.
+const SHADOW: [u8; 3] = [22, 18, 34];
+
+/// Body of an aircraft (painted with the per-draw tint).
+pub fn build_model(kind: Kind, r: &Renderer) -> GpuMesh {
+    match kind {
+        Kind::Jet => build_jet(r),
+        Kind::Saucer => build_saucer(r),
+        _ => build_plane(r),
+    }
+}
+
+/// Lights of an aircraft for the additive pass (tinted, so they stay on by day, dimmer).
+pub fn build_glow(kind: Kind, r: &Renderer) -> GpuMesh {
+    match kind {
+        Kind::Jet => build_jet_glow(r),
+        Kind::Saucer => build_saucer_glow(r),
+        _ => build_plane_glow(r),
+    }
+}
+
+/// Flat silhouette of an aircraft, drawn on the ground below it as a shadow.
+fn build_shadow(kind: Kind, r: &Renderer) -> GpuMesh {
+    let mut mb = MeshBuilder::new();
+    match kind {
+        Kind::Jet => jet_shadow(&mut mb),
+        Kind::Saucer => saucer_shadow(&mut mb),
+        _ => plane_shadow(&mut mb),
+    }
+    r.upload(&mb).unwrap()
+}
+
+impl Vehicle {
+    /// Transform of the body and its lights: a saucer spins about its axis.
+    pub fn body_transform(&self) -> Mat4 {
+        match &self.flight {
+            Some(f) if self.kind == Kind::Saucer => self.transform() * Mat4::from_rotation_y(f.prop),
+            _ => self.transform(),
+        }
+    }
+}
+
+/// What is drawn with the aircraft besides their bodies and lights.
+pub struct Meshes {
+    /// per kind of `AIRCRAFT`
+    shadows: Vec<GpuMesh>,
+    propeller: GpuMesh,
+    afterburner: GpuMesh,
+    beam: GpuMesh,
+    beam_ring: GpuMesh,
+}
+
+impl Meshes {
+    pub fn new(r: &Renderer) -> Meshes {
+        Meshes {
+            shadows: AIRCRAFT.iter().map(|k| build_shadow(*k, r)).collect(),
+            propeller: build_propeller(r),
+            afterburner: build_afterburner(r),
+            beam: build_beam(r),
+            beam_ring: build_beam_ring(r),
+        }
+    }
+
+    /// Opaque pass: the turning propeller of a plane.
+    pub fn draw_parts(&self, r: &Renderer, v: &Vehicle) {
+        if let (Kind::Plane, Some(f)) = (v.kind, &v.flight) {
+            r.draw(&self.propeller, v.transform() * Mat4::from_translation(PROP_HUB) * Mat4::from_rotation_x(f.prop), [1.0; 3]);
+        }
+    }
+
+    /// Opaque pass: the shadow straight below a flying aircraft, squashed by the pitch and the bank.
+    pub fn draw_shadow(&self, r: &Renderer, world: &World, v: &Vehicle) {
+        let Some(f) = v.flight.as_ref().filter(|f| f.alt > 0.3 && f.alt < 150.0) else { return };
+        let Some(k) = AIRCRAFT.iter().position(|k| *k == v.kind) else { return };
+        let g = world.ground_y(v.pos, v.y);
+        let m = Mat4::from_scale_rotation_translation(Vec3::new(f.pitch.cos(), 1.0, f.roll.cos()), Quat::from_rotation_y(-v.heading), Vec3::new(v.pos.x, g + 0.6, v.pos.y));
+        r.draw(&self.shadows[k], m, [1.0; 3]);
+    }
+
+    /// Additive pass: the flames of a jet's afterburner, growing with the throttle.
+    pub fn draw_lights(&self, r: &Renderer, v: &Vehicle) {
+        if let (Kind::Jet, Some(f)) = (v.kind, &v.flight)
+            && v.is_player
+        {
+            let t = f.throttle;
+            let flicker = 1.0 + 0.08 * (r.time * 37.0).sin();
+            r.draw(&self.afterburner, v.transform(), [(0.12 + 1.5 * t * t) * flicker; 3]);
+        }
+    }
+
+    /// Additive pass: a saucer's tractor beam, a cone of light down to the ground with rings
+    /// rising in it.
+    pub fn draw_beam(&self, r: &Renderer, world: &World, v: &Vehicle) {
+        let Some(f) = v.flight.as_ref().filter(|f| f.beam > 0.0 && f.alt > 0.0) else { return };
+        let top = v.y + BELLY;
+        let ground = world.ground_y(v.pos, v.y) + 0.15;
+        let h = (top - ground).min(BEAM_RANGE);
+        if h < 0.5 {
+            return;
+        }
+        let k = f.beam * (1.6 + 0.15 * (r.time * 23.0).sin());
+        let spin = Quat::from_rotation_y(f.prop);
+        let at = |y: f32| Vec3::new(v.pos.x, y, v.pos.y);
+        r.draw(&self.beam, Mat4::from_scale_rotation_translation(Vec3::new(1.0, h, 1.0), spin, at(top)), [k; 3]);
+        for n in 0..4 {
+            let u = (r.time * 0.45 + n as f32 * 0.25).fract();
+            let rad = BEAM_RADIUS + (BEAM_TOP - BEAM_RADIUS) * u;
+            let m = Mat4::from_scale_rotation_translation(Vec3::new(rad, 1.0, rad), spin, at(top - h * (1.0 - u)));
+            r.draw(&self.beam_ring, m, [k * (u * std::f32::consts::PI).sin(); 3]);
+        }
+    }
+}
 
 /// Triangle with its face shading baked; `out` is any direction on its outer side.
 fn tri_s(mb: &mut MeshBuilder, a: Vec3, b: Vec3, c: Vec3, col: [u8; 3], mat: u8, out: Vec3) {
@@ -61,6 +166,90 @@ fn side_box(mb: &mut MeshBuilder, x: (f32, f32), y: (f32, f32), z: (f32, f32), s
     mb.cuboid(Vec3::new(x.0, y.0, z0.min(z1)), Vec3::new(x.1, y.1, z0.max(z1)), col, tint);
 }
 
+/// Halo of a light: three crossed fans.
+fn halo(mb: &mut MeshBuilder, c: Vec3, s: f32, col: [u8; 3]) {
+    mb.glow_fan(c, Vec3::X * s, Vec3::Y * s, col, MAT_ADD_TINT);
+    mb.glow_fan(c, Vec3::Z * s, Vec3::Y * s, col, MAT_ADD_TINT);
+    mb.glow_fan(c, Vec3::X * s, Vec3::Z * s, col, MAT_ADD_TINT);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Prop plane
+
+/// High-wing light aircraft, wheels at y = 0, nose along +x. The propeller is a separate mesh
+/// (see `build_propeller`, mounted at `PROP_HUB`).
+fn build_plane(r: &Renderer) -> GpuMesh {
+    let mut mb = MeshBuilder::new();
+    let paint = [235, 235, 235];
+    let pale = [238, 236, 232];
+    let strut = [196, 196, 204];
+    // fuselage: cabin, tail cone in two steps, engine cowling, spinner
+    mb.cuboid(Vec3::new(-1.6, 0.8, -0.62), Vec3::new(2.3, 2.15, 0.62), paint, true);
+    mb.cuboid(Vec3::new(-3.2, 1.15, -0.45), Vec3::new(-1.6, 2.1, 0.45), paint, true);
+    mb.cuboid(Vec3::new(-4.5, 1.45, -0.28), Vec3::new(-3.2, 2.05, 0.28), paint, true);
+    mb.cuboid(Vec3::new(2.3, 0.95, -0.52), Vec3::new(3.3, 1.95, 0.52), paint, true);
+    mb.cuboid(Vec3::new(3.3, 1.3, -0.16), Vec3::new(PROP_HUB.x, 1.6, 0.16), TRIM, false);
+    // windscreen under the wing and a band of side windows
+    mb.cuboid(Vec3::new(-0.4, 2.15, -0.5), Vec3::new(1.7, 2.6, 0.5), GLASS, false);
+    mb.cuboid(Vec3::new(-0.7, 1.55, -0.64), Vec3::new(1.65, 2.05, 0.64), GLASS, false);
+    // high wing with painted tips, struts down to the fuselage
+    mb.cuboid(Vec3::new(-0.45, 2.6, -5.2), Vec3::new(1.15, 2.78, 5.2), pale, false);
+    for side in [-1.0f32, 1.0] {
+        mb.cuboid(Vec3::new(-0.47, 2.58, side * 4.5 - 0.02), Vec3::new(1.17, 2.8, side * 5.22), paint, true);
+        mb.beam(Vec3::new(0.4, 0.95, side * 0.6), Vec3::new(0.55, 2.6, side * 2.7), 0.05, strut);
+    }
+    // tail: stabiliser and fin
+    mb.cuboid(Vec3::new(-4.6, 1.75, -1.9), Vec3::new(-3.5, 1.86, 1.9), pale, false);
+    mb.cuboid(Vec3::new(-4.65, 2.05, -0.06), Vec3::new(-3.6, 3.3, 0.06), paint, true);
+    mb.cuboid(Vec3::new(-3.6, 2.05, -0.06), Vec3::new(-3.1, 2.5, 0.06), paint, true);
+    // landing gear: nose wheel and the main wheels on sprung legs
+    mb.cuboid(Vec3::new(2.55, 0.0, -0.08), Vec3::new(2.95, 0.4, 0.08), TYRE, false);
+    mb.beam(Vec3::new(2.75, 0.2, 0.0), Vec3::new(2.7, 0.96, 0.0), 0.05, strut);
+    for side in [-1.0f32, 1.0] {
+        let z = side * 1.25;
+        mb.cuboid(Vec3::new(-0.55, 0.0, z - 0.1), Vec3::new(-0.05, 0.5, z + 0.1), TYRE, false);
+        mb.beam(Vec3::new(-0.3, 0.25, z), Vec3::new(-0.15, 0.85, side * 0.55), 0.05, strut);
+    }
+    // navigation lights: red on the left wing tip, green on the right, white on the tail;
+    // landing light in the left wing
+    mb.glow_box(Vec3::new(0.2, 2.6, -5.32), Vec3::new(0.5, 2.78, -5.2), [255, 40, 60]);
+    mb.glow_box(Vec3::new(0.2, 2.6, 5.2), Vec3::new(0.5, 2.78, 5.32), [60, 255, 120]);
+    mb.glow_box(Vec3::new(-4.72, 3.18, -0.08), Vec3::new(-4.6, 3.32, 0.08), [255, 255, 255]);
+    mb.glow_box(Vec3::new(1.15, 2.63, -2.3), Vec3::new(1.19, 2.75, -1.8), [255, 248, 220]);
+    r.upload(&mb).unwrap()
+}
+
+/// Propeller hub in plane space.
+const PROP_HUB: Vec3 = Vec3::new(3.55, 1.45, 0.0);
+
+/// Two-bladed propeller around the origin, turning about the x axis.
+fn build_propeller(r: &Renderer) -> GpuMesh {
+    let mut mb = MeshBuilder::new();
+    mb.cuboid(Vec3::new(-0.03, -0.95, -0.09), Vec3::new(0.03, 0.95, 0.09), [34, 32, 38], false);
+    mb.cuboid(Vec3::new(-0.035, 0.8, -0.095), Vec3::new(0.035, 0.95, 0.095), [250, 210, 60], false);
+    mb.cuboid(Vec3::new(-0.035, -0.95, -0.095), Vec3::new(0.035, -0.8, 0.095), [250, 210, 60], false);
+    r.upload(&mb).unwrap()
+}
+
+/// Halos around the navigation lights (tinted, so they stay on by day, dimmer).
+fn build_plane_glow(r: &Renderer) -> GpuMesh {
+    let mut mb = MeshBuilder::new();
+    for (c, col) in [
+        (Vec3::new(0.35, 2.69, -5.4), [150, 12, 30]),
+        (Vec3::new(0.35, 2.69, 5.4), [16, 150, 60]),
+        (Vec3::new(-4.7, 3.25, 0.0), [110, 110, 110]),
+    ] {
+        halo(&mut mb, c, 0.6, col);
+    }
+    r.upload(&mb).unwrap()
+}
+
+fn plane_shadow(mb: &mut MeshBuilder) {
+    for (x0, x1, hw) in [(-4.5, 3.4, 0.6), (-0.45, 1.15, 5.2), (-4.6, -3.5, 1.9)] {
+        mb.flat_quad(Vec2::new(x0, -hw), Vec2::new(x1, -hw), Vec2::new(x1, hw), Vec2::new(x0, hw), 0.0, SHADOW);
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Jet
 
@@ -74,7 +263,7 @@ const JET_NOZZLE_Y: f32 = 1.4;
 const JET_NOZZLE_X: f32 = -6.0;
 
 /// Twin-engined delta-wing jet, wheels at y = 0, nose along +x.
-pub fn build_jet(r: &Renderer) -> GpuMesh {
+fn build_jet(r: &Renderer) -> GpuMesh {
     let mut mb = MeshBuilder::new();
     let paint = [235, 235, 235];
     let pale = [208, 210, 218];
@@ -144,7 +333,7 @@ pub fn build_jet(r: &Renderer) -> GpuMesh {
 }
 
 /// Halos around the jet's navigation lights.
-pub fn build_jet_glow(r: &Renderer) -> GpuMesh {
+fn build_jet_glow(r: &Renderer) -> GpuMesh {
     let mut mb = MeshBuilder::new();
     for (c, col) in [
         (Vec3::new(-4.25, 1.36, -4.95), [150, 12, 30]),
@@ -157,7 +346,7 @@ pub fn build_jet_glow(r: &Renderer) -> GpuMesh {
 }
 
 /// Flames out of the jet's nozzles, drawn tinted by the throttle.
-pub fn build_afterburner(r: &Renderer) -> GpuMesh {
+fn build_afterburner(r: &Renderer) -> GpuMesh {
     let mut mb = MeshBuilder::new();
     for z in JET_NOZZLES {
         let c = Vec3::new(JET_NOZZLE_X - 0.05, JET_NOZZLE_Y, z);
@@ -172,7 +361,7 @@ pub fn build_afterburner(r: &Renderer) -> GpuMesh {
     r.upload(&mb).unwrap()
 }
 
-pub fn jet_shadow(mb: &mut MeshBuilder) {
+fn jet_shadow(mb: &mut MeshBuilder) {
     mb.flat_quad(Vec2::new(-6.0, -0.75), Vec2::new(4.0, -0.75), Vec2::new(4.0, 0.75), Vec2::new(-6.0, 0.75), 0.0, SHADOW);
     mb.tri(Vec3::new(4.0, 0.0, -0.75), Vec3::new(6.4, 0.0, 0.0), Vec3::new(4.0, 0.0, 0.75), SHADOW);
     for side in [-1.0f32, 1.0] {
@@ -199,7 +388,7 @@ fn rim_light(k: usize) -> (Vec3, [u8; 3]) {
 
 /// Classic flying saucer: a lens-shaped hull with a band of lights around the rim, a glass dome
 /// on top and the beam emitter underneath; three landing legs, the pads at y = 0.
-pub fn build_saucer(r: &Renderer) -> GpuMesh {
+fn build_saucer(r: &Renderer) -> GpuMesh {
     let mut mb = MeshBuilder::new();
     let paint = [235, 235, 235];
     let n = 24;
@@ -230,7 +419,7 @@ pub fn build_saucer(r: &Renderer) -> GpuMesh {
 }
 
 /// Halos around the rim lights and a soft glow around the emitter.
-pub fn build_saucer_glow(r: &Renderer) -> GpuMesh {
+fn build_saucer_glow(r: &Renderer) -> GpuMesh {
     let mut mb = MeshBuilder::new();
     for k in 0..RIM_LIGHTS {
         let (c, col) = rim_light(k);
@@ -240,7 +429,7 @@ pub fn build_saucer_glow(r: &Renderer) -> GpuMesh {
     r.upload(&mb).unwrap()
 }
 
-pub fn saucer_shadow(mb: &mut MeshBuilder) {
+fn saucer_shadow(mb: &mut MeshBuilder) {
     let n = 20;
     for k in 0..n {
         let (a0, a1) = (k as f32 / n as f32 * TAU, (k + 1) as f32 / n as f32 * TAU);
@@ -248,10 +437,13 @@ pub fn saucer_shadow(mb: &mut MeshBuilder) {
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Tractor beam
+
 /// The tractor beam: a cone of light from the emitter (y = 0, radius `BEAM_TOP`) down to y = -1
 /// (radius `BEAM_RADIUS`), with a pool of light where it meets the ground. Drawn scaled to the
 /// height of the saucer above the ground.
-pub fn build_beam(r: &Renderer) -> GpuMesh {
+fn build_beam(r: &Renderer) -> GpuMesh {
     let mut mb = MeshBuilder::new();
     let n = 20;
     let pt = |k: usize, rad: f32, y: f32| {
@@ -268,7 +460,7 @@ pub fn build_beam(r: &Renderer) -> GpuMesh {
 }
 
 /// A thin ring of light of radius 1 at y = 0, travelling up the beam.
-pub fn build_beam_ring(r: &Renderer) -> GpuMesh {
+fn build_beam_ring(r: &Renderer) -> GpuMesh {
     let mut mb = MeshBuilder::new();
     let n = 24;
     let pt = |k: usize, rad: f32| {
@@ -283,89 +475,3 @@ pub fn build_beam_ring(r: &Renderer) -> GpuMesh {
     r.upload(&mb).unwrap()
 }
 
-/// Halo of a light: three crossed fans.
-fn halo(mb: &mut MeshBuilder, c: Vec3, s: f32, col: [u8; 3]) {
-    mb.glow_fan(c, Vec3::X * s, Vec3::Y * s, col, MAT_ADD_TINT);
-    mb.glow_fan(c, Vec3::Z * s, Vec3::Y * s, col, MAT_ADD_TINT);
-    mb.glow_fan(c, Vec3::X * s, Vec3::Z * s, col, MAT_ADD_TINT);
-}
-
-// ---------------------------------------------------------------------------------------------
-// The tractor beam
-
-/// Runs the tractor beam of saucer `s` (switched on while `on`): cars under it rise towards the
-/// emitter, turning slowly, and go into the hold when they reach it. A car let go falls back.
-/// Returns the names of the vehicles taken into the hold this frame.
-pub fn tractor_beam(vehicles: &mut Vec<Vehicle>, s: usize, on: bool, dt: f32) -> Vec<&'static str> {
-    let (axis, belly) = (vehicles[s].pos, vehicles[s].y + BELLY);
-    let Some(f) = vehicles[s].flight.as_mut() else { return Vec::new() };
-    let rate = 3.0 * dt;
-    f.beam = (f.beam + if on { rate } else { -rate }).clamp(0.0, 1.0);
-    if f.beam < 0.5 || f.alt <= 0.0 {
-        return Vec::new();
-    }
-    let pull = 1.0 - (-1.5 * dt).exp();
-    let mut taken = Vec::new();
-    for (i, v) in vehicles.iter_mut().enumerate() {
-        let depth = belly - v.y;
-        if i == s || v.kind.flies() || depth < 0.0 || depth > BEAM_RANGE || v.pos.distance(axis) > BEAM_RADIUS {
-            continue;
-        }
-        v.ai = None;
-        v.parked_time = 0.0;
-        v.lifted = true;
-        let rise = match v.kind {
-            Kind::Bus => 2.5,
-            Kind::Van => 4.0,
-            _ => 6.0,
-        };
-        v.y += rise * dt;
-        v.vy = 0.0;
-        v.vel = Vec2::ZERO;
-        v.steer = 0.0;
-        v.pos += (axis - v.pos) * pull;
-        v.heading += 0.9 * dt;
-        // tumbling a little on the way up
-        let wobble = ((v.y * 0.9).sin() * 0.18, (v.y * 0.6).cos() * 0.18);
-        v.tilt.0 += (wobble.0 - v.tilt.0) * pull;
-        v.tilt.1 += (wobble.1 - v.tilt.1) * pull;
-        if v.y + 0.36 + v.kind.height() >= belly {
-            taken.push(i);
-        }
-    }
-    if taken.is_empty() {
-        return Vec::new();
-    }
-    let cargo: Vec<Cargo> = taken.iter().map(|&i| {
-        let v = &vehicles[i];
-        Cargo { kind: v.kind, color: v.color, glow: v.glow }
-    }).collect();
-    let mut i = 0;
-    vehicles.retain(|_| {
-        i += 1;
-        !taken.contains(&(i - 1))
-    });
-    let s = s - taken.iter().filter(|&&i| i < s).count();
-    if let Some(f) = vehicles[s].flight.as_mut() {
-        f.hold.extend_from_slice(&cargo);
-    }
-    cargo.iter().map(|c| c.kind.spec().name).collect()
-}
-
-/// Lets the last vehicle in the hold of saucer `s` fall out of its belly. Returns its name, or
-/// why nothing was dropped.
-pub fn drop_cargo(vehicles: &mut Vec<Vehicle>, s: usize) -> Result<&'static str, &'static str> {
-    let v = &mut vehicles[s];
-    let (pos, y, heading) = (v.pos, v.y, v.heading);
-    let Some(f) = v.flight.as_mut() else { return Err("Nothing to drop") };
-    if f.hold.is_empty() {
-        return Err("The hold is empty: hold E over a car to beam it up");
-    }
-    if f.alt < DROP_ALT {
-        return Err("Too low to drop anything");
-    }
-    let c = f.hold.pop().unwrap();
-    let top = y + BELLY - 0.36 - c.kind.height() - 0.4;
-    vehicles.push(Vehicle::new(c.kind, pos, top, heading, c.color, c.glow));
-    Ok(c.kind.spec().name)
-}

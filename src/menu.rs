@@ -4,7 +4,8 @@
 
 use crate::hud::{self, Hud};
 use crate::settings::Settings;
-use crate::vehicle::{Kind, AIRCRAFT};
+use crate::aircraft::AIRCRAFT;
+use crate::vehicle::Kind;
 use macroquad::prelude::*;
 
 /// What the game should do after the menu has handled this frame's input.
