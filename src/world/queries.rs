@@ -1,6 +1,7 @@
 //! What the game asks the world: collisions, the height of what is under a vehicle, lines of
-//! sight, and the names of streets and places.
+//! sight, the interiors, and the names of streets and places.
 
+use super::indoor::Interior;
 use super::lines::{Surface, SurfaceSegment};
 use super::places::place_at;
 use super::World;
@@ -25,7 +26,8 @@ const STREET_NAME_REACH: f32 = 30.0;
 const SIDE_ROAD_NAME_PENALTY: f32 = 8.0;
 
 impl World {
-    /// Push a circle at height `y` out of building walls and the barriers at that height.
+    /// Push a circle at height `y` out of building walls and the barriers (and walls inside
+    /// buildings) at that height.
     /// Returns accumulated push normal (zero if none).
     pub fn collide_circle(&self, centre: &mut Vec2, radius: f32, y: f32) -> Vec2 {
         let mut total = Vec2::ZERO;
@@ -59,6 +61,9 @@ impl World {
                     test(barrier.start, barrier.end);
                 }
             });
+            for interior in &self.interiors {
+                interior.barriers_at(start - Vec2::splat(radius), start + Vec2::splat(radius), y, &mut test);
+            }
             let Some((penetration, normal)) = deepest else { break };
             *centre += normal * (penetration + COLLISION_SLACK);
             total += normal;
@@ -68,7 +73,7 @@ impl World {
 
     /// Height of what can be stood or driven on at `point`, for something now at height `y`:
     /// the ground, or a bridge or ramp at most a step above `y` (so the road under a bridge
-    /// stays under it).
+    /// stays under it), or a floor or escalator inside a building.
     ///
     /// A segment's surface also covers a round cap past its ends, at the height of the end. That
     /// fills the corners of bends, but on a slope the cap of a segment further on (higher up a
@@ -114,29 +119,40 @@ impl World {
                     && self.surfaces[other.surface as usize].points.iter().any(|corner| corner.distance_squared(cap_end) < 1e-4)
             })
         };
-        hits.iter()
+        let outdoors = hits
+            .iter()
             .filter(|hit| hit.cap_end.is_none_or(|cap_end| !carried_on(cap_end, hit.half_width, hit.distance)))
-            .fold(height(point), |highest, hit| highest.max(hit.height))
+            .fold(height(point), |highest, hit| highest.max(hit.height));
+        self.interiors.iter().filter_map(|interior| interior.floor_height(point, y)).fold(outdoors, f32::max)
     }
 
     /// Fraction along `from`-`to` of the first building wall hit (1.0 if none).
     pub fn raycast(&self, from: Vec2, to: Vec2) -> f32 {
         let mut nearest = 1.0f32;
-        let ray = to - from;
         self.wall_grid.query(from.min(to), from.max(to), |index| {
             let (wall_start, wall_end) = self.walls[index as usize];
-            let wall = wall_end - wall_start;
-            let denominator = ray.perp_dot(wall);
-            if denominator.abs() < 1e-9 {
-                return;
-            }
-            let ray_fraction = (wall_start - from).perp_dot(wall) / denominator;
-            let wall_fraction = (wall_start - from).perp_dot(ray) / denominator;
-            if (0.0..=1.0).contains(&ray_fraction) && (0.0..=1.0).contains(&wall_fraction) {
-                nearest = nearest.min(ray_fraction);
-            }
+            nearest = nearest.min(ray_fraction(from, to, wall_start, wall_end));
         });
         nearest
+    }
+
+    /// As `raycast`, also stopped by the walls inside buildings that stand at height `y`.
+    pub fn raycast_at(&self, from: Vec2, to: Vec2, y: f32) -> f32 {
+        let mut nearest = self.raycast(from, to);
+        for interior in &self.interiors {
+            interior.barriers_at(from.min(to), from.max(to), y, |wall_start, wall_end| nearest = nearest.min(ray_fraction(from, to, wall_start, wall_end)));
+        }
+        nearest
+    }
+
+    /// The building that `point` at height `y` is inside, under its roof.
+    pub fn interior_at(&self, point: Vec2, y: f32) -> Option<&Interior> {
+        self.interiors.iter().find(|interior| interior.shelters(point, y))
+    }
+
+    /// How fast an escalator under `point` at height `y` carries what stands on it.
+    pub fn conveyor(&self, point: Vec2, y: f32) -> Vec2 {
+        self.interiors.iter().filter(|interior| interior.near(point, 0.0)).map(|interior| interior.conveyor(point, y)).sum()
     }
 
     /// The name of the street at `point`.
@@ -170,3 +186,15 @@ impl World {
     }
 }
 
+/// Fraction along the ray `from`-`to` where it crosses the wall `wall_start`-`wall_end` (1.0 if it
+/// does not).
+fn ray_fraction(from: Vec2, to: Vec2, wall_start: Vec2, wall_end: Vec2) -> f32 {
+    let (ray, wall) = (to - from, wall_end - wall_start);
+    let denominator = ray.perp_dot(wall);
+    if denominator.abs() < 1e-9 {
+        return 1.0;
+    }
+    let ray_fraction = (wall_start - from).perp_dot(wall) / denominator;
+    let wall_fraction = (wall_start - from).perp_dot(ray) / denominator;
+    if (0.0..=1.0).contains(&ray_fraction) && (0.0..=1.0).contains(&wall_fraction) { ray_fraction } else { 1.0 }
+}

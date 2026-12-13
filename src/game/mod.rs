@@ -35,7 +35,7 @@ use crate::ui::menu::{self, Fleet, Menu};
 use crate::vehicle::aircraft;
 use crate::vehicle::car::{GLOW_COLORS, PAINT};
 use crate::vehicle::{self, forward, Vehicle, VehicleKind};
-use crate::world::World;
+use crate::world::{Interior, World};
 use camera::Camera;
 use macroquad::prelude::*;
 use on_foot::OnFoot;
@@ -43,6 +43,8 @@ use on_foot::OnFoot;
 /// Things further apart in height than this are on different levels (a bridge and the road
 /// under it), m.
 const SAME_LEVEL: f32 = 2.5;
+/// The player is inside a building when this far above their feet is under its roof, m.
+const INDOOR_PROBE: f32 = 1.0;
 /// How long a message stays on the screen, s.
 const MESSAGE_TIME: f32 = 3.0;
 /// The longest time step: slower frames slow the game down rather than make the physics jump, s.
@@ -109,6 +111,8 @@ pub struct Game {
     time_paused: bool,
     /// the player is in the Mielno resort (for the welcome message)
     in_resort: bool,
+    /// the mall the player is in (for its welcome message)
+    in_mall: Option<&'static str>,
     demo: DemoInput,
     settings: Settings,
     /// the pause menu (Esc); the game stands still while it is open
@@ -168,6 +172,7 @@ impl Game {
             last_eye: None,
             time_paused: false,
             in_resort: false,
+            in_mall: None,
             demo: DemoInput { throttle: args.throttle, steering: args.steering, beam: args.beam },
             settings,
             menu: Menu::new(),
@@ -188,6 +193,15 @@ impl Game {
         self.teleport(args.landmark.unwrap_or(0).min(teleport::LANDMARKS.len() - 1));
         if let Some((latitude, longitude)) = args.position {
             self.teleport_to("position", osm::project(latitude, longitude));
+        }
+        if let Some((latitude, longitude, height)) = args.walk {
+            // the player gets out where the vehicle was put, and is put on foot at the point
+            let position = osm::project(latitude, longitude);
+            if let Some(index) = self.player_index() {
+                self.vehicles[index].is_player = false;
+            }
+            let y = self.world.surface_height(position, terrain::height(position) + height);
+            self.on_foot = Some(OnFoot { position, y, heading: args.yaw.unwrap_or(0.0), stride: 0.0 });
         }
         if let Some(yaw) = args.yaw {
             if let Some(index) = self.player_index() {
@@ -280,6 +294,7 @@ impl Game {
         self.handle_toggles();
         self.advance_clock(dt);
         self.greet_resort();
+        self.greet_mall();
         self.handle_spawn_keys();
         self.handle_mouse(dt);
         let arrows = controls::Arrows::read();
@@ -302,6 +317,11 @@ impl Game {
     }
 
     /// Height of the player's feet or wheels.
+    /// The building the player is inside, if any.
+    fn interior(&self) -> Option<&Interior> {
+        self.world.interior_at(self.player_pose().0, self.player_height() + INDOOR_PROBE)
+    }
+
     fn player_height(&self) -> f32 {
         if let Some(person) = &self.on_foot {
             return person.y;

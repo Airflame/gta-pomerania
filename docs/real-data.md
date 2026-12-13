@@ -59,6 +59,18 @@
     Cyprian Kamil Norwid on its pillar, a gazebo, and park lanterns along the lit paths;
   * mostly broadleaf trees and few palms. The city's oldest tree, a maple that is a natural monument, is a big
     spreading tree, like the other natural-monument trees.
+* **The shopping malls** (see `src/scenery/malls/`), on their real OSM footprints, can be walked into through their
+  entrances. Their two storeys are laid out after the real ones, with the anchors and shops of the tenant lists, and
+  given a mallsoft look inside: pastel checkered floors, neon coves and balustrades, palms, glowing fountains, classical
+  busts in pink light and orb lamps floating over the voids, all in their own soft light whatever the time of day.
+  * **Forum Koszalin** (ul. Paderewskiego 1, opened 2008 as Atrium Koszalin): a long gallery under skylights from the
+    west entrance to Kaufland, a cross gallery north to the Multikino, a piazza with Roman busts round its fountain,
+    and voids with escalators to the upper floor and its food court. Kaufland's east block and the south wing
+    (HalfPrice, Media Markt, the south entrance hall) are single-storey, with a car park on their roof.
+  * **Galeria Emka** (ul. Jana Pawła II 20, opened 2002, extended 2023): a compact mall round a central atrium, with
+    galleries from the west entrance to a glazed link into the extension and from Akademicka to the main entrance on
+    Jana Pawła II, and the food court upstairs. The extension, an L round a courtyard car park, holds the Helios
+    cinema, HalfPrice, Jysk and Sinsay, each also entered from the car park, and Just Gym upstairs.
 * **Mielno and Unieście** (see `src/scenery/mielno/`), the seaside resort on the spit between Jezioro Jamno and the Baltic,
   have a look of their own: a flashy, over-the-top Polish beach resort, luxurious and a bit trashy. All of it is placed
   from the OSM data:

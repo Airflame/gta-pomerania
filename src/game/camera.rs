@@ -1,5 +1,6 @@
 //! The camera: behind the player (near or far), in the driver's seat or the cockpit, or high
-//! above; turned with the mouse, kept above the ground and out of buildings.
+//! above; turned with the mouse, kept above the ground and out of buildings, and inside a mall
+//! under its ceiling and behind its walls.
 
 use super::Game;
 use crate::geometry::lerp_angle;
@@ -101,6 +102,8 @@ const WALL_CLEARANCE: f32 = 0.6;
 const MIN_DISTANCE: f32 = 0.3;
 const ROOF_HEIGHT: f32 = 14.0;
 const MIN_WALL_CHECK_DISTANCE: f32 = 0.5;
+/// Inside a building the eye stays this far under the ceiling, m.
+const CEILING_CLEARANCE: f32 = 0.4;
 
 impl Game {
     /// Moves the camera after the player; returns the eye, the target and the up direction.
@@ -182,10 +185,17 @@ impl Game {
         // above the ground (and when following on foot or by car, not under the deck it is on)
         let floor = terrain::height(Vec2::new(eye.x, eye.z)).max(if aircraft.is_some() { f32::MIN } else { player_height - BELOW_PLAYER }) + GROUND_CLEARANCE;
         let eye = if eye.y < floor { Vec3::new(eye.x, floor, eye.z) } else { eye };
+        // inside a building: under the ceiling over the player
+        let indoors = self.interior().is_some();
+        let ceiling = self.interior().and_then(|interior| interior.ceiling_above(position, player_height + super::INDOOR_PROBE));
+        let eye = match ceiling {
+            Some(ceiling) if eye.y > ceiling - CEILING_CLEARANCE && self.camera.mode != CameraMode::Top => Vec3::new(eye.x, ceiling - CEILING_CLEARANCE, eye.z),
+            _ => eye,
+        };
         // keep the camera out of buildings (the check is 2D, so skip it when the camera is high
-        // above most roofs)
+        // above most roofs, unless inside)
         let behind_player = matches!(self.camera.mode, CameraMode::Chase | CameraMode::Far);
-        let eye = if behind_player && eye.y - terrain::height(Vec2::new(eye.x, eye.z)) < ROOF_HEIGHT { self.out_of_buildings(eye, target) } else { eye };
+        let eye = if behind_player && (indoors || eye.y - terrain::height(Vec2::new(eye.x, eye.z)) < ROOF_HEIGHT) { self.out_of_buildings(eye, target) } else { eye };
         self.camera.eye = eye;
         (eye, target, up)
     }
@@ -198,7 +208,8 @@ impl Game {
         let distance = away.length();
         if distance > MIN_WALL_CHECK_DISTANCE {
             let probe = target_point + away / distance * (distance + WALL_CLEARANCE);
-            let hit = self.world.raycast(target_point, probe);
+            // (and out of the walls inside buildings, at the height looked from)
+            let hit = self.world.raycast_at(target_point, probe, target.y);
             if hit < 1.0 {
                 let clear = ((distance + WALL_CLEARANCE) * hit - WALL_CLEARANCE).max(MIN_DISTANCE);
                 let point = target_point + away / distance * clear;

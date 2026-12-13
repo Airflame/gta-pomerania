@@ -2,6 +2,7 @@
 //! that are joined in order.
 
 use super::chunks::Chunks;
+use super::indoor::Interior;
 use super::map2d::Map2D;
 use super::ribbons::conformed;
 use super::roads::{RoadKind, Roads};
@@ -11,7 +12,7 @@ use crate::geometry::{self, Grid};
 use crate::osm::{Area, MapData};
 use crate::parallel;
 use crate::render::{CROP_ROWS_UV, MATERIAL_TINT, MATERIAL_WATER, MATERIAL_WET, MOWING_STRIPES_UV};
-use crate::scenery::{buildings, campus, landmarks, mielno, park};
+use crate::scenery::{buildings, campus, landmarks, malls, mielno, park};
 use crate::terrain::GROUND_UV;
 use macroquad::math::Vec2;
 
@@ -24,6 +25,8 @@ pub(super) struct AreasPart {
     pub(super) map: Map2D,
     /// land use for the 2D map: (layer height, triangle, colour)
     pub(super) ground: Vec<(f32, [Vec2; 3], [u8; 3])>,
+    /// buildings that can be walked into
+    pub(super) interiors: Vec<Interior>,
     pub(super) building_count: usize,
     pub(super) tree_count: usize,
 }
@@ -36,6 +39,7 @@ impl AreasPart {
         self.map.lines.extend(part.map.lines);
         self.map.outlines.extend(part.map.outlines);
         self.ground.extend(part.ground);
+        self.interiors.extend(part.interiors);
         self.building_count += part.building_count;
         self.tree_count += part.tree_count;
     }
@@ -216,7 +220,8 @@ fn area_feature(part: &mut AreasPart, area: &Area, sub_layer_lift: f32, site: &S
     let chunks = &mut part.chunks;
     if area.tags.contains_key("building") {
         part.building_count += 1;
-        let built_as_landmark = park::try_build(chunks, area, &mut part.walls, &mut part.map)
+        let built_as_landmark = malls::try_build(chunks, area, &mut part.walls, &mut part.map, &mut part.interiors, &hints.malls)
+            || park::try_build(chunks, area, &mut part.walls, &mut part.map)
             || campus::try_build(chunks, area, &mut part.walls, &mut part.map)
             || landmarks::try_build(chunks, area, &mut part.walls, &mut part.map, hints);
         if !built_as_landmark {

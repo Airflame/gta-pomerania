@@ -33,6 +33,7 @@ use crate::geometry;
 use crate::osm::{Area, MapData};
 use crate::render::MeshBuilder;
 use crate::scenery::buildings::normalise;
+use crate::scenery::malls;
 use crate::scenery::park::Park;
 use crate::world::{parse_number, Chunks, Map2D};
 use macroquad::math::Vec2;
@@ -61,6 +62,8 @@ pub struct Hints {
     stage_roof: Option<Vec<Vec2>>,
     /// Park Książąt Pomorskich, which keeps mostly its old broadleaf trees
     pub park: Park,
+    /// the footprints of the shopping malls
+    pub malls: malls::Sites,
 }
 
 /// The stage roof is the roof nearest to the audience roof, its centre within this distance, m.
@@ -87,7 +90,7 @@ impl Hints {
                 .min_by(|first, second| first.1.total_cmp(&second.1))
                 .map(|(area, _)| area.outer.clone())
         });
-        Hints { jamno, audience_roof: audience_roof.map(|area| area.outer.clone()), stage_roof, park: Park::find(data) }
+        Hints { jamno, audience_roof: audience_roof.map(|area| area.outer.clone()), stage_roof, park: Park::find(data), malls: malls::Sites::find(data) }
     }
 }
 

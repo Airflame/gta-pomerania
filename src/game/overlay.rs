@@ -1,7 +1,7 @@
 //! Drawing over the scene: the HUD while playing (minimap, logo, clock, weather, location,
 //! speedometer, messages, help), or the full-screen map; and the menu over either.
 
-use super::Game;
+use super::{Game, INDOOR_PROBE};
 use crate::environment::daynight;
 use crate::scenery::mielno;
 use crate::ui::map::Pose;
@@ -173,6 +173,14 @@ impl Game {
     /// District and street, right-aligned to `right` upwards from `baseline`. Returns the
     /// baseline above them.
     fn draw_location(&mut self, point: Vec2, right: f32, baseline: f32) -> f32 {
+        // in a mall: its name and the floor
+        if let Some(interior) = self.interior() {
+            let (name, storey) = (interior.name, interior.storey_at(point, self.player_height() + INDOOR_PROBE).unwrap_or(0));
+            let floor = if storey == 0 { "parter".to_string() } else { format!("piętro {storey}") };
+            self.hud.neon_right(name, right, baseline, DISTRICT_SIZE, CYAN);
+            self.hud.neon_right(&floor, right, baseline - DISTRICT_SPACING, STREET_SIZE, PINK);
+            return baseline - DISTRICT_SPACING - STREET_SPACING;
+        }
         let street = self.world.street_at(point).unwrap_or("").to_string();
         let district = match self.world.district_at(point) {
             Some((district, true)) => format!("{district}, Koszalin"),

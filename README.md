@@ -53,8 +53,8 @@ the game prints a note and the world is flat.
 cargo run --release --manifest-path tools/dem/Cargo.toml
 ```
 
-In the game the heights are smoothed onto a 20 m grid, the sea is set to sea level and each lake is levelled to its
-shore. Roads and railways tagged as bridges get straight decks with piers, slab sides and parapets; the lines they
+In the game the heights are smoothed onto a 20 m grid, the sea is set to sea level, each lake is levelled to its
+shore, and the ground under the shopping malls is graded flat. Roads and railways tagged as bridges get straight decks with piers, slab sides and parapets; the lines they
 pass over keep their ground level, and the approaches rise on grass embankments with guard rails. Roads in tunnels
 stay at ground level, the line above is raised over them and the passage under it gets walls, a light strip and a roof.
 
@@ -154,8 +154,8 @@ Each module starts with a comment saying what is in it and how it is divided.
 | `src/terrain.rs` | elevation model: loads the DEM, smooths it, levels the sea and lakes, builds the ground mesh |
 | `src/geometry.rs` | 2D geometry: triangulation (earcut), OBB, spatial hash grid, smoothstep and angle helpers |
 | `src/parallel.rs` | runs world-building work on all cores |
-| `src/world/` | builds the city from the map: road ribbons and markings (`roads`, `ribbons`, `lines`), bridges and tunnels (`elevation`, `structures`), land use (`areas`), trees (`vegetation`), street lamps, the road graph for the traffic, the skyline for aircraft, street names and districts (`places`, `queries`), the 2D map (`map2d`) and the GPU chunks (`chunks`) |
-| `src/scenery/` | what stands in the world: generic `buildings` (styles, roofs, details), street furniture, walls, piers and boats (`props`), the hand-modelled `landmarks`, the `campus` of Politechnika Koszalińska, the `park` with the Filharmonia, the `mielno` resort; shared mesh `shapes` and `lettering` |
+| `src/world/` | builds the city from the map: road ribbons and markings (`roads`, `ribbons`, `lines`), bridges and tunnels (`elevation`, `structures`), land use (`areas`), trees (`vegetation`), street lamps, the road graph for the traffic, the skyline for aircraft, street names and districts (`places`, `queries`), buildings that can be walked into (`indoor`), the 2D map (`map2d`) and the GPU chunks (`chunks`) |
+| `src/scenery/` | what stands in the world: generic `buildings` (styles, roofs, details), street furniture, walls, piers and boats (`props`), the hand-modelled `landmarks`, the `campus` of Politechnika Koszalińska, the `park` with the Filharmonia, the `mielno` resort, the shopping `malls` Forum and Emka (outside and in); shared mesh `shapes` and `lettering` |
 | `src/environment/` | the sky and the climate: the day and night cycle (`daynight`), the calendar (`season`), and the `weather` (spells, lightning, its look on the sky and the light, rain and snow) |
 | `src/render/` | miniquad renderer: meshes, GPU chunks, frustum culling, shader uniforms, the precipitation pass; GLSL shaders in `src/render/shaders/` |
 | `src/vehicle/` | vehicles: kinds, ground contact and collisions; `car` (driving, AI traffic, models) and `aircraft` (flight, tractor beam, models) |
@@ -170,7 +170,8 @@ Debug flags for automated screenshots:
 (`--menu` or `--menu settings` opens the pause menu).
 `--at` uses the same numbers as the teleport keys (1–9, 0). `--pos 54.2628,16.0560` starts at the road nearest to a
 latitude and longitude. `--eye lat,lon,height --look lat,lon,height` fixes the camera anywhere, for close-ups;
-both heights are metres above the ground there.
+both heights are metres above the ground there. `--walk lat,lon` starts on foot there (`--walk lat,lon,6` on the
+floor 6 m up, e.g. a mall's upper storey), facing `--yaw`.
 `--time 12` or `--time 21:30` sets the starting time of day. `--season winter` and `--weather rain` hold a season or
 the weather (`auto` lets them change; both are also kept in `settings.json`), and `--date 07-15` starts the calendar on a
 given day. Screenshots use a fixed seed for the weather, so they come out the same each time. `--fly 120` starts in a plane flying 120 m up

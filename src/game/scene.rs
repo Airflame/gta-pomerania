@@ -97,8 +97,9 @@ impl Game {
         let field_of_view = FIELD_OF_VIEW.to_radians();
         let time = get_time();
         renderer.time = time as f32;
-        // rain and snow falling around the camera
-        let precipitation = self.weather.precipitation(eye, self.camera_velocity, &renderer.environment, (time % PRECIPITATION_TIME_WRAP) as f32);
+        // rain and snow falling around the camera (not indoors)
+        let indoors = self.world.interior_at(Vec2::new(eye.x, eye.z), eye.y).is_some();
+        let precipitation = if indoors { Vec::new() } else { self.weather.precipitation(eye, self.camera_velocity, &renderer.environment, (time % PRECIPITATION_TIME_WRAP) as f32) };
 
         // Depth in two parts, the far one drawn first and the near one over it on a cleared depth
         // buffer. One range from a near plane at 0.8 m leaves 24 bits of depth a step of
@@ -187,7 +188,8 @@ impl Game {
         renderer.set_surface(SurfaceKind::World);
     }
 
-    /// Additive lights: lamp pools and halos, headlights, underglow (all but vehicle `overlay`).
+    /// Additive lights: lamp pools and halos, the lights inside the malls (hidden behind their
+    /// walls), headlights, underglow (all but vehicle `overlay`).
     fn draw_glow(&self, overlay: Option<usize>) {
         let renderer = &self.renderer;
         let camera = Vec2::new(renderer.camera_position.x, renderer.camera_position.z);
@@ -196,6 +198,13 @@ impl Game {
                 renderer.draw(chunk, Mat4::IDENTITY, [1.0; 3]);
             }
         }
+        renderer.begin_occluded_glow();
+        for chunk in &self.world.occluded_glow {
+            if renderer.is_visible(chunk.min, chunk.max) {
+                renderer.draw(chunk, Mat4::IDENTITY, [1.0; 3]);
+            }
+        }
+        renderer.end_occluded_glow();
         for (index, vehicle) in self.vehicles.iter().enumerate() {
             if vehicle.position.distance(camera) > renderer.fog_end {
                 continue;

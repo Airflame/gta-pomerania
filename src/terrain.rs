@@ -1,5 +1,6 @@
 //! The lie of the land: a height grid built from the elevation tiles in `assets/koszalin_dem.bin`
-//! (see `tools/dem`), lakes levelled, the sea at zero, and the ground mesh drawn from it.
+//! (see `tools/dem`), lakes levelled, building pads graded flat, the sea at zero, and the ground
+//! mesh drawn from it.
 //!
 //! Everything is built on top of `height`: ground layers (land use, roads, water) are draped over
 //! it vertex by vertex, objects stand on it (see `render::Placement`), and road and rail elevations
@@ -32,6 +33,8 @@ const BLUR_PASSES: usize = 2;
 const LAKE_LEVEL_PERCENTILE: usize = 20;
 /// The highest point is kept per block of this many cells across (for `highest_near`).
 const BLOCK_CELLS: usize = 8;
+/// Pads are graded flat this far around their footprint (so that no slope reaches under it), m.
+const PAD_MARGIN: f32 = 1.5 * CELL_SIZE;
 
 pub struct Terrain {
     origin: Vec2,
@@ -195,8 +198,10 @@ fn is_flowing_water(tags: &osm::Tags) -> bool {
 }
 
 /// Loads the elevation file next to the map and sets up `height`. The sea (`sea` triangles)
-/// is put at 0 and every lake gets a level surface.
-pub fn init(path: &str, data: &MapData, sea: &[[Vec2; 3]]) -> Result<(), String> {
+/// is put at 0, every lake gets a level surface, and the ground under each of `pads` (the
+/// footprints of large buildings standing on graded ground, each pad one or more footprints
+/// levelled together) is made flat.
+pub fn init(path: &str, data: &MapData, sea: &[[Vec2; 3]], pads: &[Vec<Vec<Vec2>>]) -> Result<(), String> {
     let dem = Dem::read(path)?;
     let (low, high) = dem.extent();
     let origin = (low / CELL_SIZE).floor() * CELL_SIZE;
@@ -229,6 +234,9 @@ pub fn init(path: &str, data: &MapData, sea: &[[Vec2; 3]]) -> Result<(), String>
 
     for lake in data.areas.iter().filter(|area| is_water(&area.tags) && !is_flowing_water(&area.tags)) {
         level_lake(&mut terrain, &lake.outer, &lake.holes);
+    }
+    for pad in pads {
+        level_pad(&mut terrain, pad);
     }
 
     let block_columns = columns.div_ceil(BLOCK_CELLS);
@@ -274,6 +282,44 @@ fn level_lake(terrain: &mut Terrain, outer: &[Vec2], holes: &[Vec<Vec2>]) {
                 terrain.heights[row * terrain.columns + column] = level;
             }
         }
+    }
+}
+
+/// Grades the ground under footprints flat, at the median height under them, out to
+/// `PAD_MARGIN` beyond them.
+fn level_pad(terrain: &mut Terrain, footprints: &[Vec<Vec2>]) {
+    let footprints: Vec<Vec<Vec2>> = footprints.iter().map(|footprint| geometry::open_ring(footprint)).filter(|footprint| footprint.len() >= 3).collect();
+    if footprints.is_empty() {
+        return;
+    }
+    let (low, high) = geometry::bounds_of(footprints.iter().flatten().copied());
+    let Some(((first_column, last_column), (first_row, last_row))) = terrain.grid_points_within(low - Vec2::splat(PAD_MARGIN), high + Vec2::splat(PAD_MARGIN)) else { return };
+    let distance_to = |point: Vec2| {
+        let to_footprint = |footprint: &Vec<Vec2>| {
+            if geometry::point_in_polygon(point, footprint) {
+                return 0.0;
+            }
+            (0..footprint.len()).map(|index| geometry::closest_point_on_segment(point, footprint[index], footprint[(index + 1) % footprint.len()]).0.distance(point)).fold(f32::MAX, f32::min)
+        };
+        footprints.iter().map(to_footprint).fold(f32::MAX, f32::min)
+    };
+    let mut under: Vec<(usize, f32)> = Vec::new();
+    for row in first_row..=last_row {
+        for column in first_column..=last_column {
+            let distance = distance_to(terrain.grid_point(column, row));
+            if distance <= PAD_MARGIN {
+                under.push((row * terrain.columns + column, distance));
+            }
+        }
+    }
+    let mut heights: Vec<f32> = under.iter().filter(|(_, distance)| *distance == 0.0).map(|(index, _)| terrain.heights[*index]).collect();
+    if heights.is_empty() {
+        return;
+    }
+    heights.sort_by(|first, second| first.total_cmp(second));
+    let level = heights[heights.len() / 2];
+    for (index, _) in under {
+        terrain.heights[index] = level;
     }
 }
 

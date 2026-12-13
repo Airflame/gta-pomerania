@@ -4,6 +4,7 @@
 mod areas;
 mod chunks;
 pub mod elevation;
+pub mod indoor;
 mod lines;
 mod map2d;
 mod places;
@@ -31,6 +32,7 @@ use map2d::build_labels;
 use style::{map_area_color, WATER_COLOR};
 
 pub use chunks::Chunks;
+pub use indoor::Interior;
 pub use lines::{Surface, SurfaceSegment};
 pub use map2d::{join_chains, Map2D, MapLine, StreetLabel};
 pub use places::Place;
@@ -48,6 +50,8 @@ pub struct World {
     pub sea: Option<GpuMesh>,
     /// additive light geometry (lamp pools, halos), drawn after the opaque chunks
     pub glow: Vec<GpuMesh>,
+    /// additive lights that nearer geometry hides (the malls' lights), drawn with them
+    pub occluded_glow: Vec<GpuMesh>,
     /// the terrain, in chunks
     pub ground: Vec<GpuMesh>,
     walls: Vec<(Vec2, Vec2)>,
@@ -55,6 +59,8 @@ pub struct World {
     /// parapets and guard rails on bridges and ramps (they only stop what is at their height)
     barriers: Vec<Barrier>,
     barrier_grid: Grid,
+    /// buildings that can be walked into (the shopping malls)
+    pub interiors: Vec<Interior>,
     /// raised roads and railways (bridges, ramps): what vehicles can drive on above the ground
     surfaces: Vec<Surface>,
     surface_segments: Vec<SurfaceSegment>,
@@ -152,6 +158,7 @@ pub fn build(data: &MapData, sea_triangles: &[[Vec2; 3]], renderer: &Renderer) -
     meshes.extend(area_meshes);
     let (mut chunks, pieces) = Chunks::concat(meshes);
     let mut walls = areas.walls;
+    let interiors = areas.interiors;
     let building_count = areas.building_count;
     let mut tree_count = areas.tree_count;
     // Map: the sea, areas by layer, then the buildings on top
@@ -204,9 +211,10 @@ pub fn build(data: &MapData, sea_triangles: &[[Vec2; 3]], renderer: &Renderer) -
     skyline.keep_solid(&walls, &site.footprints);
 
     // ---- upload chunks
-    let vertex_count = chunks.opaque.values().chain(chunks.glow.values()).map(|mesh| mesh.vertices.len()).sum::<usize>();
+    let vertex_count = chunks.opaque.values().chain(chunks.glow.values()).chain(chunks.occluded_glow.values()).map(|mesh| mesh.vertices.len()).sum::<usize>();
     let opaque_meshes: Vec<GpuMesh> = chunks.opaque.values().filter_map(|mesh| renderer.upload(mesh)).collect();
     let glow_meshes: Vec<GpuMesh> = chunks.glow.values().filter_map(|mesh| renderer.upload(mesh)).collect();
+    let occluded_glow_meshes: Vec<GpuMesh> = chunks.occluded_glow.values().filter_map(|mesh| renderer.upload(mesh)).collect();
     // the CPU copies of the meshes are no longer needed
     parallel::drop_later((chunks, pieces));
 
@@ -226,11 +234,13 @@ pub fn build(data: &MapData, sea_triangles: &[[Vec2; 3]], renderer: &Renderer) -
         chunks: opaque_meshes,
         sea,
         glow: glow_meshes,
+        occluded_glow: occluded_glow_meshes,
         ground,
         walls,
         wall_grid,
         barriers,
         barrier_grid,
+        interiors,
         surfaces,
         surface_segments,
         surface_grid,

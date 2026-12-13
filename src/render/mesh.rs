@@ -89,6 +89,10 @@ pub const MATERIAL_ADDITIVE: u8 = 96;
 pub const MATERIAL_ADDITIVE_TINT: u8 = 192;
 /// tree crowns: plain, but coloured by the season (uv.x: the crown's kind and seed, see `leaf_uv`)
 pub const MATERIAL_LEAF: u8 = 160;
+/// indoors: lit by its own lamps, not by the sun, the time of day or the weather, in a pastel haze
+pub const MATERIAL_INDOOR: u8 = 224;
+/// additive light indoors: on day and night
+pub const MATERIAL_ADDITIVE_INDOOR: u8 = 208;
 
 /// Kinds of tree crown, for the colours of the seasons.
 #[derive(Clone, Copy)]
@@ -283,6 +287,18 @@ impl MeshBuilder {
     pub fn mark_self_lit(&mut self, first: usize, color: [u8; 3]) {
         for vertex in &mut self.vertices[first..] {
             vertex.color = [color[0], color[1], color[2], MATERIAL_GLOW];
+        }
+    }
+
+    /// Moves the vertices from `first` on indoors: self-lit ones stay as they are, additive light
+    /// stays on all day, everything else is lit by the indoor lamps.
+    pub fn mark_indoor(&mut self, first: usize) {
+        for vertex in &mut self.vertices[first..] {
+            vertex.color[3] = match vertex.color[3] {
+                MATERIAL_GLOW => MATERIAL_GLOW,
+                MATERIAL_ADDITIVE | MATERIAL_ADDITIVE_TINT | MATERIAL_ADDITIVE_INDOOR => MATERIAL_ADDITIVE_INDOOR,
+                _ => MATERIAL_INDOOR,
+            };
         }
     }
 

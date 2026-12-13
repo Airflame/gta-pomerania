@@ -22,7 +22,7 @@ mod world;
 use game::Game;
 use macroquad::prelude::*;
 use render::Renderer;
-use scenery::props;
+use scenery::{malls, props};
 use ui::hud::Hud;
 use ui::loading_screen::LoadingScreen;
 
@@ -88,7 +88,8 @@ async fn main() {
     // the lie of the land (flat without the elevation file)
     let elevation = std::path::Path::new(&path).with_file_name(ELEVATION_FILE);
     let sea = props::sea(&data);
-    if let Err(error) = terrain::init(&elevation.to_string_lossy(), &data, &sea) {
+    let pads = malls::Sites::find(&data).pads();
+    if let Err(error) = terrain::init(&elevation.to_string_lossy(), &data, &sea, &pads) {
         eprintln!("No elevation data ({error}): the terrain is flat. Run tools/dem to build it.");
     }
     let load_time = started.elapsed().as_secs_f32();

@@ -13,11 +13,13 @@ pub(super) const CHUNK_SIZE: f32 = 256.0;
 /// Chunk column and row.
 pub(super) type ChunkKey = (i32, i32);
 
-/// Mesh builders per world chunk, for opaque geometry and for the additive glow pass.
+/// Mesh builders per world chunk, for opaque geometry and for the additive glow pass (lights
+/// drawn over everything, and lights indoors that walls hide).
 #[derive(Default)]
 pub struct Chunks {
     pub(super) opaque: HashMap<ChunkKey, MeshBuilder>,
     pub(super) glow: HashMap<ChunkKey, MeshBuilder>,
+    pub(super) occluded_glow: HashMap<ChunkKey, MeshBuilder>,
 }
 
 impl Chunks {
@@ -48,8 +50,13 @@ impl Chunks {
             pieces.extend(groups.into_iter().flat_map(|(_, meshes)| meshes));
             keys.into_iter().zip(joined).collect::<HashMap<_, _>>()
         };
-        let (opaque, glow): (Vec<_>, Vec<_>) = parts.into_iter().map(|chunks| (chunks.opaque, chunks.glow)).unzip();
-        let joined = Chunks { opaque: join(opaque), glow: join(glow) };
+        let (mut opaque, mut glow, mut occluded_glow) = (Vec::new(), Vec::new(), Vec::new());
+        for chunks in parts {
+            opaque.push(chunks.opaque);
+            glow.push(chunks.glow);
+            occluded_glow.push(chunks.occluded_glow);
+        }
+        let joined = Chunks { opaque: join(opaque), glow: join(glow), occluded_glow: join(occluded_glow) };
         (joined, pieces)
     }
 
@@ -93,6 +100,13 @@ impl Chunks {
     /// Glow mesh for a light lifted to height `y`.
     pub fn glow_lifted(&mut self, point: Vec2, y: f32) -> &mut MeshBuilder {
         self.glow_mesh(point, Placement::Lift(y))
+    }
+
+    /// Glow mesh for lights lifted to height `y` that nearer geometry hides (lights indoors).
+    pub fn occluded_glow_lifted(&mut self, point: Vec2, y: f32) -> &mut MeshBuilder {
+        let mesh = self.occluded_glow.entry(Self::key(point)).or_default();
+        mesh.placement = Placement::Lift(y);
+        mesh
     }
 }
 

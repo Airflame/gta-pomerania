@@ -44,6 +44,9 @@ pub struct Args {
     pub steering: f32,
     /// start at the road nearest to this latitude, longitude
     pub position: Option<(f64, f64)>,
+    /// start on foot at this latitude, longitude, on the floor reached from this height above
+    /// the ground (inside a mall: about 7 for its upper storey)
+    pub walk: Option<(f64, f64, f32)>,
     /// fixed camera for screenshots: eye and target as latitude, longitude, height above the ground
     pub eye: Option<(f64, f64, f32)>,
     pub look: Option<(f64, f64, f32)>,
@@ -62,12 +65,12 @@ pub struct Args {
     pub date: Option<(u32, u32)>,
 }
 
-/// "lat, lon" or "lat, lon, height" -> the point (the height defaults to eye height).
-fn parse_point(text: &str) -> Option<(f64, f64, f32)> {
+/// "lat, lon" or "lat, lon, height" -> the point (the height defaults to `default_height`).
+fn parse_point(text: &str, default_height: f32) -> Option<(f64, f64, f32)> {
     let mut parts = text.split(',').map(|part| part.trim());
     let latitude = parts.next()?.parse().ok()?;
     let longitude = parts.next()?.parse().ok()?;
-    Some((latitude, longitude, parts.next().and_then(|height| height.parse().ok()).unwrap_or(DEFAULT_POINT_HEIGHT)))
+    Some((latitude, longitude, parts.next().and_then(|height| height.parse().ok()).unwrap_or(default_height)))
 }
 
 /// "19.5" or "19:30" -> hours
@@ -105,6 +108,7 @@ pub fn parse_args() -> Args {
         throttle: 0.0,
         steering: 0.0,
         position: None,
+        walk: None,
         eye: None,
         look: None,
         time: None,
@@ -149,8 +153,9 @@ pub fn parse_args() -> Args {
             "--steer" => args.steering = number(0.0),
             "--zoom" => args.zoom = number(1.0),
             "--pos" => args.position = next.as_deref().and_then(|text| parse_pair(text, &[','])),
-            "--eye" => args.eye = next.as_deref().and_then(parse_point),
-            "--look" => args.look = next.as_deref().and_then(parse_point),
+            "--walk" => args.walk = next.as_deref().and_then(|text| parse_point(text, 0.0)),
+            "--eye" => args.eye = next.as_deref().and_then(|text| parse_point(text, DEFAULT_POINT_HEIGHT)),
+            "--look" => args.look = next.as_deref().and_then(|text| parse_point(text, DEFAULT_POINT_HEIGHT)),
             "--time" => args.time = next.as_deref().and_then(parse_time),
             "--fly" => args.fly = next.as_deref().and_then(|text| text.parse().ok()),
             "--craft" => {

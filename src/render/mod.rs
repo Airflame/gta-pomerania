@@ -57,8 +57,12 @@ pub struct Renderer {
     scene_pipeline: Pipeline,
     /// same shader, no depth test: for flat 2D map layers drawn in order
     flat_pipeline: Pipeline,
-    /// same shader, additive blending, no depth write: light pools, halos, beams
+    /// same shader, additive blending, no depth write: light pools, halos, beams (miniquad turns
+    /// the depth test off along with depth writes, so these show through what stands before them)
     glow_pipeline: Pipeline,
+    /// additive blending behind the depth test: lights indoors, which walls must hide (see
+    /// `begin_occluded_glow`)
+    occluded_glow_pipeline: Pipeline,
     sky_pipeline: Pipeline,
     fullscreen_quad: Bindings,
     /// falling rain and snow: alpha-blended particles in a box around the camera
@@ -148,6 +152,8 @@ impl Renderer {
         let scene_pipeline = pipeline(scene_shader, depth_tested);
         let flat_pipeline = pipeline(scene_shader, no_depth);
         let glow_pipeline = pipeline(scene_shader, PipelineParams { depth_write: false, color_blend: additive, ..depth_tested });
+        // depth writes on, for miniquad to keep the depth test: `begin_occluded_glow` masks them
+        let occluded_glow_pipeline = pipeline(scene_shader, PipelineParams { color_blend: additive, ..depth_tested });
         let sky_pipeline = pipeline(sky_shader, no_depth);
         let precipitation_pipeline = pipeline(precipitation_shader, PipelineParams { depth_write: false, color_blend: premultiplied_alpha, ..depth_tested });
 
@@ -160,6 +166,7 @@ impl Renderer {
             scene_pipeline,
             flat_pipeline,
             glow_pipeline,
+            occluded_glow_pipeline,
             sky_pipeline,
             fullscreen_quad,
             precipitation_pipeline,
@@ -287,6 +294,23 @@ impl Renderer {
     pub fn begin_glow(&self) {
         let gl = unsafe { get_internal_gl() };
         gl.quad_context.apply_pipeline(&self.glow_pipeline);
+    }
+
+    /// Switches to additive lights hidden behind nearer geometry, which they leave out of the
+    /// depth buffer. End with `end_occluded_glow`.
+    pub fn begin_occluded_glow(&self) {
+        let gl = unsafe { get_internal_gl() };
+        gl.quad_context.apply_pipeline(&self.occluded_glow_pipeline);
+        // SAFETY: a plain GL state change on the thread that owns the context
+        unsafe { gl::glDepthMask(gl::GL_FALSE as gl::GLboolean) };
+    }
+
+    /// Back to the additive light pass, with depth writes on again (miniquad never sets the
+    /// mask, and clearing the depth buffer needs it).
+    pub fn end_occluded_glow(&self) {
+        // SAFETY: as in `begin_occluded_glow`
+        unsafe { gl::glDepthMask(gl::GL_TRUE as gl::GLboolean) };
+        self.begin_glow();
     }
 
     /// Starts drawing flat (2D map) geometry into a screen rectangle (top-left origin, logical pixels).

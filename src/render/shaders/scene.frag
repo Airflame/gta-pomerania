@@ -1,6 +1,6 @@
 // The scene: baked and time-of-day lighting, the colour grade, sky-coloured fog, the seasons and
 // the weather on the ground, procedural facades (windows, neon), reflective wet asphalt and water,
-// and the additive light pass.
+// interiors in their own light and pastel haze, and the additive light pass.
 
 varying lowp vec3 v_color;
 varying highp vec2 v_uv;
@@ -24,7 +24,17 @@ const float MATERIAL_ADDITIVE = 96.0;
 const float MATERIAL_GLOW = 128.0;
 const float MATERIAL_LEAF = 160.0;
 const float MATERIAL_ADDITIVE_TINT = 192.0;
+const float MATERIAL_ADDITIVE_INDOOR = 208.0;
+const float MATERIAL_INDOOR = 224.0;
 const float MATERIAL_TOLERANCE = 8.0;
+
+// Interiors: a soft lilac-pink grade, and a pastel haze that thickens with the distance (between
+// these, up to this share).
+const vec3 INDOOR_GRADE = vec3(1.02, 0.97, 1.04);
+const vec3 INDOOR_HAZE = vec3(1.0, 0.80, 0.93);
+const float INDOOR_HAZE_START = 12.0;
+const float INDOOR_HAZE_END = 150.0;
+const float INDOOR_HAZE_SHARE = 0.42;
 
 // Kinds of tree crown (see `Crown` in mesh.rs).
 const float CROWN_BROADLEAF = 0.0;
@@ -168,7 +178,9 @@ void main() {
     vec3 view_direction = to_fragment / max(view_distance, 1e-4);
     float material = v_material;
     bool self_lit = is_material(material, MATERIAL_GLOW);
-    bool additive = is_material(material, MATERIAL_ADDITIVE) || is_material(material, MATERIAL_ADDITIVE_TINT);
+    bool indoor = is_material(material, MATERIAL_INDOOR);
+    bool additive_indoor = is_material(material, MATERIAL_ADDITIVE_INDOOR);
+    bool additive = is_material(material, MATERIAL_ADDITIVE) || is_material(material, MATERIAL_ADDITIVE_TINT) || additive_indoor;
     bool is_leaf = is_material(material, MATERIAL_LEAF);
     bool is_road = is_material(material, MATERIAL_WET);
     bool is_water = is_material(material, MATERIAL_WATER);
@@ -180,7 +192,8 @@ void main() {
     float daylight = light_levels.z;
     if (additive) {
         // lamps and headlights switch off by day; underglow (tinted) stays, dimmer
-        float lights_on = is_material(material, MATERIAL_ADDITIVE_TINT) ? mix(0.35, 1.0, city_lights) : city_lights;
+        // (indoor lights stay on)
+        float lights_on = is_material(material, MATERIAL_ADDITIVE_TINT) ? mix(0.35, 1.0, city_lights) : (additive_indoor ? 1.0 : city_lights);
         // fade light pools out early: at grazing angles far away they turn into streaks
         gl_FragColor = vec4(v_color * lights_on * (1.0 - smoothstep(90.0, 380.0, view_distance)), 1.0);
         return;
@@ -202,7 +215,7 @@ void main() {
     float baked = 1.0;
     float relit = 1.0;
 #ifdef HAS_DERIVATIVES
-    if (!self_lit) {
+    if (!self_lit && !indoor) {
         // Relight by the time of day. Mesh colours carry face shading baked for a fixed light
         // (`BAKED_LIGHT_DIRECTION` in mesh.rs, in model space); the baked factor is divided out
         // and the current key light applied. Horizontal surfaces keep their brightness (the grade
@@ -255,7 +268,7 @@ void main() {
 
     // snow lies on what faces up (crowns catch it on their slopes): in patches while it is thin,
     // cleared from the streets to grey slush at the sides; not on vehicles (surface.z)
-    bool outdoors = surface.z < 0.5;
+    bool outdoors = surface.z < 0.5 && !indoor;
     float snow_cover = 0.0;
     if (weather.z > 0.0 && outdoors && !self_lit && !is_water) {
         float faces_up = is_leaf ? smoothstep(0.1, 0.5, normal.y) : smoothstep(0.55, 0.85, normal.y);
@@ -272,7 +285,9 @@ void main() {
         color *= 1.0 - 0.25 * weather.y * smoothstep(0.5, 0.9, normal.y) * (1.0 - snow_cover);
     }
 
-    if (!self_lit) {
+    if (indoor) {
+        color *= INDOOR_GRADE;
+    } else if (!self_lit) {
         color = color_grade(color * relit);
     }
     // share of windows with the lights on
@@ -438,5 +453,8 @@ void main() {
         }
     }
 
+    if (indoor) {
+        color = mix(color, INDOOR_HAZE, INDOOR_HAZE_SHARE * smoothstep(INDOOR_HAZE_START, INDOOR_HAZE_END, view_distance));
+    }
     gl_FragColor = vec4(mix(color, fog_color, self_lit ? fog_amount * 0.85 : fog_amount), 1.0);
 }

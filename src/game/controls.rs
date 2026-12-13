@@ -149,6 +149,17 @@ impl Game {
         }
     }
 
+    /// A message when the player walks into a mall.
+    pub(super) fn greet_mall(&mut self) {
+        let mall = self.interior().map(|interior| (interior.name, interior.greeting));
+        if let Some((name, greeting)) = mall
+            && self.in_mall != Some(name)
+        {
+            self.show_message(greeting);
+        }
+        self.in_mall = mall.map(|(name, _)| name);
+    }
+
     /// R: back to the road, N: the car menu, J: the aircraft menu.
     pub(super) fn handle_spawn_keys(&mut self) {
         if is_key_pressed(KeyCode::R)

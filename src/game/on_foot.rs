@@ -128,6 +128,8 @@ impl Game {
         if walking != 0.0 {
             person.stride += dt * speed * STRIDE_RATE;
         }
+        // escalators carry those standing on them
+        person.position += self.world.conveyor(person.position, person.y) * dt;
         self.world.collide_circle(&mut person.position, PERSON_RADIUS, person.y + COLLISION_HEIGHT);
         person.y = self.world.surface_height(person.position, person.y);
         // push away from vehicles
