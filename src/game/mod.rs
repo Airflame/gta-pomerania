@@ -361,7 +361,7 @@ impl Game {
 }
 
 /// Saves the screen as a PNG (opaque: the alpha the scene leaves behind is not wanted).
-fn save_screenshot(path: &str) {
+pub fn save_screenshot(path: &str) {
     let mut image = get_screen_data();
     for pixel in image.bytes.chunks_mut(4) {
         pixel[3] = 255;

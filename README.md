@@ -1,13 +1,32 @@
 # GTA Pomerania
 
-An open-world driving game set in **Koszalin, Poland** and the coast around **Jezioro Jamno**, written in Rust.
-It is loosely inspired by GTA, but it is not a clone: you drive around a faithful
-3D model of the real city, take any car you like and explore.
+An open-world driving game set in **Koszalin, Poland**, the coast around **Jezioro Jamno** and the surroundings,
+written in Rust. It is loosely inspired by GTA Vice City aesthetically. You drive around a faithful 3D model of 
+the region (316 km²: a rectangle roughly 16 km east to west by 20 km north to south.), take any car or aircraft 
+you like and explore.
 
 The whole city is built from real **OpenStreetMap** data, so the streets, building
-footprints, parks, forests, lakes, railway lines and district names all match the real Koszalin. The ground
+footprints, parks, forests, lakes, railway lines and district names all match the real places. The ground
 follows a real elevation model, so Góra Chełmska rises 137 m above the city, roads climb and dip with the
 hills, and bridges, viaducts and underpasses are lifted or sunk to match.
+
+<table>
+  <tr>
+    <td width="33%"><a href="docs/screenshots/loading.jpg"><img src="docs/screenshots/loading.jpg" alt="The loading screen"></a></td>
+    <td width="33%"><a href="docs/screenshots/town-hall.jpg"><img src="docs/screenshots/town-hall.jpg" alt="The town hall on Rynek Staromiejski at dusk"></a></td>
+    <td width="33%"><a href="docs/screenshots/mielno-flight.jpg"><img src="docs/screenshots/mielno-flight.jpg" alt="Flying over Mielno between the sea and Jezioro Jamno"></a></td>
+  </tr>
+  <tr>
+    <td width="33%"><a href="docs/screenshots/gora-chelmska.jpg"><img src="docs/screenshots/gora-chelmska.jpg" alt="Autumn on Góra Chełmska"></a></td>
+    <td width="33%"><a href="docs/screenshots/rain.jpg"><img src="docs/screenshots/rain.jpg" alt="Rain in the city centre"></a></td>
+    <td width="33%"><a href="docs/screenshots/winter.jpg"><img src="docs/screenshots/winter.jpg" alt="Snow on Bolesława Chrobrego"></a></td>
+  </tr>
+  <tr>
+    <td width="33%"><a href="docs/screenshots/night.jpg"><img src="docs/screenshots/night.jpg" alt="A summer night by the railway station"></a></td>
+    <td width="33%"><a href="docs/screenshots/saucer.jpg"><img src="docs/screenshots/saucer.jpg" alt="A flying saucer with its tractor beam over the city"></a></td>
+    <td width="33%"><a href="docs/screenshots/map.jpg"><img src="docs/screenshots/map.jpg" alt="The full-screen map of Koszalin"></a></td>
+  </tr>
+</table>
 
 ## Running
 
@@ -179,7 +198,7 @@ Each module starts with a comment saying what is in it and how it is divided.
 
 Debug flags for automated screenshots:
 `--screenshot out.png --frames 120 --at 3 --cam far --yaw 90 --zoom 4 --pitch 20 --throttle 1 --steer 0.3 --map --map-zoom 4`
-(`--menu` or `--menu settings` opens the pause menu).
+(`--menu` or `--menu settings` opens the pause menu; `--loading` takes the screenshot of the loading screen).
 `--at` uses the same numbers as the teleport keys (1–9, 0). `--pos 54.2628,16.0560` starts at the road nearest to a
 latitude and longitude. `--eye lat,lon,height --look lat,lon,height` fixes the camera anywhere, for close-ups;
 both heights are metres above the ground there. `--walk lat,lon` starts on foot there (`--walk lat,lon,6` on the

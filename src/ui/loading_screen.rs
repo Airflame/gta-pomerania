@@ -40,6 +40,12 @@ impl LoadingScreen {
 
     /// Shows the screen with these status `lines` (the first one larger) for a frame.
     pub async fn show(&self, lines: &[&str]) {
+        self.draw(lines);
+        next_frame().await;
+    }
+
+    /// Draws the screen with these status `lines` (the first one larger), without presenting it.
+    pub fn draw(&self, lines: &[&str]) {
         let (screen_w, screen_h) = (screen_width(), screen_height());
         clear_background(BLACK);
         // cover the window, cropping the art evenly on the sides that do not fit
@@ -69,6 +75,5 @@ impl LoadingScreen {
             glow_text(&line, screen_w - width - TEXT_INSET * scale, baseline, size, if index == 0 { CYAN } else { LAVENDER }, font);
             baseline -= size * LINE_SPACING;
         }
-        next_frame().await;
     }
 }

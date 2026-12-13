@@ -25,6 +25,8 @@ pub struct Args {
     /// save a screenshot here after `frames` frames, then quit
     pub screenshot: Option<String>,
     pub frames: u32,
+    /// take the screenshot of the loading screen instead, before the map is loaded
+    pub loading: bool,
     /// start at this landmark (`--at`, numbered like the keys: 1-9, then 0 for the tenth)
     pub landmark: Option<usize>,
     /// start with the full-screen map open, at this zoom
@@ -97,6 +99,7 @@ pub fn parse_args() -> Args {
     let mut args = Args {
         screenshot: None,
         frames: DEFAULT_SCREENSHOT_FRAMES,
+        loading: false,
         landmark: None,
         map: false,
         map_zoom: 1.0,
@@ -134,6 +137,10 @@ pub fn parse_args() -> Args {
             "--at" => args.landmark = next.as_deref().and_then(|text| text.parse::<usize>().ok()).map(|key| if key == 0 { 9 } else { key - 1 }),
             "--yaw" => args.yaw = degrees(),
             "--pitch" => args.pitch = degrees(),
+            "--loading" => {
+                args.loading = true;
+                took_value = false;
+            }
             "--map" => {
                 args.map = true;
                 took_value = false;

@@ -65,9 +65,17 @@ fn find_map_file() -> Option<String> {
 async fn main() {
     let args = cli::parse_args();
     let loading = LoadingScreen::new();
+    const FIRST_STATUS: &str = "Loading AI slop...";
+    if args.loading
+        && let Some(path) = &args.screenshot
+    {
+        loading.draw(&[FIRST_STATUS]);
+        game::save_screenshot(path);
+        return;
+    }
     // twice, so the first frame really reaches the screen before the blocking load
-    loading.show(&["Loading Koszalin from OpenStreetMap data..."]).await;
-    loading.show(&["Loading Koszalin from OpenStreetMap data..."]).await;
+    loading.show(&[FIRST_STATUS]).await;
+    loading.show(&[FIRST_STATUS]).await;
 
     let Some(path) = find_map_file() else {
         loop {
@@ -94,7 +102,6 @@ async fn main() {
         eprintln!("No elevation data ({error}): the terrain is flat. Run tools/dem to build it.");
     }
     let load_time = started.elapsed().as_secs_f32();
-    loading.show(&["Loading AI slop..."]).await;
     let renderer = Renderer::new();
     let world = world::build(&data, &sea, &renderer);
     drop(data);
