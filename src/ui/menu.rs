@@ -1,4 +1,4 @@
-//! The pause menu (Esc): Resume, Settings (render distance, season, weather), Quit; and the spawn
+//! The pause menu (Esc): Resume, Settings (render distance, mouse look speed, season, weather), Quit; and the spawn
 //! menus, which pick a car (N) or an aircraft (J) to appear in front of the player.
 //! Works with the keyboard (arrows or W / S, Enter, Left / Right, Esc) and the mouse.
 
@@ -70,9 +70,10 @@ const RESUME_ROW: usize = 0;
 const SETTINGS_ROW: usize = 1;
 const QUIT_ROW: usize = 2;
 /// The rows of the settings page with a value to change (Back follows them).
-const SETTINGS: [&str; 3] = ["Render distance", "Season", "Weather"];
+const SETTINGS: [&str; 4] = ["Render distance", "Mouse look speed", "Season", "Weather"];
 const RENDER_DISTANCE_ROW: usize = 0;
-const SEASON_ROW: usize = 1;
+const MOUSE_LOOK_ROW: usize = 1;
+const SEASON_ROW: usize = 2;
 /// The number keys pick a vehicle in a spawn menu straight away.
 const NUMBER_KEYS: [KeyCode; 9] = [KeyCode::Key1, KeyCode::Key2, KeyCode::Key3, KeyCode::Key4, KeyCode::Key5, KeyCode::Key6, KeyCode::Key7, KeyCode::Key8, KeyCode::Key9];
 
@@ -108,6 +109,8 @@ const HINT_SIZE: f32 = 16.0;
 /// The baseline of the hint, above the bottom of the box.
 const HINT_BASELINE: f32 = 22.0;
 const HINT_COLOR: Color = Color::from_rgba(200, 180, 230, 255);
+/// A share times this is a percentage.
+const PERCENT: f32 = 100.0;
 /// A speed in m/s times this, rounded, is tens of km/h.
 const TENS_OF_KMH_PER_MS: f32 = 0.36;
 
@@ -242,6 +245,7 @@ impl Menu {
                 };
                 match row {
                     RENDER_DISTANCE_ROW => settings.step_distance(step, wrap),
+                    MOUSE_LOOK_ROW => settings.step_mouse_look(step, wrap),
                     SEASON_ROW => settings.step_season(step, wrap),
                     _ => settings.step_weather(step, wrap),
                 }
@@ -260,6 +264,7 @@ impl Menu {
             Page::Main => (MAIN_ROWS[row], None),
             Page::Settings => match row {
                 RENDER_DISTANCE_ROW => (SETTINGS[row], Some(format!("<  {:.0} m  >", settings.render_distance))),
+                MOUSE_LOOK_ROW => (SETTINGS[row], Some(format!("<  {:.0} %  >", settings.mouse_look * PERCENT))),
                 SEASON_ROW => (SETTINGS[row], Some(format!("<  {}  >", settings.season.map_or("Auto", |season| season.name())))),
                 _ if row < SETTINGS.len() => (SETTINGS[row], Some(format!("<  {}  >", settings.weather.map_or("Auto", |weather| weather.name())))),
                 _ => ("Back", None),

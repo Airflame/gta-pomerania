@@ -66,11 +66,10 @@ stay at ground level, the line above is raised over them and the passage under i
 | A / D or ← / → | steer |
 | Space | handbrake (drift) |
 | F / Enter | get in / out of a car; you can take any car, including traffic |
-| Shift | sprint (on foot) |
-| V / C | camera mode: chase / far / bonnet / top-down |
+| V / C | camera mode: chase / far / bonnet / top-down (on foot: over the shoulder / far / first person / top-down) |
 | Mouse drag, wheel | look around, camera distance |
 | M | full map of Koszalin with street names (wheel: zoom, drag: pan) |
-| Esc | pause menu: resume, settings (render distance, season, weather; saved to `settings.json`), quit |
+| Esc | pause menu: resume, settings (render distance, mouse look speed, season, weather; saved to `settings.json`), quit |
 | N | spawn a car in front of you |
 | J | spawn a plane in front of you |
 | R | put the car back on the nearest road |
@@ -80,6 +79,19 @@ stay at ground level, the line above is raised over them and the passage under i
 | K | weather: Auto (changes by itself), then clear, cloudy, rain, thunderstorm, fog, snow |
 | L | season: Auto (the calendar runs), then spring, summer, autumn, winter |
 | H / F1 | help |
+
+### On foot
+
+Get out of the car with F and walk as in a first-person game: the mouse pointer is caught, and moving the mouse turns
+you and looks up and down. It is let go for the map, the pause menu and when another window is in front.
+
+| Key | Action |
+|---|---|
+| W / S or ↑ / ↓ | walk forward / back |
+| A / D or ← / → | step left / right |
+| Shift | sprint |
+| Mouse | turn and look up and down (the speed is in the settings) |
+| Middle mouse button (hold) | look around without turning; let go and the view swings back |
 
 ### Flying
 
@@ -159,7 +171,7 @@ Each module starts with a comment saying what is in it and how it is divided.
 | `src/environment/` | the sky and the climate: the day and night cycle (`daynight`), the calendar (`season`), and the `weather` (spells, lightning, its look on the sky and the light, rain and snow) |
 | `src/render/` | miniquad renderer: meshes, GPU chunks, frustum culling, shader uniforms, the precipitation pass; GLSL shaders in `src/render/shaders/` |
 | `src/vehicle/` | vehicles: kinds, ground contact and collisions; `car` (driving, AI traffic, models) and `aircraft` (flight, tractor beam, models) |
-| `src/game/` | the game loop: camera, input (`controls`), walking (`on_foot`), the player's and parked vehicles, traffic around the player, teleports, drawing the scene and the HUD (`scene`, `overlay`) |
+| `src/game/` | the game loop: camera, input (`controls`, the mouse `pointer`), walking (`on_foot`), the jointed and animated `person`, the player's and parked vehicles, traffic around the player, teleports, drawing the scene and the HUD (`scene`, `overlay`) |
 | `src/ui/` | the HUD (neon text, logo, fonts, text cache), the minimap and full map with street labels, the menus, the loading screen |
 | `tools/pbf2json` | separate tool: converts an `.osm.pbf` extract into the game's Overpass-style JSON |
 | `tools/dem` | separate tool: builds `assets/koszalin_dem.bin` from Terrain Tiles |
@@ -175,7 +187,8 @@ floor 6 m up, e.g. a mall's upper storey), facing `--yaw`.
 `--time 12` or `--time 21:30` sets the starting time of day. `--season winter` and `--weather rain` hold a season or
 the weather (`auto` lets them change; both are also kept in `settings.json`), and `--date 07-15` starts the calendar on a
 given day. Screenshots use a fixed seed for the weather, so they come out the same each time. `--fly 120` starts in a plane flying 120 m up
-(`--fly 0`: parked on the road; `--throttle` then opens the throttle).
+(`--fly 0`: parked on the road; `--throttle` then opens the throttle). On foot `--throttle 1` walks forward
+(`2` sprints, `-1` walks back) and `--steer` steps sideways.
 
 ## Licence of the data
 

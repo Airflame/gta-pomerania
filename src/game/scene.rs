@@ -1,8 +1,8 @@
 //! Drawing the 3D world: the sky and the light of the time of day, the season and the weather,
 //! the fog, the ground, the city and the vehicles, their lights, and the rain and snow.
 
-use super::on_foot::SHIRT;
-use super::Game;
+use super::person::PLAYER_LOOK;
+use super::{CameraMode, Game};
 use crate::render::SurfaceKind;
 use crate::scenery::mielno;
 use crate::terrain;
@@ -182,8 +182,9 @@ impl Game {
                 self.draw_vehicle(vehicle);
             }
         }
-        if let Some(person) = &self.on_foot {
-            renderer.draw(&self.person, person.transform(), SHIRT);
+        // (not when looking through the player's eyes)
+        if let Some(person) = self.on_foot.as_ref().filter(|_| self.camera.mode != CameraMode::Hood) {
+            self.person_model.draw(renderer, &person.pose(self.camera.pitch), &PLAYER_LOOK);
         }
         renderer.set_surface(SurfaceKind::World);
     }

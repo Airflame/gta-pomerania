@@ -376,6 +376,43 @@ impl MeshBuilder {
         }
     }
 
+    /// Prism between two horizontal rings, each a regular `sides`-gon squashed onto an ellipse
+    /// with these x and z radii, with both ends capped and lit per face (the limbs of a person).
+    /// A face, not a corner, looks along +x. The rings may be offset from each other, so the
+    /// prism can lean; a radius of 0 at one end makes a pyramid.
+    pub fn tapered_prism(&mut self, bottom: Vec3, bottom_radii: Vec2, top: Vec3, top_radii: Vec2, sides: usize, color: [u8; 3], tinted: bool) {
+        let ring = |centre: Vec3, radii: Vec2| -> Vec<Vec3> {
+            (0..sides)
+                .map(|corner| {
+                    let angle = (corner as f32 + 0.5) / sides as f32 * TAU;
+                    centre + Vec3::new(angle.cos() * radii.x, 0.0, angle.sin() * radii.y)
+                })
+                .collect()
+        };
+        let (bottom_ring, top_ring) = (ring(bottom, bottom_radii), ring(top, top_radii));
+        let axis_middle = (bottom + top) * 0.5;
+        for side in 0..sides {
+            let next = (side + 1) % sides;
+            let corners = [bottom_ring[side], bottom_ring[next], top_ring[next], top_ring[side]];
+            // (a pyramid's side has two corners at its apex: take the normal from the base edge)
+            let normal = (corners[1] - corners[0]).cross(corners[3] - corners[0]).try_normalize().or_else(|| (corners[1] - corners[0]).cross(corners[2] - corners[0]).try_normalize()).unwrap_or(Vec3::ZERO);
+            let middle = (corners[0] + corners[1] + corners[2] + corners[3]) * 0.25;
+            let outwards = Vec3::new(middle.x - axis_middle.x, 0.0, middle.z - axis_middle.z);
+            let normal = if normal.dot(outwards) < 0.0 { -normal } else { normal };
+            self.quad_with_uv(corners, shade(color, normal), tinted, [PLAIN_UV; 4]);
+        }
+        for (centre, cap, normal) in [(bottom, &bottom_ring, -Vec3::Y), (top, &top_ring, Vec3::Y)] {
+            let hub = self.vertex(centre, shade(color, normal), tinted, PLAIN_UV);
+            let first = self.next_index();
+            for corner in cap.iter() {
+                self.vertex(*corner, shade(color, normal), tinted, PLAIN_UV);
+            }
+            for side in 0..sides as u32 {
+                self.indices.extend_from_slice(&[hub, first + side, first + (side + 1) % sides as u32]);
+            }
+        }
+    }
+
     /// Thin square beam between two points (lattice members, posts, braces).
     pub fn beam(&mut self, start: Vec3, end: Vec3, half_width: f32, color: [u8; 3]) {
         let direction = (end - start).normalize_or_zero();
@@ -438,5 +475,23 @@ mod tests {
         first.extend(&second);
         assert_eq!(first.indices, vec![0, 1, 2, 3, 4, 5]);
         assert_eq!((first.min, first.max), (Vec3::ZERO, Vec3::ONE));
+    }
+
+    #[test]
+    fn tapered_prism_is_capped_and_faces_forward() {
+        const SIDES: usize = 8;
+        let mut mesh = MeshBuilder::new();
+        mesh.tapered_prism(Vec3::ZERO, Vec2::new(0.2, 0.1), Vec3::new(0.0, 1.0, 0.0), Vec2::new(0.1, 0.05), SIDES, [200, 200, 200], true);
+        // a quad per side and a fan per end
+        assert_eq!(mesh.vertices.len(), SIDES * 4 + 2 * (SIDES + 1));
+        assert_eq!(mesh.indices.len(), SIDES * 6 + 2 * SIDES * 3);
+        assert!(mesh.vertices.iter().all(|vertex| vertex.color[3] == MATERIAL_TINT));
+        // a face, not a corner, looks along +x; the rings are squashed in z
+        let front = 0.2 * (PI / SIDES as f32).cos();
+        assert!((mesh.max.x - front).abs() < 1e-5 && (mesh.min.x + front).abs() < 1e-5, "{} {}", mesh.min, mesh.max);
+        assert!(mesh.max.z < 0.1 + 1e-5 && mesh.max.y == 1.0 && mesh.min.y == 0.0);
+        // a lit side facing the baked light is brighter than one facing away
+        let brightness = |vertex: &MeshVertex| vertex.color[0];
+        assert!(mesh.vertices.iter().map(brightness).max() > mesh.vertices.iter().map(brightness).min());
     }
 }

@@ -3,6 +3,8 @@
 //!
 //! - `controls`: the keys and the mouse, the clock and the settings
 //! - `on_foot`: the player on foot, getting in and out of vehicles
+//! - `person`: how a person looks and moves, and their jointed model
+//! - `pointer`: catching the mouse pointer for looking around on foot
 //! - `vehicles`: the physics of the player's and the parked vehicles, collisions between them,
 //!   the tractor beam, spawning
 //! - `traffic`: AI traffic around the player
@@ -15,6 +17,8 @@ mod camera;
 mod controls;
 mod on_foot;
 mod overlay;
+mod person;
+mod pointer;
 mod scene;
 mod teleport;
 mod traffic;
@@ -39,6 +43,8 @@ use crate::world::{Interior, World};
 use camera::Camera;
 use macroquad::prelude::*;
 use on_foot::OnFoot;
+use person::PersonModel;
+use pointer::Pointer;
 
 /// Things further apart in height than this are on different levels (a bridge and the road
 /// under it), m.
@@ -81,7 +87,8 @@ pub struct Game {
     /// `VehicleKind::ALL`
     models: Vec<GpuMesh>,
     glow_models: Vec<GpuMesh>,
-    person: GpuMesh,
+    /// the parts of a person
+    person_model: PersonModel,
     /// shadows, propeller, afterburner and tractor beam of the aircraft
     aircraft: aircraft::Meshes,
     vehicles: Vec<Vehicle>,
@@ -96,6 +103,8 @@ pub struct Game {
     /// the message on the screen and how long it stays, s
     message: Option<(String, f32)>,
     last_mouse: Vec2,
+    /// the mouse pointer, caught on foot
+    pointer: Pointer,
     fps: f32,
     /// time of day in hours (0..24)
     time_of_day: f32,
@@ -125,7 +134,7 @@ impl Game {
     pub fn new(world: World, hud: Hud, renderer: Renderer, args: &Args) -> Game {
         let models = VehicleKind::ALL.iter().map(|kind| vehicle::build_model(*kind, &renderer)).collect();
         let glow_models = VehicleKind::ALL.iter().map(|kind| vehicle::build_glow(*kind, &renderer)).collect();
-        let person = on_foot::build_person(&renderer);
+        let person_model = PersonModel::new(&renderer);
         let aircraft = aircraft::Meshes::new(&renderer);
 
         // the year starts today (or on --date) and runs, unless a season is held; the game starts
@@ -151,7 +160,7 @@ impl Game {
             renderer,
             models,
             glow_models,
-            person,
+            person_model,
             aircraft,
             vehicles: Vec::new(),
             on_foot: None,
@@ -162,6 +171,8 @@ impl Game {
             show_help: false,
             message: None,
             last_mouse: Vec2::from(mouse_position()),
+            // (a screenshot leaves the pointer alone)
+            pointer: Pointer::new(args.screenshot.is_none()),
             fps: INITIAL_FPS,
             time_of_day,
             calendar,
@@ -201,7 +212,7 @@ impl Game {
                 self.vehicles[index].is_player = false;
             }
             let y = self.world.surface_height(position, terrain::height(position) + height);
-            self.on_foot = Some(OnFoot { position, y, heading: args.yaw.unwrap_or(0.0), stride: 0.0 });
+            self.on_foot = Some(OnFoot::new(position, y, args.yaw.unwrap_or(0.0)));
         }
         if let Some(yaw) = args.yaw {
             if let Some(index) = self.player_index() {
@@ -252,6 +263,11 @@ impl Game {
                 menu::Action::None => {}
             }
             self.apply_settings();
+            // on foot the mouse looks around, unless the map or the menu needs the pointer (no
+            // camera jump when it is caught or let go)
+            if self.pointer.update(self.on_foot.is_some() && !self.show_map && !self.menu.open) {
+                self.last_mouse = Vec2::from(mouse_position());
+            }
             let dt = if paused { 0.0 } else { dt };
             if !paused {
                 self.update(dt);

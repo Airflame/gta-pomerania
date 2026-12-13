@@ -68,16 +68,19 @@ const ATTRIBUTION_SIZE: f32 = 14.0;
 const ATTRIBUTION_COLOR: Color = Color::from_rgba(220, 200, 240, 170);
 
 /// The help: headings and lines of the controls.
-const HELP_HEADINGS: [&str; 3] = ["CONTROLS", "FLYING", "FLYING SAUCER"];
-const HELP: [&str; 26] = [
+const HELP_HEADINGS: [&str; 4] = ["CONTROLS", "ON FOOT", "FLYING", "FLYING SAUCER"];
+const HELP: [&str; 29] = [
     "CONTROLS",
     "W / S, arrows   accelerate / brake, reverse",
     "A / D           steer",
     "Space           handbrake",
     "F / Enter       get in / out of a car (take any car)",
-    "Shift           sprint (on foot)",
     "V / C           camera mode     mouse drag: look around",
     "Mouse wheel     camera distance",
+    "ON FOOT",
+    "W / S, A / D    walk forward / back, step left / right",
+    "Mouse           turn and look   (hold middle button: look around)",
+    "Shift           sprint",
     "M               map of Koszalin",
     "Esc             pause menu (settings, quit)",
     "N               spawn a car: hatchback, sedan, estate, van or city bus",

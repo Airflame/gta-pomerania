@@ -1,6 +1,7 @@
 //! The camera: behind the player (near or far), in the driver's seat or the cockpit, or high
-//! above; turned with the mouse, kept above the ground and out of buildings, and inside a mall
-//! under its ceiling and behind its walls.
+//! above; on foot, over the shoulder or through the eyes, looking where the mouse points.
+//! Turned with the mouse, kept above the ground and out of buildings, and inside a mall under
+//! its ceiling and behind its walls.
 
 use super::Game;
 use crate::geometry::lerp_angle;
@@ -31,6 +32,12 @@ impl CameraMode {
 
 /// Pitch of the chase cameras unless given, rad.
 const DEFAULT_PITCH: f32 = 0.12;
+/// The pitch stays within these limits behind a vehicle, and within these on foot (where it is
+/// the angle looked down), rad.
+pub(super) const MIN_PITCH: f32 = -0.25;
+pub(super) const MAX_PITCH: f32 = 1.2;
+pub(super) const ON_FOOT_MIN_PITCH: f32 = -1.0;
+pub(super) const ON_FOOT_MAX_PITCH: f32 = 1.25;
 
 pub struct Camera {
     /// heading the camera follows the player's with, and the mouse's orbit around it, rad
@@ -51,9 +58,8 @@ impl Camera {
     }
 }
 
-/// How fast the camera turns to the player's heading (1/s): on foot, in a vehicle that moves
-/// faster than this (m/s), in one that stands.
-const FOLLOW_ON_FOOT: f32 = 5.0;
+/// How fast the camera turns to the player's heading (1/s; on foot it turns with them): in a
+/// vehicle that moves faster than this (m/s), in one that stands.
 const FOLLOW_MOVING: f32 = 3.5;
 const MOVING_SPEED: f32 = 0.5;
 const FOLLOW_STANDING: f32 = 1.0;
@@ -62,19 +68,21 @@ const PERSON_LENGTH: f32 = 1.0;
 const NOTHING_LENGTH: f32 = 4.0;
 /// The chase cameras tilt with this share of an aircraft's climb or dive.
 const PITCH_FOLLOW: f32 = 0.85;
-/// Distance behind and height above the player of the chase cameras: on foot; close behind a
-/// vehicle (a base plus a share of its length) and far behind it. Pitching the camera up also
-/// raises it, by this share of its distance.
-const ON_FOOT_DISTANCE: f32 = 4.5;
-const ON_FOOT_HEIGHT: f32 = 1.6;
+/// On foot the chase cameras turn around a point this high above the feet, this far from it
+/// (near and far), and this much higher than it.
+const ON_FOOT_PIVOT_HEIGHT: f32 = 1.55;
+const ON_FOOT_DISTANCE: f32 = 3.6;
+const ON_FOOT_FAR_DISTANCE: f32 = 6.5;
+const ON_FOOT_RAISE: f32 = 0.35;
+/// Distance behind and height above the player of the chase cameras: close behind a vehicle (a
+/// base plus a share of its length) and far behind it. Pitching the camera up also raises it, by
+/// this share of its distance.
 const CHASE_DISTANCE: (f32, f32) = (3.8, 1.15);
 const CHASE_HEIGHT: (f32, f32) = (1.9, 0.18);
 const FAR_DISTANCE: (f32, f32) = (9.0, 1.6);
 const FAR_HEIGHT: (f32, f32) = (4.5, 0.3);
 const PITCH_RAISE: f32 = 0.9;
-/// The chase cameras look at a point this high above the player on foot or in a vehicle, this
-/// far ahead.
-const LOOK_HEIGHT_ON_FOOT: f32 = 1.6;
+/// The chase cameras look at a point this high above the vehicle, this far ahead.
 const LOOK_HEIGHT_VEHICLE: f32 = 1.3;
 const LOOK_AHEAD: f32 = 2.0;
 /// The hood camera and the cockpit look this far ahead, a little down.
@@ -82,14 +90,17 @@ const HOOD_LOOK_DISTANCE: f32 = 10.0;
 const COCKPIT_LOOK_DOWN: f32 = -0.03;
 const HOOD_LOOK_DOWN: f32 = -0.05;
 /// The hood camera sits this share of the vehicle's length forward of its middle, at the eye
-/// height on foot or in a vehicle.
+/// height in a vehicle. On foot it is the player's eyes: this high, this far forward of the
+/// middle of the body.
 const HOOD_FORWARD_SHARE: f32 = 0.1;
-const HOOD_HEIGHT_ON_FOOT: f32 = 1.7;
 const HOOD_HEIGHT_VEHICLE: f32 = 1.35;
+const EYE_HEIGHT: f32 = 1.68;
+const EYE_FORWARD: f32 = 0.12;
 /// The top camera is this high above the player and this far behind (times the zoom).
 const TOP_HEIGHT: f32 = 140.0;
 const TOP_BEHIND: f32 = 40.0;
-/// The eye follows where it should be at this rate (1/s; the hood camera is not smoothed).
+/// The eye follows where it should be at this rate (1/s; the hood camera and the cameras on foot
+/// are not smoothed).
 const EYE_SMOOTHING: f32 = 12.0;
 /// The eye stays this far above the ground, and not more than this below the player's level
 /// (not under the deck they are on) unless flying.
@@ -125,18 +136,22 @@ impl Game {
             vehicle.flight.as_ref().map(|flight| (vehicle.transform(), vehicle.kind.cockpit(), pitch(flight)))
         });
         let aircraft_pitch = aircraft.map(|(_, _, pitch)| pitch).unwrap_or(0.0);
-        // follow heading (reverse: keep looking forward)
-        let follow = if on_foot {
-            FOLLOW_ON_FOOT
-        } else if speed.abs() > MOVING_SPEED {
-            FOLLOW_MOVING
+        // on foot the camera turns with the player (the mouse turns both); behind a vehicle it
+        // follows its heading (reverse: keep looking forward)
+        if on_foot {
+            self.camera.yaw = heading;
         } else {
-            FOLLOW_STANDING
-        };
-        self.camera.yaw = lerp_angle(self.camera.yaw, heading, (follow * dt).min(1.0));
+            let follow = if speed.abs() > MOVING_SPEED { FOLLOW_MOVING } else { FOLLOW_STANDING };
+            self.camera.yaw = lerp_angle(self.camera.yaw, heading, (follow * dt).min(1.0));
+        }
         let yaw = self.camera.yaw + self.camera.orbit;
+        // on foot: where the player looks (pitch is the angle looked down)
+        let pitch = self.camera.pitch;
+        let look = Vec3::new(yaw.cos() * pitch.cos(), -pitch.sin(), yaw.sin() * pitch.cos());
         let level_ahead = Vec3::new(yaw.cos(), 0.0, yaw.sin());
-        let followed = Vec3::new(position.x, player_height, position.y);
+        // (on foot, from the soles: the layers over the ground lift them)
+        let sole_lift = self.on_foot.as_ref().map_or(0.0, |person| person.sole_lift);
+        let followed = Vec3::new(position.x, player_height + sole_lift, position.y);
         // a flying aircraft drags the eye along before smoothing (so it does not trail far behind)
         if aircraft.is_some() {
             self.camera.eye += followed - self.camera.followed;
@@ -148,10 +163,14 @@ impl Game {
         let zoom = self.camera.zoom;
         let mut up = Vec3::Y;
         let (eye, target) = match self.camera.mode {
+            CameraMode::Chase | CameraMode::Far if on_foot => {
+                // over the shoulder, turning around the head (which the walls are checked from)
+                let distance = if self.camera.mode == CameraMode::Chase { ON_FOOT_DISTANCE } else { ON_FOOT_FAR_DISTANCE } * zoom;
+                let pivot = followed + Vec3::Y * ON_FOOT_PIVOT_HEIGHT;
+                (pivot - look * distance + Vec3::Y * ON_FOOT_RAISE, pivot)
+            }
             CameraMode::Chase | CameraMode::Far => {
-                let (distance, height) = if on_foot {
-                    (ON_FOOT_DISTANCE, ON_FOOT_HEIGHT)
-                } else if self.camera.mode == CameraMode::Chase {
+                let (distance, height) = if self.camera.mode == CameraMode::Chase {
                     (CHASE_DISTANCE.0 + length * CHASE_DISTANCE.1, CHASE_HEIGHT.0 + length * CHASE_HEIGHT.1)
                 } else {
                     (FAR_DISTANCE.0 + length * FAR_DISTANCE.1, FAR_HEIGHT.0 + length * FAR_HEIGHT.1)
@@ -159,7 +178,7 @@ impl Game {
                 let distance = distance * zoom;
                 let pitch = self.camera.pitch;
                 let eye = followed - ahead * distance * pitch.cos() + Vec3::Y * (height + distance * pitch.sin().max(0.0) * PITCH_RAISE);
-                let target = followed + Vec3::Y * (if on_foot { LOOK_HEIGHT_ON_FOOT } else { LOOK_HEIGHT_VEHICLE }) + ahead * LOOK_AHEAD;
+                let target = followed + Vec3::Y * LOOK_HEIGHT_VEHICLE + ahead * LOOK_AHEAD;
                 (eye, target)
             }
             CameraMode::Hood if aircraft.is_some() => {
@@ -172,16 +191,22 @@ impl Game {
             }
             CameraMode::Hood => {
                 let heading_ahead = Vec3::new(heading.cos(), 0.0, heading.sin());
-                let eye = followed + heading_ahead * (length * HOOD_FORWARD_SHARE) + Vec3::Y * if on_foot { HOOD_HEIGHT_ON_FOOT } else { HOOD_HEIGHT_VEHICLE };
-                (eye, eye + Vec3::new(yaw.cos(), HOOD_LOOK_DOWN, yaw.sin()) * HOOD_LOOK_DISTANCE)
+                if on_foot {
+                    // through the player's eyes
+                    let eye = followed + heading_ahead * EYE_FORWARD + Vec3::Y * EYE_HEIGHT;
+                    (eye, eye + look * HOOD_LOOK_DISTANCE)
+                } else {
+                    let eye = followed + heading_ahead * (length * HOOD_FORWARD_SHARE) + Vec3::Y * HOOD_HEIGHT_VEHICLE;
+                    (eye, eye + Vec3::new(yaw.cos(), HOOD_LOOK_DOWN, yaw.sin()) * HOOD_LOOK_DISTANCE)
+                }
             }
             CameraMode::Top => {
                 let eye = followed + Vec3::Y * TOP_HEIGHT * zoom - level_ahead * TOP_BEHIND * zoom;
                 (eye, followed)
             }
         };
-        // smooth eye a little (not in hood mode)
-        let eye = if self.camera.mode == CameraMode::Hood { eye } else { self.camera.eye.lerp(eye, (EYE_SMOOTHING * dt).min(1.0)) };
+        // smooth eye a little (not in hood mode, nor on foot, where the mouse turns it at once)
+        let eye = if self.camera.mode == CameraMode::Hood || on_foot { eye } else { self.camera.eye.lerp(eye, (EYE_SMOOTHING * dt).min(1.0)) };
         // above the ground (and when following on foot or by car, not under the deck it is on)
         let floor = terrain::height(Vec2::new(eye.x, eye.z)).max(if aircraft.is_some() { f32::MIN } else { player_height - BELOW_PLAYER }) + GROUND_CLEARANCE;
         let eye = if eye.y < floor { Vec3::new(eye.x, floor, eye.z) } else { eye };
@@ -197,6 +222,8 @@ impl Game {
         let behind_player = matches!(self.camera.mode, CameraMode::Chase | CameraMode::Far);
         let eye = if behind_player && (indoors || eye.y - terrain::height(Vec2::new(eye.x, eye.z)) < ROOF_HEIGHT) { self.out_of_buildings(eye, target) } else { eye };
         self.camera.eye = eye;
+        // on foot the chase cameras look where the player looks, from wherever the eye ended up
+        let target = if on_foot && behind_player { eye + look * HOOD_LOOK_DISTANCE } else { target };
         (eye, target, up)
     }
 
