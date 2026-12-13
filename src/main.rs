@@ -39,6 +39,7 @@ fn window_conf() -> Conf {
         window_width: 1600,
         window_height: 900,
         sample_count: 4,
+        icon: Some(ui::icon::window_icon()),
         platform: miniquad::conf::Platform {
             // Vsync: present once per display refresh.
             swap_interval: Some(1),

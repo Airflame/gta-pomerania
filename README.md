@@ -172,7 +172,7 @@ Each module starts with a comment saying what is in it and how it is divided.
 | `src/render/` | miniquad renderer: meshes, GPU chunks, frustum culling, shader uniforms, the precipitation pass; GLSL shaders in `src/render/shaders/` |
 | `src/vehicle/` | vehicles: kinds, ground contact and collisions; `car` (driving, AI traffic, models) and `aircraft` (flight, tractor beam, models) |
 | `src/game/` | the game loop: camera, input (`controls`, the mouse `pointer`), walking (`on_foot`), the jointed and animated `person`, the player's and parked vehicles, traffic around the player, teleports, drawing the scene and the HUD (`scene`, `overlay`) |
-| `src/ui/` | the HUD (neon text, logo, fonts, text cache), the minimap and full map with street labels, the menus, the loading screen |
+| `src/ui/` | the HUD (neon text, logo, fonts, text cache), the window `icon`, the minimap and full map with street labels, the menus, the loading screen |
 | `tools/pbf2json` | separate tool: converts an `.osm.pbf` extract into the game's Overpass-style JSON |
 | `tools/dem` | separate tool: builds `assets/koszalin_dem.bin` from Terrain Tiles |
 | `tools/loading_art` | separate tool: builds the loading screen collage `assets/loading.png` from photos on Wikimedia Commons |
