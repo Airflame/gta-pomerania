@@ -228,7 +228,6 @@ impl Grid {
         Grid { cell_size, cells: Default::default() }
     }
 
-    /// The cell a point is in.
     pub fn cell_of(&self, point: Vec2) -> (i32, i32) {
         ((point.x / self.cell_size).floor() as i32, (point.y / self.cell_size).floor() as i32)
     }

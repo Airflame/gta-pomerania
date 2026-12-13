@@ -87,7 +87,6 @@ pub struct Game {
     /// `VehicleKind::ALL`
     models: Vec<GpuMesh>,
     glow_models: Vec<GpuMesh>,
-    /// the parts of a person
     person_model: PersonModel,
     /// shadows, propeller, afterburner and tractor beam of the aircraft
     aircraft: aircraft::Meshes,

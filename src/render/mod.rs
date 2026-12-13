@@ -34,7 +34,6 @@ const MAP_FOG: [f32; 4] = [0.0, 0.0, 0.0, 1e9];
 /// The map's sun stands straight overhead.
 const MAP_SUN: [f32; 4] = [0.0, 1.0, 0.0, 0.0];
 
-/// A mesh uploaded to the GPU.
 pub struct GpuMesh {
     pub bindings: Bindings,
     pub index_count: i32,

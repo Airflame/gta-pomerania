@@ -96,6 +96,11 @@ These rules were applied to the whole codebase in December 2026. New and changed
 **Other rules**
 - GLSL goes in files under `render/shaders/`, never in Rust strings.
 - Doc comments say what and why, in plain sentences. Don't narrate the code.
+- A comment must add something the name and signature don't already say: a unit, a range, a frame of reference,
+  what an argument means, a reason. `/// The length of a polyline.` on `polyline_length` adds nothing. Drop such a
+  comment, or rewrite it to say what is missing. A constant still needs its unit or meaning, but in a group it may
+  get that from the group's comment.
+  - Short labels that head a run of mesh-building steps (`// tailplane`, `// towel`) may stay.
 - `cargo build`, `cargo test` and `cargo clippy` must stay free of warnings.
   `#![allow(clippy::too_many_arguments)]` in `main.rs` is deliberate, because mesh primitives take plain numbers.
   It covers the whole crate, so don't repeat it on single functions.

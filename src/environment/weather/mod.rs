@@ -124,7 +124,7 @@ const WIND_ANGLE_SPREAD: f32 = 0.9;
 const DAILY_SWING: f32 = 2.5;
 const SUMMER_DAILY_SWING: f32 = 3.0;
 const CLOUDY_SWING_LOSS: f32 = 0.65;
-/// The warmest hour of the day.
+/// The hour (0..24) at which the daily swing peaks.
 const WARMEST_HOUR: f32 = 15.0;
 /// While it snows the air stays at or below this, °C...
 const SNOWING_TEMPERATURE: f32 = -1.0;

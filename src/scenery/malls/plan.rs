@@ -147,7 +147,6 @@ pub struct Look {
     pub neon: Color,
 }
 
-/// The plan of a mall.
 pub struct Plan {
     pub name: &'static str,
     pub greeting: &'static str,

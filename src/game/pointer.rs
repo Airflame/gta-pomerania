@@ -27,7 +27,7 @@ impl EventHandler for Focus {
 }
 
 pub(super) struct Pointer {
-    /// the pointer is caught now
+    /// the pointer is hidden and held in the window now
     pub caught: bool,
     /// it may be caught at all (not when taking a screenshot)
     enabled: bool,

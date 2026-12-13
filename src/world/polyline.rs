@@ -19,7 +19,6 @@ pub struct PolylinePosition {
     pub point: Vec2,
     /// unit direction of the segment
     pub direction: Vec2,
-    /// index of the segment
     pub segment: usize,
     /// how far along the segment (0..1)
     pub fraction: f32,
@@ -41,7 +40,6 @@ pub fn position_at(points: &[Vec2], distance: f32) -> PolylinePosition {
     PolylinePosition { point: points[count - 1], direction: (points[count - 1] - points[count - 2]).normalize_or_zero(), segment: count - 2, fraction: 1.0 }
 }
 
-/// The length of a polyline.
 pub fn polyline_length(points: &[Vec2]) -> f32 {
     points.windows(2).map(|pair| pair[0].distance(pair[1])).sum()
 }

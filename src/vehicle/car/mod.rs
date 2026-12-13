@@ -37,7 +37,7 @@ impl VehicleKind {
     }
 }
 
-/// Paint colours.
+/// Paint colours, rgb 0..1.
 pub const PAINT: [[f32; 3]; 12] = [
     [1.00, 0.36, 0.66], // hot pink
     [0.20, 0.80, 0.82], // teal
@@ -53,7 +53,7 @@ pub const PAINT: [[f32; 3]; 12] = [
     [0.22, 0.32, 0.70], // royal blue
 ];
 
-/// Neon underglow colours.
+/// Neon underglow colours, rgb 0..1.
 pub const GLOW_COLORS: [[f32; 3]; 5] = [[1.0, 0.15, 0.65], [0.1, 0.9, 1.0], [0.65, 0.25, 1.0], [0.3, 1.0, 0.5], [1.0, 0.5, 0.1]];
 /// Share of traffic cars with an underglow.
 const UNDERGLOW_SHARE: f32 = 0.35;

@@ -214,7 +214,7 @@ impl MeshBuilder {
         self.vertex_with_material(position, color, if tinted { MATERIAL_TINT } else { MATERIAL_PLAIN }, uv)
     }
 
-    /// Vertex with an explicit material code.
+    /// `material` is one of the `MATERIAL_*` codes; it is stored in the colour's alpha.
     pub fn vertex_with_material(&mut self, position: Vec3, color: [u8; 3], material: u8, uv: [f32; 2]) -> u32 {
         let position = self.placement.apply(position);
         self.min = self.min.min(position);
@@ -223,7 +223,7 @@ impl MeshBuilder {
         (self.vertices.len() - 1) as u32
     }
 
-    /// Triangle with a material code.
+    /// An untextured triangle; `material` as in `vertex_with_material`.
     pub fn triangle_with_material(&mut self, corner_a: Vec3, corner_b: Vec3, corner_c: Vec3, color: [u8; 3], material: u8) {
         let first = self.vertex_with_material(corner_a, color, material, PLAIN_UV);
         let second = self.vertex_with_material(corner_b, color, material, PLAIN_UV);
@@ -243,7 +243,6 @@ impl MeshBuilder {
         self.indices.extend_from_slice(&[first, first + 1, first + 2, first, first + 2, first + 3]);
     }
 
-    /// Quad with per-corner colours and a material code.
     pub fn quad_with_corner_colors(&mut self, corners: [Vec3; 4], colors: [[u8; 3]; 4], material: u8) {
         let first = self.next_index();
         for (corner, color) in corners.into_iter().zip(colors) {

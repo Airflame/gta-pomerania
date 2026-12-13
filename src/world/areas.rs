@@ -92,7 +92,6 @@ impl<'a> Site<'a> {
         found
     }
 
-    /// Is `point` inside a building?
     pub fn in_building(&self, point: Vec2) -> bool {
         let mut found = false;
         self.footprint_grid.query(point, point, |index| found = found || geometry::point_in_polygon(point, self.footprints[index as usize]));

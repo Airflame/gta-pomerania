@@ -122,7 +122,6 @@ pub(super) struct WeatherLook {
     pub(super) snow_share: f32,
     pub(super) storminess: f32,
     pub(super) fog: f32,
-    /// how dark the clouds are
     pub(super) cloud_darkness: f32,
     /// m/s
     pub(super) wind_speed: (f32, f32),

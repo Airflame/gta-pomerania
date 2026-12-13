@@ -64,7 +64,6 @@ impl Page {
     }
 }
 
-/// The rows of the main page.
 const MAIN_ROWS: [&str; 3] = ["Resume", "Settings", "Quit"];
 const RESUME_ROW: usize = 0;
 const SETTINGS_ROW: usize = 1;

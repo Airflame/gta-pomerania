@@ -55,7 +55,6 @@ impl Skyline {
         (column < self.columns && row < self.rows).then_some(row * self.columns + column)
     }
 
-    /// The centre of a cell.
     fn cell_centre(&self, column: usize, row: usize) -> Vec2 {
         self.origin + (Vec2::new(column as f32, row as f32) + 0.5) * Self::CELL_SIZE
     }

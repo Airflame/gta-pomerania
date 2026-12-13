@@ -131,19 +131,16 @@ fn layout(matrices: &[&str], vectors: &[&str]) -> UniformBlockLayout {
     UniformBlockLayout { uniforms: matrices.chain(vectors).collect() }
 }
 
-/// The layout of `SceneUniforms`.
 pub(super) fn scene_layout() -> UniformBlockLayout {
     let vectors = ["camera", "fog", "tint", "sun", "surface", "origin"];
     layout(&["mvp", "model"], &[&vectors[..], &ENVIRONMENT_UNIFORMS].concat())
 }
 
-/// The layout of `SkyUniforms`.
 pub(super) fn sky_layout() -> UniformBlockLayout {
     let vectors = ["camera", "sun", "camera_ground", "clouds", "lightning"];
     layout(&["inverse_view_projection"], &[&vectors[..], &ENVIRONMENT_UNIFORMS].concat())
 }
 
-/// The layout of `PrecipitationUniforms`.
 pub(super) fn precipitation_layout() -> UniformBlockLayout {
     layout(&["mvp"], &["particle_box", "particle_shift", "streak", "color"])
 }

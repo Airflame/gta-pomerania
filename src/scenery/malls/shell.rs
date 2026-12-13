@@ -230,7 +230,6 @@ fn pieces(layout: &Layout) -> (Vec<Piece>, Vec<Doorway>) {
     (pieces, doorways)
 }
 
-/// Builds the shell.
 pub(super) fn build(layout: &Layout, outside: &mut MeshBuilder, outside_glow: &mut MeshBuilder, inside: &mut MeshBuilder, walls: &mut Vec<(Vec2, Vec2)>, collisions: &mut Collisions) {
     let (pieces, doorways) = pieces(layout);
     let ground = |point: Vec2| terrain::height(point) - layout.base;

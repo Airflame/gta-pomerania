@@ -125,7 +125,7 @@ fn resort_road_palms(chunks: &mut Chunks, data: &MapData, site: &Site) -> usize 
     count
 }
 
-/// A grid of segments.
+/// Indexes the segment `ends` gives for each item under the item's position in `items`.
 fn segment_grid<T>(cell_size: f32, items: &[T], ends: impl Fn(&T) -> (Vec2, Vec2)) -> Grid {
     let mut grid = Grid::new(cell_size);
     for (index, item) in items.iter().enumerate() {

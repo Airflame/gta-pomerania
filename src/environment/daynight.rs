@@ -23,22 +23,16 @@ const NOON: f32 = 12.0;
 
 // Heights of the sun (the sine of its elevation) at which the light of the day changes. On short
 // days they shrink with the height the sun reaches at noon (see `sky`).
-/// daylight starts to rise
 const DAYLIGHT_START: f32 = 0.08;
-/// full daylight
 const DAYLIGHT_FULL: f32 = 0.5;
 /// street lamps and windows start to switch off
 const CITY_LIGHTS_FADE_START: f32 = 0.10;
-/// all lights off
 const CITY_LIGHTS_OFF: f32 = 0.30;
-/// stars start to fade
 const STARS_FADE_START: f32 = 0.08;
-/// no stars
 const STARS_GONE: f32 = 0.30;
 // These do not shrink on short days:
 /// full night (the sun well below the horizon)
 const FULL_NIGHT: f32 = -0.22;
-/// night starts to fall
 const NIGHT_START: f32 = -0.02;
 /// the moon starts to show (it is opposite the sun, see `sky`)
 const MOON_FADE_START: f32 = 0.2;
