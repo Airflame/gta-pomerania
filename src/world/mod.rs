@@ -1,5 +1,6 @@
 //! Converts OpenStreetMap data into renderable chunks, collision data,
-//! a drivable road graph and lookup structures (street names, districts).
+//! a drivable road graph and lookup structures (street names, districts). `testing` builds a
+//! small world without the GPU for unit tests.
 
 mod areas;
 mod chunks;
@@ -17,6 +18,8 @@ mod skyline;
 mod street_lamps;
 mod structures;
 mod style;
+#[cfg(test)]
+mod testing;
 mod vegetation;
 
 use crate::geometry::{self, Grid};

@@ -4,9 +4,12 @@
 //! - `driving`: arcade driving physics
 //! - `models`: meshes (bodies, headlight beams, underglow)
 //! - `traffic`: AI traffic following the road graph
+//! - `tests`: driving and traffic on a small world without the GPU (`World::for_tests`)
 
 mod driving;
 mod models;
+#[cfg(test)]
+mod tests;
 mod traffic;
 
 pub use models::{build_glow, build_model};

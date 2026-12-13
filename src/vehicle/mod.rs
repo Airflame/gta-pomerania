@@ -4,6 +4,8 @@
 
 pub mod aircraft;
 pub mod car;
+#[cfg(test)]
+mod tests;
 
 use crate::render::{GpuMesh, Renderer};
 use crate::world::World;

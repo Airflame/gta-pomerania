@@ -146,7 +146,10 @@ impl Vehicle {
         }
 
         let mut event = FlightEvent::None;
-        if flight.altitude <= 0.0 {
+        // a descent that ends within the tolerance of the ground touches down now: from the next
+        // step on it would count as on the ground, and the landing would go unnoticed
+        let touched_down = flight.altitude <= 0.0 || (flight.altitude <= ON_GROUND_TOLERANCE && climb <= 0.0);
+        if touched_down {
             if !on_ground {
                 let hard = climb < HARD_LANDING_SINK || flight.roll.abs() > HARD_LANDING_BANK || flight.pitch < HARD_LANDING_PITCH;
                 if hard {

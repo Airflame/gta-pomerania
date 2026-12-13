@@ -91,6 +91,11 @@ impl RoadGraph {
                 }
             }
         }
+        RoadGraph::from_nodes(nodes)
+    }
+
+    /// Indexes the nodes and their directed edges in the lookup grids.
+    pub(super) fn from_nodes(nodes: Vec<Node>) -> RoadGraph {
         let mut node_grid = Grid::new(NODE_GRID_CELL);
         let mut directed_edges = Vec::new();
         let mut directed_edge_grid = Grid::new(EDGE_GRID_CELL);

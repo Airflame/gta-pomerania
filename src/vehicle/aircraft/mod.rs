@@ -4,10 +4,13 @@
 //! - `flight`: flight models (winged aircraft fly, the saucer hovers)
 //! - `models`: meshes and drawing (bodies, lights, shadows, propeller, afterburner, beam)
 //! - `beam`: the saucer's tractor beam, which takes cars into its hold
+//! - `tests`: flight and hovering on a small world without the GPU (`World::for_tests`)
 
 mod beam;
 mod flight;
 mod models;
+#[cfg(test)]
+mod tests;
 
 pub use beam::{drop_cargo, tractor_beam};
 pub use models::{build_glow, build_model, Meshes};
