@@ -99,6 +99,7 @@ stay at ground level, the line above is raised over them and the passage under i
 | P | pause / resume the passage of time |
 | K | weather: Auto (changes by itself), then clear, cloudy, rain, thunderstorm, fog, snow |
 | L | season: Auto (the calendar runs), then spring, summer, autumn, winter |
+| , / . | radio: previous / next station, in a vehicle (your own music: see [docs/radio.md](docs/radio.md)) |
 | H / F1 | help |
 
 ### On foot
@@ -157,6 +158,10 @@ rippling over the bed; the Baltic's waves rolling in with the wind and breaking 
 pools of light; palm trees; glowing car lights, headlight beams and neon underglow; and a pink/cyan
 HUD with a dark neon map.
 
+Every vehicle has a radio. The game comes without songs, so you fill the stations with your own music: open
+`tools/radio` (`cargo run --release --manifest-path tools/radio/Cargo.toml`) and drop folders of music on its window.
+The stations broadcast all the time, as in GTA. See [docs/radio.md](docs/radio.md).
+
 The city also goes through the seasons and the weather changes: see [docs/seasons-weather.md](docs/seasons-weather.md)
 for the calendar, the trees, lawns and fields through the year, rain, snow, fog, thunderstorms and their effect on driving.
 
@@ -189,6 +194,7 @@ Each module starts with a comment saying what is in it and how it is divided.
 | `src/main.rs` | startup: loads the map data and the elevation, builds the world, starts the game |
 | `src/cli.rs` | command-line options (the debug flags below) |
 | `src/settings.rs` | the settings saved in `settings.json` |
+| `src/radio/` | the radio heard in vehicles: the stations' `library` (shared with `tools/radio`), the live `schedule`, the sound output (`player`) |
 | `src/osm.rs` | loads Overpass JSON, projects lat/lon to local metres, assembles multipolygons |
 | `src/terrain/` | elevation model: loads the DEM (`dem`), smooths it and levels the sea, lakes and building pads (`levelling`), digs the beds of the lakes and the sea and builds the water map (`bed`), cuts ground layers along its triangles (`conform`), builds the ground mesh (`ground`) |
 | `src/water/` | the water's surface: the levels of the lakes and the sea, what is in the water at a point, and the sea's rolling `waves` |
@@ -204,6 +210,7 @@ Each module starts with a comment saying what is in it and how it is divided.
 | `tools/pbf2json` | separate tool: converts an `.osm.pbf` extract into the game's Overpass-style JSON |
 | `tools/dem` | separate tool: builds `assets/koszalin_dem.bin` from Terrain Tiles |
 | `tools/loading_art` | separate tool: builds the loading screen collage `assets/loading.png` from photos on Wikimedia Commons |
+| `tools/radio` | separate tool: a window to drop your own music on and set up the radio stations (`radio/stations.json`), or the same as commands |
 
 Debug flags for automated screenshots:
 `--screenshot out.png --frames 120 --at 3 --cam far --yaw 90 --zoom 4 --pitch 20 --throttle 1 --steer 0.3 --map --map-zoom 4`

@@ -1,6 +1,6 @@
 //! The keys and the mouse (besides driving and flying, see `vehicles`, and walking, see
 //! `on_foot`): the map, the help, the camera, the time of day, the season and the weather,
-//! teleports and spawning.
+//! teleports, spawning and the radio.
 
 use super::camera::{MAX_PITCH, MIN_PITCH, ON_FOOT_MAX_PITCH, ON_FOOT_MIN_PITCH};
 use super::Game;
@@ -40,6 +40,9 @@ impl Arrows {
         (self.up as i32 - self.down as i32) as f32
     }
 }
+
+/// Shown when the player tunes the radio and there are no stations.
+const NO_STATIONS: &str = "No radio stations yet: set them up with tools/radio";
 
 /// The number keys jump to the landmarks, in this order.
 const TELEPORT_KEYS: [KeyCode; 10] = [KeyCode::Key1, KeyCode::Key2, KeyCode::Key3, KeyCode::Key4, KeyCode::Key5, KeyCode::Key6, KeyCode::Key7, KeyCode::Key8, KeyCode::Key9, KeyCode::Key0];
@@ -100,6 +103,26 @@ impl Game {
                 self.teleport(landmark);
             }
         }
+        // in a vehicle: , and . tune the radio back and on
+        let radio_step = is_key_pressed(KeyCode::Period) as i32 - is_key_pressed(KeyCode::Comma) as i32;
+        if radio_step != 0 && self.player_index().is_some() {
+            self.tune_radio(radio_step);
+        }
+    }
+
+    /// Tunes the radio `step` stations on (or back), through "off", and keeps the choice.
+    fn tune_radio(&mut self, step: i32) {
+        if self.radio.is_empty() {
+            self.show_message(NO_STATIONS);
+            return;
+        }
+        let station = self.radio.step(step).map(str::to_string);
+        self.settings.radio_off = station.is_none();
+        match station {
+            Some(name) => self.settings.radio_station = name,
+            None => self.show_message("Radio off"),
+        }
+        self.settings.save();
     }
 
     /// Time of day (P: pause, hold T: fast-forward, also while paused), and the seasons and the

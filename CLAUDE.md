@@ -17,6 +17,10 @@ cargo run --release -- --screenshot out.png --frames 120 --at 3 --cam far   # re
 - **Tools.** The tools in `tools/` are separate crates: `cargo run --release --manifest-path tools/<name>/Cargo.toml`.
   - `dem` rebuilds `assets/koszalin_dem.bin`.
   - `loading_art` rebuilds `assets/loading.png` and `assets/loading-credits.md`.
+  - `radio` sets up the player's radio stations in `radio/stations.json` (see docs/radio.md): a macroquad window
+    with no command, or commands. It compiles game files through `#[path]`, so they must stay self-contained:
+    `src/radio/library.rs` may use only `serde` and `std`; `src/ui/neon.rs`, `fonts.rs` and `icon.rs` only
+    macroquad and `std`. It also uses the game's `build.rs`.
   - `pbf2json` converts the Geofabrik extract. The default toolchain here is `stable-x86_64-pc-windows-gnu`, and
     this tool needs MSVC: `cargo +stable-x86_64-pc-windows-msvc …`.
 - **Map data.** Refresh it with `scripts/fetch_geofabrik.ps1` / `.sh`, which is the main route.
@@ -32,6 +36,7 @@ Every module begins with a `//!` comment saying what it holds and how it is divi
 
 - **`main.rs`** is startup only: it loads the data, builds the world and hands over to `game::Game`.
 - **`cli.rs`** holds the command-line options.
+- **`radio/`** plays the player's own stations in vehicles (sound through `rodio`).
 - **`world/`** turns OSM into meshes, collision data, the road graph and lookups.
 - **`scenery/`** holds buildings, props and the hand-modelled places.
   - `scenery/shapes.rs` and `scenery/lettering.rs` are the shared mesh primitives.
@@ -140,6 +145,9 @@ The game has few unit tests; most of its behaviour is what it draws. A cleanup m
 ## Gotchas
 
 - `build.rs` writes an empty `libimm32.a` for the windows-gnu toolchain. Leave it in place.
-- `settings.json` is written by the game and ignored by git.
+- `settings.json` is written by the game and ignored by git; so is `radio/`, the player's own stations.
+- `rodio` stays at 0.21: from 0.22 on, `cpal` pulls in `windows` crates that link through `raw-dylib`, which
+  needs MinGW's `dlltool` on the PATH under the windows-gnu toolchain.
+- Screenshots are silent: the radio follows its schedule (the banner shows) but opens no sound output.
 - Known oddity, left as is because fixing it changes the picture: street walls (`props` `wall_line`) and boat hulls
   are shaded with inward-facing normals.

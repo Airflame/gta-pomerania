@@ -1,7 +1,7 @@
 //! The game: the player (on foot or in a vehicle), the traffic, the camera, the time of day and
-//! the weather, and drawing it all.
+//! the weather, the radio, and drawing it all.
 //!
-//! - `controls`: the keys and the mouse, the clock and the settings
+//! - `controls`: the keys and the mouse, the clock, the settings and tuning the radio
 //! - `on_foot`: the player on foot (walking, wading, swimming), getting in and out of vehicles
 //! - `person`: how a person looks and moves, and their jointed model
 //! - `pointer`: catching the mouse pointer for looking around
@@ -31,6 +31,7 @@ use crate::environment::daynight;
 use crate::environment::season::{Calendar, Season};
 use crate::environment::weather::{Weather, WeatherKind};
 use crate::osm;
+use crate::radio::Radio;
 use crate::render::{GpuMesh, Renderer};
 use crate::settings::Settings;
 use crate::terrain;
@@ -128,12 +129,14 @@ pub struct Game {
     settings: Settings,
     /// the pause menu (Esc); the game stands still while it is open
     menu: Menu,
+    /// heard in any vehicle while the game goes on
+    radio: Radio,
 }
 
 impl Game {
     /// The game in the built `world`, at the time, date and weather of `args` (or of the
-    /// settings), with nobody in it yet (see `start`).
-    pub fn new(world: World, hud: Hud, renderer: Renderer, args: &Args) -> Game {
+    /// settings), with nobody in it yet (see `start`); the radio tuned as it was last time.
+    pub fn new(world: World, hud: Hud, renderer: Renderer, mut radio: Radio, args: &Args) -> Game {
         let models = VehicleKind::ALL.iter().map(|kind| vehicle::build_model(*kind, &renderer)).collect();
         let glow_models = VehicleKind::ALL.iter().map(|kind| vehicle::build_glow(*kind, &renderer)).collect();
         let person_model = PersonModel::new(&renderer);
@@ -156,6 +159,7 @@ impl Game {
         };
         let weather = Weather::new(held_weather, &calendar, time_of_day, seed);
         let waves = Waves::for_wind(weather.wind.length());
+        radio.tune(&settings.radio_station, settings.radio_off);
 
         Game {
             world,
@@ -191,6 +195,7 @@ impl Game {
             demo: DemoInput { throttle: args.throttle, steering: args.steering, beam: args.beam },
             settings,
             menu: Menu::new(),
+            radio,
         }
     }
 
@@ -275,6 +280,13 @@ impl Game {
             let dt = if paused { 0.0 } else { dt };
             if !paused {
                 self.update(dt);
+            }
+            // the radio plays in a vehicle while the game goes on (the slow first frames do not
+            // take its banner off at once)
+            let listening = !self.menu.open && self.player_index().is_some();
+            self.radio.update(listening, self.settings.radio_volume, frame_time.min(MAX_TIME_STEP));
+            if let Some(message) = self.radio.take_message() {
+                self.show_message(message);
             }
             let (eye, target, up) = self.update_camera(dt);
             let (eye, target, up) = match (args.eye, args.look) {

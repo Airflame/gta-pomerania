@@ -1,4 +1,4 @@
-//! The pause menu (Esc): Resume, Settings (render distance, mouse sensitivity, season, weather), Quit; and the spawn
+//! The pause menu (Esc): Resume, Settings (render distance, mouse sensitivity, radio volume, season, weather), Quit; and the spawn
 //! menus, which pick a car (N) or an aircraft (J) to appear in front of the player.
 //! Works with the keyboard (arrows or W / S, Enter, Left / Right, Esc) and the mouse.
 
@@ -69,11 +69,12 @@ const RESUME_ROW: usize = 0;
 const SETTINGS_ROW: usize = 1;
 const QUIT_ROW: usize = 2;
 /// The rows of the settings page with a value to change (Back follows them).
-const SETTINGS: [&str; 4] = ["Render distance", "Mouse sensitivity", "Season", "Weather"];
+const SETTINGS: [&str; 5] = ["Render distance", "Mouse sensitivity", "Radio volume", "Season", "Weather"];
 const RENDER_DISTANCE_ROW: usize = 0;
-/// (a slider, the others step through choices)
+/// (sliders; the other rows step through choices)
 const MOUSE_SENSITIVITY_ROW: usize = 1;
-const SEASON_ROW: usize = 2;
+const RADIO_VOLUME_ROW: usize = 2;
+const SEASON_ROW: usize = 3;
 /// The number keys pick a vehicle in a spawn menu straight away.
 const NUMBER_KEYS: [KeyCode; 9] = [KeyCode::Key1, KeyCode::Key2, KeyCode::Key3, KeyCode::Key4, KeyCode::Key5, KeyCode::Key6, KeyCode::Key7, KeyCode::Key8, KeyCode::Key9];
 
@@ -132,8 +133,8 @@ pub struct Menu {
     picked: [usize; 2],
     /// the mouse picks a row only when it moves (so it does not fight the keyboard)
     last_mouse: Vec2,
-    /// the mouse sensitivity slider is held with the mouse (it is saved when let go)
-    sliding: bool,
+    /// the slider of this row is held with the mouse (it is saved when let go)
+    sliding: Option<usize>,
 }
 
 /// Was any of the `keys` pressed this frame?
@@ -163,9 +164,29 @@ fn slider_at(row: Rect, x: f32) -> f32 {
     ((x - left) / (right - left)).clamp(0.0, 1.0)
 }
 
+/// Is the settings row a slider?
+fn is_slider(row: usize) -> bool {
+    matches!(row, MOUSE_SENSITIVITY_ROW | RADIO_VOLUME_ROW)
+}
+
+/// Where the slider of a settings row stands (0..1).
+fn slider_value(row: usize, settings: &Settings) -> f32 {
+    if row == RADIO_VOLUME_ROW { settings.radio_volume } else { settings.sensitivity_slider() }
+}
+
+/// Moves the slider of a settings row to `share` (0..1) of the way along.
+fn set_slider(row: usize, settings: &mut Settings, share: f32) {
+    if row == RADIO_VOLUME_ROW { settings.set_radio_volume(share) } else { settings.set_sensitivity_slider(share) }
+}
+
+/// Moves the slider of a settings row `step` steps.
+fn step_slider(row: usize, settings: &mut Settings, step: i32) {
+    if row == RADIO_VOLUME_ROW { settings.step_radio_volume(step) } else { settings.step_mouse_sensitivity(step) }
+}
+
 impl Menu {
     pub fn new() -> Menu {
-        Menu { open: false, page: Page::Main, selected: 0, picked: [0; 2], last_mouse: Vec2::ZERO, sliding: false }
+        Menu { open: false, page: Page::Main, selected: 0, picked: [0; 2], last_mouse: Vec2::ZERO, sliding: None }
     }
 
     /// Opens the menu on its main page, or on the settings page.
@@ -217,12 +238,12 @@ impl Menu {
         let moved = mouse != self.last_mouse;
         self.last_mouse = mouse;
         // the slider follows the held mouse wherever it goes, until let go (or the menu closes)
-        if self.sliding {
+        if let Some(row) = self.sliding {
             if self.open && is_mouse_button_down(MouseButton::Left) {
-                settings.set_sensitivity_slider(slider_at(self.row_rect(MOUSE_SENSITIVITY_ROW), mouse.x));
+                set_slider(row, settings, slider_at(self.row_rect(row), mouse.x));
                 return Action::None;
             }
-            self.sliding = false;
+            self.sliding = None;
             settings.save();
         }
         if !self.open {
@@ -270,14 +291,14 @@ impl Menu {
             }
             (Page::Main, SETTINGS_ROW) if activate => self.show(Page::Settings, 0),
             (Page::Main, QUIT_ROW) if activate => return Action::Quit,
-            (Page::Settings, MOUSE_SENSITIVITY_ROW) => {
+            (Page::Settings, row) if is_slider(row) => {
                 // a click on the slider takes hold of it there; the arrows move it a step
-                let row_rect = self.row_rect(MOUSE_SENSITIVITY_ROW);
+                let row_rect = self.row_rect(row);
                 if clicked && mouse.x > value_left(row_rect) {
-                    self.sliding = true;
-                    settings.set_sensitivity_slider(slider_at(row_rect, mouse.x));
+                    self.sliding = Some(row);
+                    set_slider(row, settings, slider_at(row_rect, mouse.x));
                 } else if step != 0 {
-                    settings.step_mouse_sensitivity(step);
+                    step_slider(row, settings, step);
                     settings.save();
                 }
             }
@@ -313,6 +334,7 @@ impl Menu {
             Page::Settings => match row {
                 RENDER_DISTANCE_ROW => (SETTINGS[row], Some(format!("<  {:.0} m  >", settings.render_distance))),
                 MOUSE_SENSITIVITY_ROW => (SETTINGS[row], Some(format!("{:.0} %", settings.mouse_sensitivity * PERCENT))),
+                RADIO_VOLUME_ROW => (SETTINGS[row], Some(format!("{:.0} %", settings.radio_volume * PERCENT))),
                 SEASON_ROW => (SETTINGS[row], Some(format!("<  {}  >", settings.season.map_or("Auto", |season| season.name())))),
                 _ if row < SETTINGS.len() => (SETTINGS[row], Some(format!("<  {}  >", settings.weather.map_or("Auto", |weather| weather.name())))),
                 _ => ("Back", None),
@@ -362,8 +384,8 @@ impl Menu {
                     hud.neon(&label, row_rect.x + LABEL_INSET, baseline, ROW_TEXT_SIZE, color);
                     let value_color = if selected { PINK } else { LAVENDER };
                     let width = hud.measure(&value, ROW_TEXT_SIZE);
-                    if self.page == Page::Settings && row == MOUSE_SENSITIVITY_ROW {
-                        draw_slider(row_rect, settings.sensitivity_slider(), value_color);
+                    if self.page == Page::Settings && is_slider(row) {
+                        draw_slider(row_rect, slider_value(row, settings), value_color);
                         let text_centre = value_left(row_rect) + VALUE_WIDTH - SLIDER_TEXT_WIDTH * 0.5;
                         hud.neon(&value, text_centre - width * 0.5, baseline, ROW_TEXT_SIZE, value_color);
                     } else {

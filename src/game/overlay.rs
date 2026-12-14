@@ -1,5 +1,5 @@
 //! Drawing over the scene: the HUD while playing (minimap, logo, clock, weather, location,
-//! speedometer, messages, help), or the full-screen map; and the menu over either.
+//! speedometer, radio station, messages, help), or the full-screen map; and the menu over either.
 
 use super::{Game, INDOOR_PROBE};
 use crate::environment::daynight;
@@ -57,6 +57,10 @@ const BLINK_ON: f64 = 0.6;
 const STALL_WARNING: f32 = 1.1;
 /// m/s -> km/h
 const KMH_PER_MS: f32 = 3.6;
+/// The radio station tuned to, at the top in the middle: its name (baseline, size) and the song
+/// under it (baseline, size).
+const RADIO_STATION: (f32, f32) = (64.0, 36.0);
+const RADIO_SONG: (f32, f32) = (94.0, 20.0);
 /// Messages: this share of the screen's height down, at this size; they fade in their last second.
 const MESSAGE_HEIGHT_SHARE: f32 = 0.18;
 const MESSAGE_SIZE: f32 = 28.0;
@@ -69,7 +73,7 @@ const ATTRIBUTION_COLOR: Color = Color::from_rgba(220, 200, 240, 170);
 
 /// The help: headings and lines of the controls.
 const HELP_HEADINGS: [&str; 4] = ["CONTROLS", "ON FOOT", "FLYING", "FLYING SAUCER"];
-const HELP: [&str; 29] = [
+const HELP: [&str; 30] = [
     "CONTROLS",
     "W / S, arrows   accelerate / brake, reverse",
     "A / D           steer",
@@ -77,6 +81,7 @@ const HELP: [&str; 29] = [
     "F / Enter       get in / out of a car (take any car)",
     "V / C           camera mode     mouse: look around",
     "Mouse wheel     camera distance",
+    ", / .           radio: station back / on (your own music, see tools/radio)",
     "ON FOOT",
     "W / S, A / D    walk forward / back, step left / right",
     "Mouse           turn and look   (hold middle button: look around)",
@@ -160,6 +165,7 @@ impl Game {
         }
         let baseline = self.draw_location(player.position, screen_w - BOTTOM_RIGHT_MARGIN, screen_h - BOTTOM_RIGHT_BASELINE);
         self.draw_speed(screen_w - BOTTOM_RIGHT_MARGIN, baseline);
+        self.draw_radio(screen_w * 0.5);
 
         if let Some((message, time_left)) = &self.message {
             let alpha = time_left.min(1.0);
@@ -230,6 +236,19 @@ impl Game {
             && blink
         {
             self.hud.neon_right(warning, right, baseline - WARNING.0, WARNING.1, PINK);
+        }
+    }
+
+    /// The radio station and its song, centred on `centre`, while they are shown.
+    fn draw_radio(&mut self, centre: f32) {
+        let Some(banner) = self.radio.banner() else { return };
+        let [red, green, blue] = banner.color;
+        let color = Color::from_rgba(red, green, blue, 255);
+        let width = self.hud.measure(banner.station, RADIO_STATION.1);
+        self.hud.neon(banner.station, centre - width * 0.5, RADIO_STATION.0, RADIO_STATION.1, Color { a: banner.alpha, ..color });
+        if !banner.line.is_empty() {
+            let width = self.hud.measure(&banner.line, RADIO_SONG.1);
+            self.hud.neon(&banner.line, centre - width * 0.5, RADIO_SONG.0, RADIO_SONG.1, Color { a: banner.alpha, ..LAVENDER });
         }
     }
 

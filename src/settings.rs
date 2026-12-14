@@ -1,5 +1,5 @@
-//! Player settings (render distance, mouse sensitivity, season, weather), kept in `settings.json`
-//! between runs.
+//! Player settings (render distance, mouse sensitivity, radio volume and station, season,
+//! weather), kept in `settings.json` between runs.
 
 use crate::environment::season::Season;
 use crate::environment::weather::WeatherKind;
@@ -19,8 +19,11 @@ const MAX_MOUSE_SENSITIVITY: f32 = 4.0;
 const DEFAULT_MOUSE_SENSITIVITY: f32 = 1.0;
 const SENSITIVITY_STEP: f32 = 0.05;
 const SENSITIVITY_PRECISION: f32 = 0.01;
+/// The radio's volume (0..1): at first this; the menu's slider moves it by this much a step.
+const DEFAULT_RADIO_VOLUME: f32 = 0.7;
+const RADIO_VOLUME_STEP: f32 = 0.05;
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub render_distance: f32,
@@ -32,11 +35,25 @@ pub struct Settings {
     pub season: Option<Season>,
     /// a kind of weather held all the time; `None`: it changes by itself
     pub weather: Option<WeatherKind>,
+    /// the radio's volume, 0..1
+    pub radio_volume: f32,
+    /// the radio station last tuned to, by name (empty: the first one), and whether the radio
+    /// was switched off
+    pub radio_station: String,
+    pub radio_off: bool,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { render_distance: DEFAULT_RENDER_DISTANCE, mouse_sensitivity: DEFAULT_MOUSE_SENSITIVITY, season: None, weather: None }
+        Settings {
+            render_distance: DEFAULT_RENDER_DISTANCE,
+            mouse_sensitivity: DEFAULT_MOUSE_SENSITIVITY,
+            season: None,
+            weather: None,
+            radio_volume: DEFAULT_RADIO_VOLUME,
+            radio_station: String::new(),
+            radio_off: false,
+        }
     }
 }
 
@@ -71,6 +88,8 @@ impl Settings {
         settings.render_distance = RENDER_DISTANCES[settings.distance_index()];
         let sensitivity = settings.mouse_sensitivity;
         settings.set_mouse_sensitivity(if sensitivity.is_finite() { sensitivity } else { DEFAULT_MOUSE_SENSITIVITY });
+        let volume = settings.radio_volume;
+        settings.set_radio_volume(if volume.is_finite() { volume } else { DEFAULT_RADIO_VOLUME });
         settings
     }
 
@@ -114,6 +133,17 @@ impl Settings {
     pub fn step_mouse_sensitivity(&mut self, step: i32) {
         let nearest = (self.sensitivity_slider() / SENSITIVITY_STEP).round();
         self.set_sensitivity_slider((nearest + step as f32) * SENSITIVITY_STEP);
+    }
+
+    /// Sets the radio's volume (kept within 0..1, rounded to the slider's steps); it is also
+    /// where the menu's slider is.
+    pub fn set_radio_volume(&mut self, volume: f32) {
+        self.radio_volume = ((volume.clamp(0.0, 1.0) / RADIO_VOLUME_STEP).round() * RADIO_VOLUME_STEP).clamp(0.0, 1.0);
+    }
+
+    /// Moves the radio's volume `step` steps up (or down, when negative).
+    pub fn step_radio_volume(&mut self, step: i32) {
+        self.set_radio_volume(self.radio_volume + step as f32 * RADIO_VOLUME_STEP);
     }
 
     /// The next or previous season setting: Auto, Spring, Summer, Autumn, Winter.
@@ -184,5 +214,17 @@ mod tests {
         assert_eq!(settings.mouse_sensitivity, 1.6);
         let settings: Settings = serde_json::from_str(r#"{ "season": "winter", "weather": "storm" }"#).unwrap();
         assert_eq!((settings.season, settings.weather), (Some(Season::Winter), Some(WeatherKind::Storm)));
+        assert_eq!((settings.radio_volume, settings.radio_station.as_str(), settings.radio_off), (DEFAULT_RADIO_VOLUME, "", false));
+    }
+
+    #[test]
+    fn radio_volume_steps_and_stops() {
+        let mut settings = Settings::default();
+        settings.step_radio_volume(2);
+        assert!((settings.radio_volume - 0.8).abs() < 1e-5);
+        settings.step_radio_volume(100);
+        assert_eq!(settings.radio_volume, 1.0);
+        settings.set_radio_volume(-3.0);
+        assert_eq!(settings.radio_volume, 0.0);
     }
 }
