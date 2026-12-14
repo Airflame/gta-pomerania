@@ -2,8 +2,14 @@
 
 /// The time-of-day uniforms and the sky colour, shared by the scene and the sky.
 const SKY_COMMON: &str = include_str!("shaders/sky_common.glsl");
+/// Noise, the colour grade, rain ripples and lake ice, shared by the scene and the water.
+const SURFACE_COMMON: &str = include_str!("shaders/surface_common.glsl");
+/// The sea's waves, shared by the water's vertex and fragment shaders.
+const WAVES: &str = include_str!("shaders/waves.glsl");
 pub const SCENE_VERTEX: &str = include_str!("shaders/scene.vert");
 const SCENE_FRAGMENT: &str = include_str!("shaders/scene.frag");
+const WATER_VERTEX: &str = include_str!("shaders/water.vert");
+const WATER_FRAGMENT: &str = include_str!("shaders/water.frag");
 pub const SKY_VERTEX: &str = include_str!("shaders/sky.vert");
 const SKY_FRAGMENT: &str = include_str!("shaders/sky.frag");
 pub const PRECIPITATION_VERTEX: &str = include_str!("shaders/precipitation.vert");
@@ -25,7 +31,18 @@ fn fragment(body: &str, derivatives: bool) -> String {
 /// The scene's fragment shader. Derivatives give it time-of-day face shading; without them it
 /// keeps the baked light.
 pub fn scene_fragment(derivatives: bool) -> String {
-    fragment(SCENE_FRAGMENT, derivatives)
+    fragment(&format!("{SURFACE_COMMON}\n{SCENE_FRAGMENT}"), derivatives)
+}
+
+/// The water's vertex shader.
+pub fn water_vertex() -> String {
+    format!("#version 100\n{WAVES}\n{WATER_VERTEX}")
+}
+
+/// The water's fragment shader. Derivatives tell it how much of the surface a pixel covers;
+/// without them it is guessed from the distance and the angle.
+pub fn water_fragment(derivatives: bool) -> String {
+    fragment(&format!("{SURFACE_COMMON}\n{WAVES}\n{WATER_FRAGMENT}"), derivatives)
 }
 
 /// The sky's fragment shader. Derivatives keep the stars a constant size on screen; without them a

@@ -1,17 +1,19 @@
 //! A person: how they look (the colours of their clothes, skin and hair), how they move (the
-//! gait, blending a walk, a jog and a sprint by speed), and the jointed model drawn from it.
-//! The player on foot is one; passers-by are meant to be others.
+//! gait, blending a walk, a jog and a sprint by speed, and swimming), and the jointed model drawn
+//! from it. The player on foot is one; passers-by are meant to be others.
 //!
 //! - `pose`: the skeleton, and where each part of the body is for a moment of the gait
+//! - `swimming`: the joints of a swimmer, treading water or swimming the crawl
 //! - `model`: the meshes of the parts, and drawing them in a pose
 
 mod model;
 mod pose;
+mod swimming;
 #[cfg(test)]
 mod tests;
 
 pub use model::PersonModel;
-pub use pose::Pose;
+pub use pose::{Pose, HIP_HEIGHT};
 
 use macroquad::prelude::*;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
@@ -98,6 +100,15 @@ const PACE_RATE: f32 = 5.0;
 const HIP_TURN_RATE: f32 = 10.0;
 /// One breath when standing takes this long, s.
 const BREATH_PERIOD: f32 = 4.0;
+/// One cycle of the crawl (a stroke of each arm) carries a swimmer this far, m; treading water,
+/// the limbs scull through a cycle this long, s.
+const STROKE_LENGTH: f32 = 2.2;
+const TREADING_PERIOD: f32 = 1.8;
+/// How fast (1/s) the body changes between walking and swimming.
+const SWIM_RATE: f32 = 4.0;
+/// Swimming the crawl, the body lies this far forward from upright, rad (the legs a little
+/// lower than the head).
+const CRAWL_PITCH: f32 = 1.4;
 
 /// The walking cycle of a person, advanced each frame by how they move.
 pub struct Gait {
@@ -111,11 +122,16 @@ pub struct Gait {
     pub hip_turn: f32,
     /// where in a breath they are, s
     pub breath: f32,
+    /// how far the body has changed from walking to swimming: 0 walking, 1 swimming
+    pub swim: f32,
+    /// where in the cycle of the strokes (or of treading water) the limbs are, rad (the left arm
+    /// reaches furthest ahead at 0)
+    pub stroke: f32,
 }
 
 impl Gait {
     pub fn new() -> Gait {
-        Gait { phase: 0.0, pace: STRIDES[0].speed, motion: 0.0, hip_turn: 0.0, breath: 0.0 }
+        Gait { phase: 0.0, pace: STRIDES[0].speed, motion: 0.0, hip_turn: 0.0, breath: 0.0, swim: 0.0, stroke: 0.0 }
     }
 
     /// One step `dt` seconds long, walking at `velocity`: in the body's own frame, x forward and
@@ -138,6 +154,20 @@ impl Gait {
         self.motion += ((moving as i32 as f32) - self.motion) * (MOTION_RATE * dt).min(1.0);
         self.phase = (self.phase + direction * speed * dt / Stride::at(self.pace).cycle_length * TAU).rem_euclid(TAU);
         self.breath = (self.breath + dt).rem_euclid(BREATH_PERIOD);
+        // the strokes keep time with the distance swum, treading water with the clock
+        let strokes_per_second = speed / STROKE_LENGTH + (1.0 - self.motion) / TREADING_PERIOD;
+        self.stroke = (self.stroke + strokes_per_second * dt * TAU).rem_euclid(TAU);
+    }
+
+    /// Eases the body towards swimming (or back to walking) over `dt` seconds.
+    pub fn ease_swimming(&mut self, swimming: bool, dt: f32) {
+        self.swim += ((swimming as i32 as f32) - self.swim) * (SWIM_RATE * dt).min(1.0);
+    }
+
+    /// How far the body leans forward from upright about the hips, rad: lying in the water when
+    /// swimming the crawl, upright when walking or treading water.
+    pub fn body_pitch(&self) -> f32 {
+        self.swim * self.motion * CRAWL_PITCH
     }
 
     /// The stride now: the one of the pace, eased from standing by the motion.

@@ -75,6 +75,8 @@ const SAUCER_ROLL_LEAN: f32 = 0.22;
 /// It settles on a roof it comes down onto from this little above it; something this much
 /// taller than where it was is a wall it bounces off, keeping this share of its speed.
 const ROOF_LANDING_TOLERANCE: f32 = 0.05;
+/// Touching down on water deeper than this ditches a plane, m.
+const DITCH_DEPTH: f32 = 0.5;
 const WALL_STEP: f32 = 0.5;
 const SAUCER_BOUNCE: f32 = 0.2;
 
@@ -149,6 +151,12 @@ impl Vehicle {
         // a descent that ends within the tolerance of the ground touches down now: from the next
         // step on it would count as on the ground, and the landing would go unnoticed
         let touched_down = flight.altitude <= 0.0 || (flight.altitude <= ON_GROUND_TOLERANCE && climb <= 0.0);
+        // on water (its bed well under what the wheels touch) a plane sinks
+        if touched_down && world.floor_height(self.position, self.y) < ground - DITCH_DEPTH {
+            flight.ground();
+            self.velocity = Vec2::ZERO;
+            return FlightEvent::Ditched;
+        }
         if touched_down {
             if !on_ground {
                 let hard = climb < HARD_LANDING_SINK || flight.roll.abs() > HARD_LANDING_BANK || flight.pitch < HARD_LANDING_PITCH;

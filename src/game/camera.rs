@@ -3,11 +3,13 @@
 //! Turned with the mouse, kept above the ground and out of buildings, and inside a mall under
 //! its ceiling and behind its walls.
 
+use super::person::HIP_HEIGHT;
 use super::Game;
 use crate::geometry::lerp_angle;
 use crate::terrain;
 use crate::vehicle::aircraft::Flight;
 use crate::vehicle::VehicleKind;
+use crate::water;
 use macroquad::prelude::*;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -105,9 +107,11 @@ const TOP_BEHIND: f32 = 40.0;
 /// are not smoothed).
 const EYE_SMOOTHING: f32 = 12.0;
 /// The eye stays this far above the ground, and not more than this below the player's level
-/// (not under the deck they are on) unless flying.
+/// (not under the deck they are on) unless flying; over still water, this far above its surface
+/// (riding the waves).
 const GROUND_CLEARANCE: f32 = 0.6;
 const BELOW_PLAYER: f32 = 0.5;
+const WATER_CLEARANCE: f32 = 0.3;
 /// Buildings between the target and the eye pull the eye in, to this far in front of them (and
 /// not nearer to the target than this); not when it is this high above the ground (over most
 /// roofs), nor when it is this close to the target.
@@ -121,6 +125,8 @@ const CEILING_CLEARANCE: f32 = 0.4;
 impl Game {
     /// Moves the camera after the player; returns the eye, the target and the up direction.
     pub(super) fn update_camera(&mut self, dt: f32) -> (Vec3, Vec3, Vec3) {
+        // a swimmer lies forward in the water, the eyes turned with the body about the hips
+        let body_pitch = self.on_foot.as_ref().map_or(0.0, |person| person.gait.body_pitch());
         let (position, heading, length, speed) = if let Some(person) = &self.on_foot {
             (person.position, person.heading, PERSON_LENGTH, 0.0)
         } else if let Some(index) = self.player_index() {
@@ -195,7 +201,10 @@ impl Game {
                 let heading_ahead = Vec3::new(heading.cos(), 0.0, heading.sin());
                 if on_foot {
                     // through the player's eyes
-                    let eye = followed + heading_ahead * EYE_FORWARD + Vec3::Y * EYE_HEIGHT;
+                    let eye_above_hips = EYE_HEIGHT - HIP_HEIGHT;
+                    let eye_forward = EYE_FORWARD + eye_above_hips * body_pitch.sin();
+                    let eye_height = EYE_HEIGHT - eye_above_hips * (1.0 - body_pitch.cos());
+                    let eye = followed + heading_ahead * eye_forward + Vec3::Y * eye_height;
                     (eye, eye + look * HOOD_LOOK_DISTANCE)
                 } else {
                     let eye = followed + heading_ahead * (length * HOOD_FORWARD_SHARE) + Vec3::Y * HOOD_HEIGHT_VEHICLE;
@@ -210,7 +219,11 @@ impl Game {
         // smooth eye a little (not in hood mode, nor on foot, where the mouse turns it at once)
         let eye = if self.camera.mode == CameraMode::Hood || on_foot { eye } else { self.camera.eye.lerp(eye, (EYE_SMOOTHING * dt).min(1.0)) };
         // above the ground (and when following on foot or by car, not under the deck it is on)
-        let floor = terrain::height(Vec2::new(eye.x, eye.z)).max(if aircraft.is_some() { f32::MIN } else { player_height - BELOW_PLAYER }) + GROUND_CLEARANCE;
+        let lowest = if aircraft.is_some() { f32::MIN } else { player_height - BELOW_PLAYER };
+        let floor = match water::at(Vec2::new(eye.x, eye.z), &self.waves, get_time() as f32) {
+            Some(water) => (water.surface + WATER_CLEARANCE).max(lowest + GROUND_CLEARANCE),
+            None => terrain::height(Vec2::new(eye.x, eye.z)).max(lowest) + GROUND_CLEARANCE,
+        };
         let eye = if eye.y < floor { Vec3::new(eye.x, floor, eye.z) } else { eye };
         // inside a building: under the ceiling over the player
         let indoors = self.interior().is_some();

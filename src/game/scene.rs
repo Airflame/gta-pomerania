@@ -1,5 +1,6 @@
 //! Drawing the 3D world: the sky and the light of the time of day, the season and the weather,
-//! the fog, the ground, the city and the vehicles, their lights, and the rain and snow.
+//! the fog, the ground, the city and the vehicles, the water over them, their lights, and the rain
+//! and snow.
 
 use super::person::PLAYER_LOOK;
 use super::{CameraMode, Game};
@@ -122,6 +123,7 @@ impl Game {
                 self.renderer.begin_overlay();
             }
             self.draw_opaque(overlay);
+            self.draw_water();
             if overlap != 1.0 {
                 self.renderer.set_camera(eye, target, up, field_of_view, aspect, range_near, range_far);
             }
@@ -161,11 +163,6 @@ impl Game {
                 renderer.draw(ground, Mat4::IDENTITY, [1.0; 3]);
             }
         }
-        if let Some(sea) = &self.world.sea {
-            renderer.set_surface(SurfaceKind::Sea);
-            renderer.draw(sea, Mat4::IDENTITY, [1.0; 3]);
-            renderer.set_surface(SurfaceKind::World);
-        }
         for chunk in &self.world.chunks {
             if renderer.is_visible(chunk.min, chunk.max) {
                 renderer.draw(chunk, Mat4::IDENTITY, [1.0; 3]);
@@ -187,6 +184,19 @@ impl Game {
             self.person_model.draw(renderer, &person.pose(self.camera.pitch), &PLAYER_LOOK);
         }
         renderer.set_surface(SurfaceKind::World);
+    }
+
+    /// Lakes, rivers and the sea, blended over their beds and what is in them. Leaves the water
+    /// pipeline applied.
+    fn draw_water(&self) {
+        let renderer = &self.renderer;
+        renderer.begin_water();
+        renderer.draw_sea(&self.waves, self.world.sea.as_ref());
+        for water in &self.world.water {
+            if renderer.is_visible(water.min, water.max) {
+                renderer.draw_lakes(water, &self.waves);
+            }
+        }
     }
 
     /// Additive lights: lamp pools and halos, the lights inside the malls (hidden behind their

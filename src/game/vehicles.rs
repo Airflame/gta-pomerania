@@ -3,6 +3,7 @@
 //! between vehicles, and new vehicles from the spawn menus.
 
 use super::controls::Arrows;
+use super::on_foot::OnFoot;
 use super::{Game, SAME_LEVEL};
 use crate::vehicle::aircraft::{self, FlightEvent, FlightInput, HoverInput, AIRBORNE};
 use crate::vehicle::car::{self, DriveInput};
@@ -55,6 +56,7 @@ impl Game {
         let traction = self.weather.traction();
         let mut player_event = FlightEvent::None;
         let mut crashed = None;
+        let mut drowned = false;
         for (index, vehicle) in self.vehicles.iter_mut().enumerate().filter(|(_, vehicle)| vehicle.traffic.is_none()) {
             if vehicle.lifted {
                 // held by a tractor beam (which lets go of it unless it is still caught)
@@ -78,15 +80,17 @@ impl Game {
                     if vehicle.is_player && event != FlightEvent::None {
                         player_event = event;
                     }
-                    if event == FlightEvent::Crash {
+                    if matches!(event, FlightEvent::Crash | FlightEvent::Ditched) {
                         crashed = Some(index);
                         break;
                     }
                 }
             } else {
-                let input = if vehicle.is_player { &drive } else { &coast };
+                // (a drowned engine does not run)
+                let input = if vehicle.is_player && !vehicle.flooded { &drive } else { &coast };
                 for _ in 0..steps {
                     vehicle.drive(input, step, &self.world, traction);
+                    drowned |= vehicle.wade(step) && vehicle.is_player;
                 }
             }
             if !vehicle.is_player {
@@ -94,13 +98,23 @@ impl Game {
             }
         }
         if let Some(index) = crashed {
+            // the pilot of a ditched plane is left swimming where it sank
+            let vehicle = &mut self.vehicles[index];
+            if vehicle.is_player && player_event == FlightEvent::Ditched {
+                vehicle.is_player = false;
+                self.on_foot = Some(OnFoot::new(vehicle.position, vehicle.y, vehicle.heading));
+            }
             self.reset_to_road(index);
         }
         match player_event {
             FlightEvent::HardLanding => self.show_message("Hard landing!"),
             FlightEvent::HitWall => self.show_message("Crashed into a building!"),
             FlightEvent::Crash => self.show_message("Crash! The aircraft was towed to the nearest road"),
+            FlightEvent::Ditched => self.show_message("Ditched in the water! The aircraft was towed to the nearest road"),
             _ => {}
+        }
+        if drowned {
+            self.show_message("The engine drowned! Get out (F) and swim for it");
         }
     }
 
@@ -207,6 +221,8 @@ impl Game {
         vehicle.y = node.y;
         vehicle.vertical_speed = 0.0;
         vehicle.velocity = Vec2::ZERO;
+        // (a car towed out of the water is dried out)
+        vehicle.flooded = false;
         if let Some(edge) = node.edges.first() {
             let along = nodes[edge.to as usize].position - node.position;
             vehicle.heading = along.y.atan2(along.x);

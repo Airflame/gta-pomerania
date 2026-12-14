@@ -5,7 +5,7 @@ use super::chunks::Chunks;
 use super::elevation::Profile;
 use super::polyline::{perp, point_at, polyline_length, position_at, PolylinePosition};
 use crate::geometry;
-use crate::render::{to_3d, MeshBuilder};
+use crate::render::{to_3d, MeshBuilder, MATERIAL_WATER};
 use crate::terrain::{self, height, GROUND_UV};
 use macroquad::math::{Vec2, Vec3};
 use std::collections::HashMap;
@@ -51,6 +51,12 @@ pub(super) fn conformed(mesh: &mut MeshBuilder, triangle: [Vec2; 3], height_at: 
             }
         });
     });
+}
+
+/// The mesh for the piece of a ribbon at `point`: rivers (`MATERIAL_WATER`) are drawn in the
+/// water pass.
+fn ribbon_mesh(chunks: &mut Chunks, point: Vec2, material: u8) -> &mut MeshBuilder {
+    if material == MATERIAL_WATER { chunks.water_absolute(point) } else { chunks.absolute(point) }
 }
 
 /// Height `lift` above the ground beside segment `start`-`end` whose offsets above the ground
@@ -117,7 +123,7 @@ pub(super) fn ribbon(chunks: &mut Chunks, points: &[Vec2], profile: &Profile, ha
         if start.distance_squared(end) < 1e-6 {
             continue;
         }
-        let mesh = chunks.absolute((start + end) * 0.5);
+        let mesh = ribbon_mesh(chunks, (start + end) * 0.5, material);
         let (start_left, end_left, start_right, end_right) = (start - offsets[index], end - offsets[index + 1], start + offsets[index], end + offsets[index + 1]);
         if let Some(ground_offsets) = profile.ground_offsets(index) {
             let height_at = height_beside_segment(start, end, ground_offsets, lift);
@@ -144,7 +150,7 @@ pub(super) fn ribbon(chunks: &mut Chunks, points: &[Vec2], profile: &Profile, ha
                 if points[segment].distance_squared(points[segment + 1]) < 1e-6 {
                     continue;
                 }
-                let mesh = chunks.absolute(points[index]);
+                let mesh = ribbon_mesh(chunks, points[index], material);
                 match profile.ground_offsets(segment) {
                     Some(ground_offsets) => {
                         let height_at = height_beside_segment(points[segment], points[segment + 1], ground_offsets, lift);

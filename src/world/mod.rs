@@ -26,6 +26,7 @@ use crate::geometry::{self, Grid};
 use crate::osm::MapData;
 use crate::parallel;
 use crate::render::{to_3d, GpuMesh, MeshBuilder, Renderer, MATERIAL_WATER};
+use crate::water::SEA_LEVEL;
 use crate::scenery::{landmarks, mielno, props};
 use crate::terrain;
 use areas::Site;
@@ -49,7 +50,10 @@ pub use vegetation::{palm, palm_trunk};
 
 pub struct World {
     pub chunks: Vec<GpuMesh>,
-    /// the Baltic Sea north of the coastline
+    /// lakes, ponds and rivers, drawn in the water pass
+    pub water: Vec<GpuMesh>,
+    /// the Baltic Sea north of the coastline, flat (drawn only without the elevation file: else
+    /// the water pass draws the sea round the camera, with its waves)
     pub sea: Option<GpuMesh>,
     /// additive light geometry (lamp pools, halos), drawn after the opaque chunks
     pub glow: Vec<GpuMesh>,
@@ -87,8 +91,6 @@ pub struct World {
 /// The full terrain grid reaches this far beyond the buildings, the coarse ground the next further.
 const DETAILED_GROUND_MARGIN: f32 = 1500.0;
 const COARSE_GROUND_REACH: f32 = 6000.0;
-/// The sea is drawn at this height (a hair under the land, see `terrain`).
-const SEA_LEVEL: f32 = 0.19;
 const ROAD_SEGMENT_GRID_CELL: f32 = 40.0;
 const WALL_GRID_CELL: f32 = 24.0;
 const BARRIER_GRID_CELL: f32 = 24.0;
@@ -214,10 +216,11 @@ pub fn build(data: &MapData, sea_triangles: &[[Vec2; 3]], renderer: &Renderer) -
     skyline.keep_solid(&walls, &site.footprints);
 
     // ---- upload chunks
-    let vertex_count = chunks.opaque.values().chain(chunks.glow.values()).chain(chunks.occluded_glow.values()).map(|mesh| mesh.vertices.len()).sum::<usize>();
+    let vertex_count = chunks.opaque.values().chain(chunks.glow.values()).chain(chunks.occluded_glow.values()).chain(chunks.water.values()).map(|mesh| mesh.vertices.len()).sum::<usize>();
     let opaque_meshes: Vec<GpuMesh> = chunks.opaque.values().filter_map(|mesh| renderer.upload(mesh)).collect();
     let glow_meshes: Vec<GpuMesh> = chunks.glow.values().filter_map(|mesh| renderer.upload(mesh)).collect();
     let occluded_glow_meshes: Vec<GpuMesh> = chunks.occluded_glow.values().filter_map(|mesh| renderer.upload(mesh)).collect();
+    let water_meshes: Vec<GpuMesh> = chunks.water.values().filter_map(|mesh| renderer.upload(mesh)).collect();
     // the CPU copies of the meshes are no longer needed
     parallel::drop_later((chunks, pieces));
 
@@ -235,6 +238,7 @@ pub fn build(data: &MapData, sea_triangles: &[[Vec2; 3]], renderer: &Renderer) -
 
     World {
         chunks: opaque_meshes,
+        water: water_meshes,
         sea,
         glow: glow_meshes,
         occluded_glow: occluded_glow_meshes,

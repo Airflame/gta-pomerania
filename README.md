@@ -73,7 +73,9 @@ cargo run --release --manifest-path tools/dem/Cargo.toml
 ```
 
 In the game the heights are smoothed onto a 20 m grid, the sea is set to sea level, each lake is levelled to its
-shore, and the ground under the shopping malls is graded flat. Roads and railways tagged as bridges get straight decks with piers, slab sides and parapets; the lines they
+shore, and the ground under the shopping malls is graded flat. The lakes and the sea get beds under their surfaces,
+deeper the further from the shore: the Baltic shelves gently out to about 20 m with a sandbar off the beach, and each
+lake is deeper the larger it is (Jamno, a shallow lagoon, a few metres). Roads and railways tagged as bridges get straight decks with piers, slab sides and parapets; the lines they
 pass over keep their ground level, and the approaches rise on grass embankments with guard rails. Roads in tunnels
 stay at ground level, the line above is raised over them and the passage under it gets walls, a light strip and a roof.
 
@@ -104,6 +106,10 @@ stay at ground level, the line above is raised over them and the passage under i
 Get out of the car with F and walk as in a first-person game: the mouse pointer is caught, and moving the mouse turns
 you and looks up and down. It is let go for the map, the pause menu and when another window is in front.
 
+Walk into a lake or the sea and you wade, slower the deeper it gets; once it is deeper than your chest you swim:
+treading water when you stop, the crawl when you move, riding up and down the sea's waves. A car driven into the
+water rolls down onto the bed, and if the water rises over its wheels the engine drowns (R tows it back to a road).
+
 | Key | Action |
 |---|---|
 | W / S or ↑ / ↓ | walk forward / back |
@@ -116,8 +122,8 @@ you and looks up and down. It is let go for the map, the pause menu and when ano
 
 Press J for a light prop plane, get in with F and take off along a straight street: open the throttle, and once
 past about 72 km/h pull up. Buildings and other structures are solid, so stay above the roofs; trees and street lamps
-are not. Touch down gently (wings level, nose not pointing down) or the landing is a hard one. You can only get out on
-the ground.
+are not. Touch down gently (wings level, nose not pointing down) or the landing is a hard one; touch down on water
+and the plane ditches, leaving you to swim for the shore. You can only get out on the ground.
 
 | Key | Action |
 |---|---|
@@ -145,7 +151,9 @@ pastel turquoise day with a pink horizon haze, the pink-orange dusk and a violet
 Walls, roofs and cars are lit from the side the sun is on (by the moon, more softly, at night), so the light moves
 around the buildings during the day. Street lamps, headlights and most windows switch on as the sun gets low; shop neon and underglow stay on all day.
 Other details: pastel art-deco facades with lit windows, shop-front neon and
-glowing rooftop trims; wet asphalt and water that reflect the sky; coloured street lamps with
+glowing rooftop trims; wet asphalt that reflects the sky; clear water over sandy beds, turquoise in the shallows
+and deep blue further out, mirroring the sky at low angles, glittering in the sun and the moonlight, with light
+rippling over the bed; the Baltic's waves rolling in with the wind and breaking in foam on the beach; coloured street lamps with
 pools of light; palm trees; glowing car lights, headlight beams and neon underglow; and a pink/cyan
 HUD with a dark neon map.
 
@@ -182,15 +190,16 @@ Each module starts with a comment saying what is in it and how it is divided.
 | `src/cli.rs` | command-line options (the debug flags below) |
 | `src/settings.rs` | the settings saved in `settings.json` |
 | `src/osm.rs` | loads Overpass JSON, projects lat/lon to local metres, assembles multipolygons |
-| `src/terrain.rs` | elevation model: loads the DEM, smooths it, levels the sea and lakes, builds the ground mesh |
+| `src/terrain/` | elevation model: loads the DEM (`dem`), smooths it and levels the sea, lakes and building pads (`levelling`), digs the beds of the lakes and the sea and builds the water map (`bed`), cuts ground layers along its triangles (`conform`), builds the ground mesh (`ground`) |
+| `src/water/` | the water's surface: the levels of the lakes and the sea, what is in the water at a point, and the sea's rolling `waves` |
 | `src/geometry.rs` | 2D geometry: triangulation (earcut), OBB, spatial hash grid, smoothstep and angle helpers |
 | `src/parallel.rs` | runs world-building work on all cores |
 | `src/world/` | builds the city from the map: road ribbons and markings (`roads`, `ribbons`, `lines`), bridges and tunnels (`elevation`, `structures`), land use (`areas`), trees (`vegetation`), street lamps, the road graph for the traffic, the skyline for aircraft, street names and districts (`places`, `queries`), buildings that can be walked into (`indoor`), the 2D map (`map2d`) and the GPU chunks (`chunks`) |
 | `src/scenery/` | what stands in the world: generic `buildings` (styles, roofs, details), street furniture, walls, piers and boats (`props`), the hand-modelled `landmarks`, the `campus` of Politechnika Koszalińska, the `park` with the Filharmonia, the `mielno` resort, the shopping `malls` Forum and Emka (outside and in); shared mesh `shapes` and `lettering` |
 | `src/environment/` | the sky and the climate: the day and night cycle (`daynight`), the calendar (`season`), and the `weather` (spells, lightning, its look on the sky and the light, rain and snow) |
-| `src/render/` | miniquad renderer: meshes, GPU chunks, frustum culling, shader uniforms, the precipitation pass; GLSL shaders in `src/render/shaders/` |
-| `src/vehicle/` | vehicles: kinds, ground contact and collisions; `car` (driving, AI traffic, models) and `aircraft` (flight, tractor beam, models) |
-| `src/game/` | the game loop: camera, input (`controls`, the mouse `pointer`), walking (`on_foot`), the jointed and animated `person`, the player's and parked vehicles, traffic around the player, teleports, drawing the scene and the HUD (`scene`, `overlay`) |
+| `src/render/` | miniquad renderer: meshes, GPU chunks, frustum culling, shader uniforms, the precipitation pass, the `water` pass (lakes, rivers and the sea with its waves); GLSL shaders in `src/render/shaders/` |
+| `src/vehicle/` | vehicles: kinds, ground contact and collisions; `car` (driving, driving into the water, AI traffic, models) and `aircraft` (flight, tractor beam, models) |
+| `src/game/` | the game loop: camera, input (`controls`, the mouse `pointer`), walking, wading and swimming (`on_foot`), the jointed and animated `person`, the player's and parked vehicles, traffic around the player, teleports, drawing the scene and the HUD (`scene`, `overlay`) |
 | `src/ui/` | the HUD (neon text, logo, fonts, text cache), the window `icon`, the minimap and full map with street labels, the menus, the loading screen |
 | `tools/pbf2json` | separate tool: converts an `.osm.pbf` extract into the game's Overpass-style JSON |
 | `tools/dem` | separate tool: builds `assets/koszalin_dem.bin` from Terrain Tiles |

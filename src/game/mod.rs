@@ -2,14 +2,14 @@
 //! the weather, and drawing it all.
 //!
 //! - `controls`: the keys and the mouse, the clock and the settings
-//! - `on_foot`: the player on foot, getting in and out of vehicles
+//! - `on_foot`: the player on foot (walking, wading, swimming), getting in and out of vehicles
 //! - `person`: how a person looks and moves, and their jointed model
 //! - `pointer`: catching the mouse pointer for looking around
 //! - `vehicles`: the physics of the player's and the parked vehicles, collisions between them,
 //!   the tractor beam, spawning
 //! - `traffic`: AI traffic around the player
 //! - `teleport`: the landmarks to jump to
-//! - `camera`: the chase, far, hood and top cameras
+//! - `camera`: the chase, far, hood and top cameras (kept above the ground and the waves)
 //! - `scene`: drawing the 3D world
 //! - `overlay`: drawing the HUD, the full-screen map and the help
 
@@ -39,6 +39,7 @@ use crate::ui::menu::{self, Fleet, Menu};
 use crate::vehicle::aircraft;
 use crate::vehicle::car::{GLOW_COLORS, PAINT};
 use crate::vehicle::{self, forward, Vehicle, VehicleKind};
+use crate::water::Waves;
 use crate::world::{Interior, World};
 use camera::Camera;
 use macroquad::prelude::*;
@@ -110,6 +111,8 @@ pub struct Game {
     /// the date (the seasons) and the weather
     calendar: Calendar,
     weather: Weather,
+    /// the sea's waves, raised by the weather's wind
+    waves: Waves,
     /// the season and weather settings last applied (they change in the menu, and with L and K)
     applied_settings: (Option<Season>, Option<WeatherKind>),
     /// how fast the camera moves (the rain streaks past it), and where it was last frame
@@ -152,6 +155,7 @@ impl Game {
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |since| since.as_nanos() as u64)
         };
         let weather = Weather::new(held_weather, &calendar, time_of_day, seed);
+        let waves = Waves::for_wind(weather.wind.length());
 
         Game {
             world,
@@ -176,6 +180,7 @@ impl Game {
             time_of_day,
             calendar,
             weather,
+            waves,
             // (the command line's choices stand until the settings change)
             applied_settings: (settings.season, settings.weather),
             camera_velocity: Vec3::ZERO,
@@ -308,6 +313,7 @@ impl Game {
     fn update(&mut self, dt: f32) {
         self.handle_toggles();
         self.advance_clock(dt);
+        self.waves.update(self.weather.wind.length(), dt);
         self.greet_resort();
         self.greet_mall();
         self.handle_spawn_keys();

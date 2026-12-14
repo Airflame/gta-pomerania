@@ -80,7 +80,7 @@ const HELP: [&str; 29] = [
     "ON FOOT",
     "W / S, A / D    walk forward / back, step left / right",
     "Mouse           turn and look   (hold middle button: look around)",
-    "Shift           sprint",
+    "Shift           sprint (in deep water: swim faster)",
     "M               map of Koszalin",
     "Esc             pause menu (settings, quit)",
     "N               spawn a car: hatchback, sedan, estate, van or city bus",

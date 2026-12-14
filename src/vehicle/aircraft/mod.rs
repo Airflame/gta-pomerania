@@ -137,4 +137,6 @@ pub enum FlightEvent {
     HitWall,
     /// flew into a building, a tree or a structure
     Crash,
+    /// came down on water, or taxied into it: it sinks
+    Ditched,
 }

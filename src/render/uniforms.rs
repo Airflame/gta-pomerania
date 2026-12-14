@@ -1,6 +1,7 @@
 //! The uniforms of the shaders: the time-of-day `Environment` shared by the sky and the scene, and
 //! the block each pipeline gets per draw. The fields of each block are in the order of its layout.
 
+use crate::water::waves::WAVE_COUNT;
 use macroquad::miniquad::{UniformBlockLayout, UniformDesc, UniformType};
 use macroquad::prelude::Mat4;
 
@@ -86,7 +87,7 @@ pub(super) struct SceneUniforms {
     pub tint: [f32; 4],
     /// xyz: direction towards the sun, w: seconds (for animations)
     pub sun: [f32; 4],
-    /// x: ground height under the camera, y: 1 for the sea, z: 1 for vehicles (see `SurfaceKind`)
+    /// x: ground height under the camera, z: 1 for vehicles (see `SurfaceKind`)
     pub surface: [f32; 4],
     /// xyz: the point that `mvp` takes as the origin (the camera, see `Renderer::set_camera`)
     pub origin: [f32; 4],
@@ -107,6 +108,36 @@ pub(super) struct SkyUniforms {
     pub clouds: [f32; 4],
     /// x: azimuth of the lightning bolt, y: its random seed, z: the bolt, w: the flash
     pub lightning: [f32; 4],
+    pub environment: Environment,
+}
+
+/// What the water shader gets per draw (`water.vert`, `water.frag`, `waves.glsl`).
+#[repr(C)]
+pub(super) struct WaterUniforms {
+    /// camera-relative positions to clip space
+    pub mvp: Mat4,
+    pub model: Mat4,
+    /// xyz: camera position, w: where the fog ends
+    pub camera: [f32; 4],
+    /// rgb: fog colour, w: where the fog starts
+    pub fog: [f32; 4],
+    /// xyz: direction towards the sun, w: seconds (for animations)
+    pub sun: [f32; 4],
+    /// xyz: the point that `mvp` takes as the origin (the camera)
+    pub origin: [f32; 4],
+    /// x: ground height under the camera
+    pub camera_ground: [f32; 4],
+    /// x: what is drawn (`WaterKind`), y: the depth the water map's full red stands for (m),
+    /// z: the sea mesh's vertex spacing per metre from the camera, w: how far below the still
+    /// surface the bed is drawn where the map has it at the surface (m)
+    pub water_kind: [f32; 4],
+    /// the water map's texture coordinates are (plan - xy) * zw
+    pub water_map_transform: [f32; 4],
+    /// x: seconds, y: the waves' amplitude (m), z: 1 / the depth they break under (m), w: the
+    /// swash as a depth (m)
+    pub sea_state: [f32; 4],
+    /// the waves (see `Waves::uniforms`)
+    pub waves: [[f32; 4]; WAVE_COUNT * 2],
     pub environment: Environment,
 }
 
@@ -139,6 +170,14 @@ pub(super) fn scene_layout() -> UniformBlockLayout {
 pub(super) fn sky_layout() -> UniformBlockLayout {
     let vectors = ["camera", "sun", "camera_ground", "clouds", "lightning"];
     layout(&["inverse_view_projection"], &[&vectors[..], &ENVIRONMENT_UNIFORMS].concat())
+}
+
+pub(super) fn water_layout() -> UniformBlockLayout {
+    let vectors = ["camera", "fog", "sun", "origin", "camera_ground", "water_kind", "water_map_transform", "sea_state"];
+    let mut layout = layout(&["mvp", "model"], &vectors);
+    layout.uniforms.push(UniformDesc::new("waves", UniformType::Float4).array(WAVE_COUNT * 2));
+    layout.uniforms.extend(ENVIRONMENT_UNIFORMS.iter().map(|name| UniformDesc::new(name, UniformType::Float4)));
+    layout
 }
 
 pub(super) fn precipitation_layout() -> UniformBlockLayout {

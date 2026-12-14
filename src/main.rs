@@ -17,6 +17,7 @@ mod settings;
 mod terrain;
 mod ui;
 mod vehicle;
+mod water;
 mod world;
 
 use game::Game;

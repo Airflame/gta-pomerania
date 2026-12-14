@@ -13,13 +13,15 @@ pub(super) const CHUNK_SIZE: f32 = 256.0;
 /// Chunk column and row.
 pub(super) type ChunkKey = (i32, i32);
 
-/// Mesh builders per world chunk, for opaque geometry and for the additive glow pass (lights
-/// drawn over everything, and lights indoors that walls hide).
+/// Mesh builders per world chunk, for opaque geometry, for the additive glow pass (lights
+/// drawn over everything, and lights indoors that walls hide) and for the water pass (lakes and
+/// rivers, blended over their beds).
 #[derive(Default)]
 pub struct Chunks {
     pub(super) opaque: HashMap<ChunkKey, MeshBuilder>,
     pub(super) glow: HashMap<ChunkKey, MeshBuilder>,
     pub(super) occluded_glow: HashMap<ChunkKey, MeshBuilder>,
+    pub(super) water: HashMap<ChunkKey, MeshBuilder>,
 }
 
 impl Chunks {
@@ -50,13 +52,14 @@ impl Chunks {
             pieces.extend(groups.into_iter().flat_map(|(_, meshes)| meshes));
             keys.into_iter().zip(joined).collect::<HashMap<_, _>>()
         };
-        let (mut opaque, mut glow, mut occluded_glow) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut opaque, mut glow, mut occluded_glow, mut water) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for chunks in parts {
             opaque.push(chunks.opaque);
             glow.push(chunks.glow);
             occluded_glow.push(chunks.occluded_glow);
+            water.push(chunks.water);
         }
-        let joined = Chunks { opaque: join(opaque), glow: join(glow), occluded_glow: join(occluded_glow) };
+        let joined = Chunks { opaque: join(opaque), glow: join(glow), occluded_glow: join(occluded_glow), water: join(water) };
         (joined, pieces)
     }
 
@@ -90,6 +93,22 @@ impl Chunks {
     /// Mesh for ground layers draped over the terrain.
     pub fn draped(&mut self, point: Vec2) -> &mut MeshBuilder {
         self.opaque_mesh(point, Placement::Drape)
+    }
+
+    /// Mesh for lakes and ponds draped over the terrain (at the level of their water).
+    pub fn water_draped(&mut self, point: Vec2) -> &mut MeshBuilder {
+        self.water_mesh(point, Placement::Drape)
+    }
+
+    /// Mesh for rivers with absolute heights.
+    pub fn water_absolute(&mut self, point: Vec2) -> &mut MeshBuilder {
+        self.water_mesh(point, Placement::Local)
+    }
+
+    fn water_mesh(&mut self, point: Vec2, placement: Placement) -> &mut MeshBuilder {
+        let mesh = self.water.entry(Self::key(point)).or_default();
+        mesh.placement = placement;
+        mesh
     }
 
     /// Glow mesh for a light standing on the ground at `point`.

@@ -1,15 +1,18 @@
 //! Low-level rendering on top of raw miniquad: static GPU buffers for the city,
 //! a single shader with baked lighting, time-of-day colour grading (see `daynight`), sky-coloured fog,
-//! procedural lit windows and shop neon, reflective wet asphalt and water,
+//! procedural lit windows and shop neon, reflective wet asphalt, the ground under the water wet and
+//! lit by caustics,
 //! plus an additive pass for light pools, halos, headlight beams and underglow.
 //! The weather and the seasons (see `weather` and `season`) add a cloud layer and lightning to the
 //! sky, snow, puddles, rain ripples, lake ice and the colours of the year to the scene, and a pass
-//! of falling rain and snow around the camera.
+//! of falling rain and snow around the camera. Lakes, rivers and the sea are drawn in a pass of
+//! their own (`water`), blended over their beds, the sea moved by its waves.
 
 mod mesh;
 mod precipitation;
 mod shaders;
 mod uniforms;
+mod water;
 
 pub use mesh::*;
 pub use precipitation::{Precipitation, MAX_PRECIPITATION_PARTICLES};
@@ -44,10 +47,8 @@ pub struct GpuMesh {
 /// What the weather may do to the surfaces drawn (see `Renderer::set_surface`).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum SurfaceKind {
-    /// the city and the land: snow lies on it, rain wets it, lakes and rivers freeze
+    /// the city and the land: snow lies on it, rain wets it, pools and fountains freeze
     World,
-    /// the Baltic: it does not freeze
-    Sea,
     /// vehicles and people: they stay clean and dry
     Vehicle,
 }
@@ -67,6 +68,8 @@ pub struct Renderer {
     /// falling rain and snow: alpha-blended particles in a box around the camera
     precipitation_pipeline: Pipeline,
     precipitation_particles: Bindings,
+    /// lakes, rivers and the sea, blended over the scene
+    water: water::WaterPass,
     /// world to clip space: for culling and the sky (see `set_camera`)
     pub view_projection: Mat4,
     /// camera-relative positions to clip space, for drawing
@@ -106,8 +109,9 @@ fn shader_with_optional_derivatives(
     vertex: &str,
     fragment: fn(bool) -> String,
     layout: fn() -> UniformBlockLayout,
+    images: &[&str],
 ) -> ShaderId {
-    let meta = || ShaderMeta { images: vec![], uniforms: layout() };
+    let meta = || ShaderMeta { images: images.iter().map(|image| image.to_string()).collect(), uniforms: layout() };
     context
         .new_shader(ShaderSource::Glsl { vertex, fragment: &fragment(true) }, meta())
         .or_else(|error| {
@@ -133,8 +137,8 @@ impl Renderer {
             VertexAttribute::new("in_color", VertexFormat::Byte4),
             VertexAttribute::new("in_uv", VertexFormat::Float2),
         ];
-        let scene_shader = shader_with_optional_derivatives(context, "scene", shaders::SCENE_VERTEX, shaders::scene_fragment, uniforms::scene_layout);
-        let sky_shader = shader_with_optional_derivatives(context, "sky", shaders::SKY_VERTEX, shaders::sky_fragment, uniforms::sky_layout);
+        let scene_shader = shader_with_optional_derivatives(context, "scene", shaders::SCENE_VERTEX, shaders::scene_fragment, uniforms::scene_layout, &[]);
+        let sky_shader = shader_with_optional_derivatives(context, "sky", shaders::SKY_VERTEX, shaders::sky_fragment, uniforms::sky_layout, &[]);
         let precipitation_shader = context
             .new_shader(
                 ShaderSource::Glsl { vertex: shaders::PRECIPITATION_VERTEX, fragment: shaders::PRECIPITATION_FRAGMENT },
@@ -161,6 +165,7 @@ impl Renderer {
         let fullscreen_quad = immutable_bindings(context, &fullscreen_corners, &[0u16, 1, 2, 0, 2, 3]);
         let (particle_vertices, particle_indices) = precipitation::particle_quads();
         let precipitation_particles = immutable_bindings(context, &particle_vertices, &particle_indices);
+        let water = water::WaterPass::new(context, &attributes);
         Renderer {
             scene_pipeline,
             flat_pipeline,
@@ -170,6 +175,7 @@ impl Renderer {
             fullscreen_quad,
             precipitation_pipeline,
             precipitation_particles,
+            water,
             view_projection: Mat4::IDENTITY,
             camera_relative_view_projection: Mat4::IDENTITY,
             time: 0.0,
@@ -375,7 +381,7 @@ impl Renderer {
             fog: [self.fog_color[0], self.fog_color[1], self.fog_color[2], self.fog_start],
             tint: [tint[0], tint[1], tint[2], 1.0],
             sun: self.sun_uniform(),
-            surface: [self.ground_under_camera, flag(SurfaceKind::Sea), flag(SurfaceKind::Vehicle), 0.0],
+            surface: [self.ground_under_camera, 0.0, flag(SurfaceKind::Vehicle), 0.0],
             origin: self.camera_position.extend(0.0).to_array(),
             environment: self.environment,
         };

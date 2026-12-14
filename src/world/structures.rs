@@ -6,7 +6,7 @@ use super::chunks::Chunks;
 use super::elevation::Elevation;
 use super::polyline::perp;
 use crate::render::{shade, MeshBuilder, MATERIAL_GLOW};
-use crate::terrain::height;
+use crate::terrain::{bed, height};
 use macroquad::math::{Vec2, Vec3};
 
 const CONCRETE: [u8; 3] = [168, 160, 172];
@@ -219,7 +219,8 @@ pub fn structures(chunks: &mut Chunks, elevation: &Elevation, line: usize, point
                 );
                 // piers where the deck is high enough, not standing in what passes below
                 since_pier += length / pieces as f32;
-                let ground = height(middle);
+                // (under water, from its bed)
+                let ground = bed(middle);
                 if since_pier > PIER_SPACING && offset > MIN_PIER_OFFSET && !elevation.over_lower_line(line, middle, PIER_CLEARANCE) {
                     since_pier = 0.0;
                     pier(mesh, middle, direction, PIER_HALF_LENGTH, half_width * PIER_WIDTH_SHARE, ground - PIER_SINK, (start_height + end_height) * 0.5 - PIER_TOP_BELOW_ROAD);

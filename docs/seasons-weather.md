@@ -13,6 +13,8 @@ thunderstorms in summer, fog in autumn mornings, snow only when it is cold enoug
 Clouds drift across the sky in the wind and the light under them goes flat and grey; in rain and snow the far city
 fades into the murk. Rain falls in streaks that slant with the wind and your speed, the streets get wet and
 reflective, puddles collect and ripple, and they dry slowly afterwards. Snow flutters down, settles on roofs, lawns,
-fields and tree tops, turns to slush on the roads, and melts when it warms up; lakes freeze in a hard winter.
+fields and tree tops, turns to slush on the roads, and melts when it warms up; lakes freeze in a hard winter (the
+Baltic does not). The wind raises the sea: a gentle swell on a calm day, whitecaps in a stiff breeze and big rolling
+breakers in a storm, which ease in and out as the wind changes; the lakes only ripple.
 Thunderstorms bring lightning: a forked bolt over the horizon and a flash that lights up the whole city. Wet roads
 and snow reduce grip and braking (ice most of all), and traffic drives more carefully in bad weather and fog.

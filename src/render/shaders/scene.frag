@@ -14,7 +14,7 @@ uniform highp vec4 fog;
 uniform highp vec4 camera;
 // xyz: direction towards the sun, w: seconds (for animations)
 uniform highp vec4 sun;
-// x: ground height under the camera, y: 1 for the sea, z: 1 for vehicles
+// x: ground height under the camera, z: 1 for vehicles
 uniform highp vec4 surface;
 
 // Material codes (see `MATERIAL_*` in mesh.rs) and half the gap between two of them.
@@ -62,6 +62,16 @@ const float SHOP_SIGN_WIDTH = 9.9;
 const float GROUND_LAYER_BELOW = -1.1;
 const float FARMLAND_ABOVE = -2.5;
 const float CROP_OR_MOWING_BELOW = -1.5;
+// uv.y of the bare ground and of the ground under water (`GROUND_UV` and `BED_UV`); under water
+// uv.x is how deep the water over it is (m)
+const float BARE_GROUND = -1.25;
+const float UNDER_WATER = -1.45;
+// The ground under water: wet, darker by this share; light rippling over it (caustics) in the
+// shallows, this bright, fading out by this depth (m), in patterns this big (m).
+const float WET_BED_DARKENING = 0.22;
+const float CAUSTICS = 0.9;
+const float CAUSTICS_DEPTH = 5.0;
+const float CAUSTICS_SIZE = 2.4;
 
 // The baked light of the mesh colours (see `BAKED_LIGHT_DIRECTION`, `BAKED_AMBIENT` and
 // `BAKED_DIFFUSE` in mesh.rs).
@@ -69,18 +79,12 @@ const vec3 BAKED_LIGHT = vec3(-0.7822, 0.5215, -0.3410);
 const float BAKED_AMBIENT = 0.52;
 const float BAKED_DIFFUSE = 0.55;
 
-const vec3 LUMA = vec3(0.299, 0.587, 0.114);
-
 bool is_material(float material, float code) {
     return abs(material - code) < MATERIAL_TOLERANCE;
 }
 
 bool is_style(float style, float code) {
     return style > code - 0.5 && style < code + 0.5;
-}
-
-float hash(vec2 point) {
-    return fract(sin(dot(point, vec2(12.9898, 78.233))) * 43758.5453);
 }
 
 // How much of the fine detail of the ground shows at this distance.
@@ -99,34 +103,23 @@ float stripes(float position, float threshold, float pixel_width) {
     return ((floor(ends.y) - floor(ends.x)) * (1.0 - threshold) + max(fractions.y - threshold, 0.0) - max(fractions.x - threshold, 0.0)) / pixel_width;
 }
 
+// Light focused by the ripples on the water onto the ground under it: bright where two layers of
+// drifting noise cross, 0..1 (fading to its mean where a pixel, `footprint` wide, covers much of
+// a pattern).
+float caustics(vec2 point, float time, float footprint) {
+    vec2 scaled = point / CAUSTICS_SIZE;
+    float first = value_noise(scaled + vec2(0.40, 0.25) * time);
+    float second = value_noise(scaled * 1.3 + vec2(-0.30, 0.35) * time + 5.0);
+    float lines = pow(clamp(1.0 - abs(first - second) * 4.0, 0.0, 1.0), 4.0);
+    return mix(lines, 0.12, smoothstep(0.3, 0.9, footprint / CAUSTICS_SIZE));
+}
+
 vec3 neon_color(float pick) {
     if (pick < 0.25) return vec3(1.0, 0.18, 0.62);   // hot pink
     if (pick < 0.50) return vec3(0.15, 0.92, 1.0);   // cyan
     if (pick < 0.70) return vec3(0.66, 0.30, 1.0);   // violet
     if (pick < 0.85) return vec3(1.0, 0.55, 0.12);   // sunset orange
     return vec3(0.35, 1.0, 0.55);                    // mint
-}
-
-// Smooth value noise, about 0..1, with features about one unit apart.
-float value_noise(vec2 point) {
-    vec2 cell = floor(point);
-    vec2 offset = fract(point);
-    offset = offset * offset * (3.0 - 2.0 * offset);
-    return mix(mix(hash(cell), hash(cell + vec2(1.0, 0.0)), offset.x), mix(hash(cell + vec2(0.0, 1.0)), hash(cell + vec2(1.0, 1.0)), offset.x), offset.y);
-}
-
-// `value_noise`, fading to its mean once a pixel (`footprint` wide, in the same units) covers much
-// of a feature, so that it does not shimmer from afar.
-float value_noise_smooth(vec2 point, float footprint) {
-    return mix(0.5, value_noise(point), 1.0 - smoothstep(0.35, 0.9, footprint));
-}
-
-// The time-of-day colour grade (dusk: purple shadows, warm pink light), a little extra saturation.
-vec3 color_grade(vec3 color) {
-    float luminance = dot(color, LUMA);
-    color *= mix(grade_shadows.rgb, grade_highlights.rgb, smoothstep(0.12, 0.85, luminance));
-    float graded_luminance = dot(color, LUMA);
-    return max(mix(vec3(graded_luminance), color, grade_shadows.w), 0.0);
 }
 
 // A tree crown in the colours of the season. `kind`: see CROWN_*; `seed`: 0..1, the tree's own.
@@ -153,22 +146,6 @@ vec3 foliage_color(vec3 color, float kind, float seed) {
     color = mix(color, autumn * (luminance * 1.9 + 0.04), turned);
     // bare branches: a grey-violet haze of twigs
     return mix(color, vec3(0.50, 0.42, 0.46) * (luminance * 1.4 + 0.08), bare);
-}
-
-// Rings of raindrops spreading on water: how far they tilt its reflection (xz).
-vec2 ripples(vec2 point, float time) {
-    vec2 tilt = vec2(0.0);
-    for (int layer = 0; layer < 2; layer++) {
-        float layer_number = float(layer);
-        vec2 scaled = point / 0.85 + layer_number * vec2(0.37, 0.71);
-        vec2 cell = floor(scaled);
-        vec2 from_drop = fract(scaled) - 0.5 - (vec2(hash(cell + 3.7), hash(cell + 9.1)) - 0.5) * 0.5;
-        float age = fract(time * 0.85 + hash(cell + layer_number * 19.0));
-        float radius = length(from_drop);
-        float ring = 1.0 - smoothstep(0.0, 0.07, abs(radius - age * 0.42));
-        tilt += from_drop / max(radius, 1e-3) * ring * (1.0 - age);
-    }
-    return tilt * 0.18;
 }
 
 void main() {
@@ -266,8 +243,11 @@ void main() {
         }
     }
 
+    // the ground under water (from the shore, where it turns wet, out)
+    float submerged = v_uv.y < BARE_GROUND && v_uv.y > CROP_OR_MOWING_BELOW ? clamp((BARE_GROUND - v_uv.y) / (BARE_GROUND - UNDER_WATER), 0.0, 1.0) : 0.0;
+
     // snow lies on what faces up (crowns catch it on their slopes): in patches while it is thin,
-    // cleared from the streets to grey slush at the sides; not on vehicles (surface.z)
+    // cleared from the streets to grey slush at the sides; not on vehicles (surface.z), nor under water
     bool outdoors = surface.z < 0.5 && !indoor;
     float snow_cover = 0.0;
     if (weather.z > 0.0 && outdoors && !self_lit && !is_water) {
@@ -275,14 +255,20 @@ void main() {
         if (faces_up > 0.0) {
             float patches = value_noise_smooth(ground_position / 7.0, pixel_footprint / 7.0) * 0.65 + value_noise_smooth(ground_position / 1.9 + 31.0, pixel_footprint / 1.9) * 0.35;
             float cover = weather.z * (is_road ? 0.55 : 1.0);
-            snow_cover = faces_up * smoothstep(patches - 0.1, patches + 0.1, cover * 1.2 - 0.1);
+            snow_cover = faces_up * smoothstep(patches - 0.1, patches + 0.1, cover * 1.2 - 0.1) * (1.0 - submerged);
             vec3 snow_color = is_road ? vec3(0.62, 0.62, 0.68) : vec3(0.93, 0.95, 1.0);
             color = mix(color, snow_color * baked * (0.96 + 0.08 * patches), snow_cover);
         }
     }
     // rain darkens what it wets (the streets reflect instead, below)
     if (weather.y > 0.0 && outdoors && !self_lit && !is_water && !is_road) {
-        color *= 1.0 - 0.25 * weather.y * smoothstep(0.5, 0.9, normal.y) * (1.0 - snow_cover);
+        color *= 1.0 - 0.25 * weather.y * smoothstep(0.5, 0.9, normal.y) * (1.0 - snow_cover) * (1.0 - submerged);
+    }
+    if (submerged > 0.0) {
+        // wet, and lit by the ripples' caustics where the sun reaches down
+        float sunlit = key_light.w * smoothstep(0.0, 0.15, sun_direction.y) * (1.0 - 0.8 * weather.x);
+        float shallow = 1.0 - smoothstep(0.0, CAUSTICS_DEPTH, v_uv.x);
+        color *= (1.0 - WET_BED_DARKENING * submerged) * (1.0 + CAUSTICS * caustics(ground_position, sun.w, pixel_footprint) * sunlit * shallow * submerged);
     }
 
     if (indoor) {
@@ -438,12 +424,10 @@ void main() {
         vec3 reflection = sky_color(normalize(reflected), sun_direction);
         if (is_water) {
             color = mix(mix(vec3(0.03, 0.06, 0.16), vec3(0.04, 0.32, 0.44), daylight), reflection, 0.25 + 0.7 * fresnel);
-            // lakes and rivers freeze over in a hard frost (the sea does not, surface.y), and snow lies on the ice
-            if (storm.z > 0.0 && surface.y < 0.5) {
-                float floes = value_noise_smooth(ground_position / 23.0, pixel_footprint / 23.0) * 0.6 + value_noise_smooth(ground_position / 5.0 + 17.0, pixel_footprint / 5.0) * 0.4;
-                float ice = smoothstep(floes - 0.06, floes + 0.06, storm.z * 1.15 - 0.08);
-                float snow_on_ice = smoothstep(floes - 0.15, floes + 0.15, weather.z * 1.2 - 0.1);
-                vec3 ice_color = color_grade(mix(vec3(0.55, 0.68, 0.80), vec3(0.84, 0.87, 0.95), snow_on_ice) * 0.81) + reflection * 0.12 * (1.0 - snow_on_ice);
+            // pools and fountains freeze over in a hard frost, and snow lies on the ice
+            if (storm.z > 0.0) {
+                float ice;
+                vec3 ice_color = lake_ice(reflection, ground_position, pixel_footprint, ice);
                 color = mix(color, ice_color, ice);
             }
         } else {

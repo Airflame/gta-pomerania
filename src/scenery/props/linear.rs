@@ -3,6 +3,7 @@
 use super::{METAL, WOOD};
 use crate::render::{shade, to_3d, MATERIAL_ADDITIVE};
 use crate::scenery::buildings::out_normal;
+use crate::terrain::drawn_ground_below;
 use crate::world::{perp, Chunks};
 use macroquad::math::{Vec2, Vec3};
 
@@ -72,7 +73,8 @@ const DECK_THICKNESS: f32 = 0.3;
 const RAILING_HEIGHT: f32 = 1.0;
 const RAILING_HALF_WIDTH: f32 = 0.04;
 const RAILING_COLOR: [u8; 3] = [230, 226, 220];
-/// Piles on both sides, this far apart, from this deep up to the railing.
+/// Piles on both sides, this far apart, from this deep (or down to the bed under water) up to
+/// the railing.
 const PILE_SPACING: f32 = 4.0;
 const PILE_FOOT: f32 = -1.0;
 const PILE_HALF_WIDTH: f32 = 0.12;
@@ -123,7 +125,9 @@ pub(super) fn pier(chunks: &mut Chunks, points: &[Vec2], width: f32) {
             let point = start + direction * distance;
             let mesh = chunks.on_ground(point);
             for sign in [-1.0f32, 1.0] {
-                mesh.beam(to_3d(point + side * sign, PILE_FOOT), to_3d(point + side * sign, railing_top), PILE_HALF_WIDTH, PILE_COLOR);
+                let pile = point + side * sign;
+                let foot = drawn_ground_below(pile).min(PILE_FOOT);
+                mesh.beam(to_3d(pile, foot), to_3d(pile, railing_top), PILE_HALF_WIDTH, PILE_COLOR);
             }
             if since_lamp + distance > LAMP_SPACING {
                 since_lamp = -distance;
@@ -148,7 +152,8 @@ pub(super) fn pier(chunks: &mut Chunks, points: &[Vec2], width: f32) {
     }
 }
 
-/// A groyne: a row of wooden posts this far apart, from this deep to this high.
+/// A groyne: a row of wooden posts this far apart, from this deep (or down to the bed under
+/// water) to this high.
 const GROYNE_POST_SPACING: f32 = 0.45;
 const GROYNE_POST_RADIUS: f32 = 0.16;
 const GROYNE_POST_FOOT: f32 = -0.5;
@@ -165,7 +170,8 @@ pub(super) fn groyne(chunks: &mut Chunks, points: &[Vec2]) {
         let mut distance = 0.0;
         while distance < length {
             let post = start + direction * distance;
-            chunks.on_ground(post).frustum(post, GROYNE_POST_RADIUS, GROYNE_POST_RADIUS, GROYNE_POST_FOOT, GROYNE_POST_TOP, GROYNE_POST_SIDES, 0.0, GROYNE_COLOR, None);
+            let foot = drawn_ground_below(post).min(GROYNE_POST_FOOT);
+            chunks.on_ground(post).frustum(post, GROYNE_POST_RADIUS, GROYNE_POST_RADIUS, foot, GROYNE_POST_TOP, GROYNE_POST_SIDES, 0.0, GROYNE_COLOR, None);
             distance += GROYNE_POST_SPACING;
         }
     }

@@ -238,7 +238,8 @@ fn area_feature(part: &mut AreasPart, area: &Area, sub_layer_lift: f32, site: &S
     let triangles = geometry::triangulate(&outer, &holes);
     let centre = geometry::centroid(&outer);
     {
-        let mesh = chunks.draped(centre);
+        // lakes and rivers go to the water pass
+        let mesh = if color == WATER_COLOR { chunks.water_draped(centre) } else { chunks.draped(centre) };
         let material = if color == WATER_COLOR {
             MATERIAL_WATER
         } else if color == PARKING_COLOR {

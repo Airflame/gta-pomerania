@@ -1,6 +1,7 @@
 //! Colours and styles of the map features, and tag parsing helpers.
 
 use crate::osm::Tags;
+use crate::water::LAKE_SURFACE_LIFT;
 
 /// The number at the start of a tag value ("12", "7,5 m", "3.25m"), ignoring units.
 pub fn parse_number(text: &str) -> Option<f32> {
@@ -99,7 +100,7 @@ pub(super) fn area_style(tags: &Tags) -> Option<AreaStyle> {
     let style = |color: [u8; 3], lift: f32, tree_spacing: f32| AreaStyle { color, lift, tree_spacing };
     let tag = |key: &str| tags.get(key).map(|value| value.as_str());
     if tag("natural") == Some("water") || matches!(tag("landuse"), Some("reservoir" | "basin")) || tag("waterway") == Some("riverbank") {
-        return Some(style(WATER_COLOR, 0.20, 0.0));
+        return Some(style(WATER_COLOR, LAKE_SURFACE_LIFT, 0.0));
     }
     if tag("highway").is_some() {
         // plazas: over the pedestrian ways across them (see `road_style`)

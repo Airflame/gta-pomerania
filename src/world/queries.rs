@@ -7,6 +7,7 @@ use super::places::place_at;
 use super::World;
 use crate::geometry;
 use crate::terrain::height;
+use crate::water;
 use macroquad::math::Vec2;
 
 /// Collisions are resolved in this many passes (a circle pushed out of one wall into another).
@@ -80,7 +81,20 @@ impl World {
     /// ramp, or the end of the ramp over a sloping deck) would lift the wheels ahead of the
     /// surface they are on, a step at every node. So a cap does not count where a surface at
     /// least as wide passing through its end is nearer: that surface carries on from there.
+    ///
+    /// Over still water the ground counts at the water's level (vehicles and boats stay on it).
     pub fn surface_height(&self, point: Vec2, y: f32) -> f32 {
+        self.surface_over(point, y, height(point))
+    }
+
+    /// As `surface_height`, but under still water the ground is its bed: what a person wades on
+    /// and a car sinks to.
+    pub fn floor_height(&self, point: Vec2, y: f32) -> f32 {
+        self.surface_over(point, y, water::bed_under(point).unwrap_or_else(|| height(point)))
+    }
+
+    /// As `surface_height`, with the ground at height `ground` at the point.
+    fn surface_over(&self, point: Vec2, y: f32, ground: f32) -> f32 {
         /// A surface found under the point.
         #[derive(Clone, Copy, Default)]
         struct Hit {
@@ -122,7 +136,7 @@ impl World {
         let outdoors = hits
             .iter()
             .filter(|hit| hit.cap_end.is_none_or(|cap_end| !carried_on(cap_end, hit.half_width, hit.distance)))
-            .fold(height(point), |highest, hit| highest.max(hit.height));
+            .fold(ground, |highest, hit| highest.max(hit.height));
         self.interiors.iter().filter_map(|interior| interior.floor_height(point, y)).fold(outdoors, f32::max)
     }
 

@@ -4,6 +4,7 @@
 //! - `driving`: arcade driving physics
 //! - `models`: meshes (bodies, headlight beams, underglow)
 //! - `traffic`: AI traffic following the road graph
+//! - `wading`: driving into the water, and drowning the engine
 //! - `tests`: driving and traffic on a small world without the GPU (`World::for_tests`)
 
 mod driving;
@@ -11,6 +12,7 @@ mod models;
 #[cfg(test)]
 mod tests;
 mod traffic;
+mod wading;
 
 pub use models::{build_glow, build_model};
 pub use traffic::{random_kind, TrafficState};

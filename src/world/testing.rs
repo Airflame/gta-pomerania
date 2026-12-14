@@ -15,6 +15,7 @@ impl World {
         let nodes = roads.into_iter().map(|(position, edges)| Node { position, y: 0.0, edges }).collect();
         World {
             chunks: Vec::new(),
+            water: Vec::new(),
             sea: None,
             glow: Vec::new(),
             occluded_glow: Vec::new(),
