@@ -1,18 +1,18 @@
-//! Building the areas (land use, water, buildings) and the trees on them, in parallel parts
-//! that are joined in order.
+//! Building the areas (land use, water, buildings) and what grows on them (see `vegetation`), in
+//! parallel parts that are joined in order.
 
 use super::chunks::Chunks;
 use super::indoor::Interior;
 use super::map2d::Map2D;
 use super::ribbons::conformed;
 use super::roads::{RoadKind, Roads};
-use super::style::{area_style, AreaStyle, PARKING_COLOR, WATER_COLOR};
-use super::vegetation::{palm, tree};
+use super::style::{area_style, ground_cover, AreaStyle, PARKING_COLOR, WATER_COLOR};
+use super::vegetation::{plant_area, shore_value};
 use crate::geometry::{self, Grid};
 use crate::osm::{Area, MapData};
 use crate::parallel;
-use crate::render::{CROP_ROWS_UV, MATERIAL_TINT, MATERIAL_WATER, MATERIAL_WET, MOWING_STRIPES_UV};
-use crate::scenery::{buildings, campus, landmarks, malls, mielno, park};
+use crate::render::{GroundCover, MATERIAL_TINT, MATERIAL_WATER, MATERIAL_WET};
+use crate::scenery::{buildings, campus, landmarks, malls, park};
 use crate::terrain::GROUND_UV;
 use macroquad::math::Vec2;
 
@@ -29,6 +29,8 @@ pub(super) struct AreasPart {
     pub(super) interiors: Vec<Interior>,
     pub(super) building_count: usize,
     pub(super) tree_count: usize,
+    /// bushes, clumps of reeds and grass, hay bales
+    pub(super) plant_count: usize,
 }
 
 impl AreasPart {
@@ -42,6 +44,7 @@ impl AreasPart {
         self.interiors.extend(part.interiors);
         self.building_count += part.building_count;
         self.tree_count += part.tree_count;
+        self.plant_count += part.plant_count;
     }
 }
 
@@ -192,29 +195,8 @@ fn layer_lifts(data: &MapData) -> Vec<f32> {
     sub_layer.iter().map(|&level| SUB_LAYER_STEP * level.min(MAX_SUB_LAYERS) as f32).collect()
 }
 
-/// Trees on areas stand on a grid jittered by this share of their spacing...
-const TREE_JITTER: f32 = 0.8;
-/// ...clear of roads by this much.
-const TREE_ROAD_CLEARANCE: f32 = 7.0;
-/// Shares of palms among the trees in parks (Mielno's and elsewhere, unless a park says otherwise).
-const RESORT_PALM_SHARE: f32 = 0.85;
-const PARK_PALM_SHARE: f32 = 0.45;
-
-/// The ground pattern of an area (crop rows on farmland, mowing stripes on lawns, plain ground
-/// otherwise), as the second uv coordinate the shader reads.
-fn ground_pattern(area: &Area) -> f32 {
-    let tag = |key: &str| area.tags.get(key).map(|value| value.as_str());
-    if tag("landuse") == Some("farmland") {
-        CROP_ROWS_UV
-    } else if matches!(tag("leisure"), Some("park" | "garden" | "pitch")) || matches!(tag("landuse"), Some("grass" | "meadow" | "village_green" | "recreation_ground")) {
-        MOWING_STRIPES_UV
-    } else {
-        GROUND_UV[1]
-    }
-}
-
-/// Area `area`: a building, or a ground layer (land use, water) with trees scattered over it,
-/// `sub_layer_lift` above its class's height (see `layer_lifts`).
+/// Area `area`: a building, or a ground layer (land use, water) in its ground cover with what
+/// grows on it, `sub_layer_lift` above its class's height (see `layer_lifts`).
 fn area_feature(part: &mut AreasPart, area: &Area, sub_layer_lift: f32, site: &Site, hints: &landmarks::Hints) {
     let chunks = &mut part.chunks;
     if area.tags.contains_key("building") {
@@ -237,6 +219,9 @@ fn area_feature(part: &mut AreasPart, area: &Area, sub_layer_lift: f32, site: &S
     let holes: Vec<Vec<Vec2>> = area.holes.iter().map(|hole| geometry::open_ring(hole)).filter(|hole| hole.len() >= 3).collect();
     let triangles = geometry::triangulate(&outer, &holes);
     let centre = geometry::centroid(&outer);
+    // the direction of the area's pattern (crop rows, mowing stripes, plots), which also tells
+    // areas apart
+    let direction = GroundCover::direction(geometry::hash01(centre.x, centre.y, 17));
     {
         // lakes and rivers go to the water pass
         let mesh = if color == WATER_COLOR { chunks.water_draped(centre) } else { chunks.draped(centre) };
@@ -247,75 +232,21 @@ fn area_feature(part: &mut AreasPart, area: &Area, sub_layer_lift: f32, site: &S
         } else {
             MATERIAL_TINT
         };
-        // the pattern's direction differs per area
-        let uv = [geometry::hash01(centre.x, centre.y, 17) * std::f32::consts::PI, ground_pattern(area)];
+        let cover = ground_cover(&area.tags);
+        let uv_at = |point: Vec2| match cover {
+            Some(GroundCover::Sand) => GroundCover::Sand.uv(direction, shore_value(point)),
+            Some(cover) => cover.uv(direction, 0.0),
+            None => [direction, GROUND_UV[1]],
+        };
         // `draped` adds the ground height to every corner
         for triangle in &triangles {
-            conformed(mesh, *triangle, &|_| lift, color, material, uv);
+            conformed(mesh, *triangle, &|_| lift, color, material, &uv_at);
         }
     }
+    let growth = plant_area(chunks, area, &triangles, tree_spacing, direction, site, hints);
+    part.tree_count += growth.trees;
+    part.plant_count += growth.plants;
     part.ground.extend(triangles.into_iter().map(|triangle| (lift, triangle, color)));
-    if tree_spacing <= 0.0 {
-        return;
-    }
-    // trees on a jittered grid (palms in parks)
-    let parkish = matches!(area.tags.get("leisure").map(|value| value.as_str()), Some("park" | "garden"));
-    let (low, high) = geometry::bounds(&outer);
-    let mut row_z = low.y;
-    while row_z < high.y {
-        let mut column_x = low.x;
-        while column_x < high.x {
-            let jitter = Vec2::new(geometry::hash01(column_x, row_z, 7) - 0.5, geometry::hash01(column_x, row_z, 8) - 0.5);
-            let point = Vec2::new(column_x + jitter.x * tree_spacing * TREE_JITTER, row_z + jitter.y * tree_spacing * TREE_JITTER);
-            column_x += tree_spacing;
-            if !geometry::point_in_polygon(point, &outer) || holes.iter().any(|hole| geometry::point_in_polygon(point, hole)) {
-                continue;
-            }
-            if site.near_road(point, TREE_ROAD_CLEARANCE) || site.in_building(point) || site.in_water(point) {
-                continue;
-            }
-            let palm_share = if mielno::in_resort(point) { RESORT_PALM_SHARE } else { hints.park.palm_share(point, PARK_PALM_SHARE) };
-            let (variant_seed, size_seed) = tree_seeds(point);
-            if parkish && geometry::hash01(point.x, point.y, 9) < palm_share {
-                palm(chunks.on_ground(point), point, variant_seed, size_seed);
-            } else {
-                tree(chunks.on_ground(point), point, variant_seed, size_seed);
-            }
-            part.tree_count += 1;
-        }
-        row_z += tree_spacing;
-    }
-}
-
-/// The seeds that shape a tree at `point` (see `vegetation::tree`).
-fn tree_seeds(point: Vec2) -> (f32, f32) {
-    (geometry::hash01(point.x, point.y, 3), geometry::hash01(point.x, point.y, 4))
-}
-
-/// Single trees (OSM nodes) stand this far from roads at least.
-const SINGLE_TREE_ROAD_CLEARANCE: f32 = 3.5;
-/// The share of palms among single trees, unless a park says otherwise.
-const SINGLE_TREE_PALM_SHARE: f32 = 0.7;
-
-/// The trees mapped on their own (natural monuments as old trees, palms in palm parks and in
-/// Mielno). Returns how many there are.
-pub(super) fn single_trees(chunks: &mut Chunks, data: &MapData, site: &Site, hints: &landmarks::Hints) -> usize {
-    let mut count = 0;
-    for feature in &data.points {
-        let point = feature.position;
-        if feature.tags.get("natural").is_some_and(|natural| natural == "tree") && !site.near_road(point, SINGLE_TREE_ROAD_CLEARANCE) && !site.in_water(point) {
-            let (variant_seed, size_seed) = tree_seeds(point);
-            if feature.tags.get("denotation").is_some_and(|denotation| denotation == "natural_monument") {
-                park::old_tree(chunks.on_ground(point), point, variant_seed);
-            } else if geometry::hash01(point.x, point.y, 9) < hints.park.palm_share(point, SINGLE_TREE_PALM_SHARE) || mielno::in_resort(point) {
-                palm(chunks.on_ground(point), point, variant_seed, size_seed);
-            } else {
-                tree(chunks.on_ground(point), point, variant_seed, size_seed);
-            }
-            count += 1;
-        }
-    }
-    count
 }
 
 #[cfg(test)]

@@ -224,6 +224,9 @@ fn to_environment(palette: &Palette, light_levels: [f32; 4], moon: [f32; 4], key
         foliage: [0.0; 4],
         grass: [1.0, 1.0, 1.0, 0.0],
         farmland: [1.0, 1.0, 1.0, 0.0],
+        rapeseed: [1.0, 1.0, 1.0, 0.0],
+        maize: [1.0, 1.0, 1.0, 0.0],
+        wildflowers: [0.0; 4],
     }
 }
 

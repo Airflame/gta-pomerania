@@ -12,17 +12,65 @@ pub struct MeshVertex {
     /// rgb + material code in alpha (see `MATERIAL_*`)
     pub color: [u8; 4],
     /// On facades uv.x is the distance along the facade and uv.y the height above the ground;
-    /// uv.y < 0 means no windows, uv.y <= -1.25 a ground layer (see `CROP_ROWS_UV`,
-    /// `MOWING_STRIPES_UV`)
+    /// uv.y < 0 means no windows, uv.y <= -1.25 a ground layer (see `GroundCover::uv`)
     pub uv: [f32; 2],
 }
 
 /// uv of geometry without a facade pattern.
 pub const PLAIN_UV: [f32; 2] = [0.0, -1.0];
-/// uv.y of farmland: crop rows in the direction uv.x (radians).
-pub const CROP_ROWS_UV: f32 = -2.0;
-/// uv.y of lawns: mowing stripes in the direction uv.x (radians).
-pub const MOWING_STRIPES_UV: f32 = -3.0;
+
+/// What covers a ground layer: the shader draws a pattern of its own on each (see `nature.glsl`,
+/// keep the codes in sync with `COVER_*` there).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum GroundCover {
+    /// a crop of its own per field, in rows
+    Farmland = 0,
+    /// mowing stripes
+    Lawn = 1,
+    /// tall grass in tussocks, dry patches and drifts of wildflowers
+    Meadow = 2,
+    /// moss, leaf litter and ferns
+    ForestFloor = 3,
+    /// rippled sand, wet near the water
+    Sand = 4,
+    /// sedge and reeds with pools of open water
+    Wetland = 5,
+    /// heather, purple in late summer
+    Heath = 6,
+    /// bushes and rough grass
+    Scrub = 7,
+    /// garden plots: vegetable beds, lawns and paths
+    Allotments = 8,
+    /// flowers
+    Flowerbed = 9,
+}
+
+/// Ground covers are coded in uv.y from here down, one unit each...
+const GROUND_COVER_UV_START: f32 = -2.0;
+/// ...a cover's own value (0..1, see `GroundCover::uv`) in this span of the unit, this far in
+/// from its ends, so that it never spills into the next cover's code.
+const GROUND_COVER_VALUE_MARGIN: f32 = 0.1;
+const GROUND_COVER_VALUE_SPAN: f32 = 0.8;
+
+/// Ground patterns run in one of this many directions over 0..π, each the middle of its step, so
+/// that the shader can tell the step's number exactly (keep in sync with `nature.glsl`).
+const PATTERN_DIRECTIONS: f32 = 256.0;
+
+impl GroundCover {
+    /// The direction (radians, 0..π) of the pattern of an area with random `share` (0..1).
+    pub fn direction(share: f32) -> f32 {
+        let step = (share * PATTERN_DIRECTIONS).floor().clamp(0.0, PATTERN_DIRECTIONS - 1.0);
+        (step + 0.5) / PATTERN_DIRECTIONS * std::f32::consts::PI
+    }
+
+    /// The uv of a ground layer with this cover. `direction` (from `direction`) turns its pattern
+    /// (crop rows, mowing stripes, plots) and makes each area a little different; `value`
+    /// (0..1) is the cover's own, varying over the layer: on sand, how far the water is (see
+    /// `planting::SHORE_REACH`).
+    pub fn uv(self, direction: f32, value: f32) -> [f32; 2] {
+        [direction, GROUND_COVER_UV_START - self as i32 as f32 - GROUND_COVER_VALUE_MARGIN - GROUND_COVER_VALUE_SPAN * value.clamp(0.0, 1.0)]
+    }
+}
 
 /// Light direction used for baked shading. The scene shader divides this back out and relights
 /// faces by the time of day (keep in sync with `BAKED_LIGHT` in `scene.frag`).
@@ -104,6 +152,8 @@ pub enum Crown {
     /// evergreen
     Conifer = 2,
     Palm = 3,
+    /// reeds and tall grass: green in summer, straw in autumn and winter, like the meadows
+    Grass = 4,
 }
 
 /// Largest fraction a seed may have in `leaf_uv`, so that it stays below the next kind.

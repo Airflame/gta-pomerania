@@ -27,6 +27,11 @@ uniform highp vec4 foliage;
 uniform highp vec4 grass;
 // farmland: the colour it turns to, and how far (w)
 uniform highp vec4 farmland;
+// fields of rapeseed and of maize: the colour they turn to, and how far (w)
+uniform highp vec4 rapeseed;
+uniform highp vec4 maize;
+// x: wildflowers in the meadows, y: heather in bloom
+uniform highp vec4 wildflowers;
 
 // Keeps a horizontal direction defined when looking straight up or down.
 const vec2 HEADING_EPSILON = vec2(1e-5);

@@ -4,6 +4,8 @@
 const SKY_COMMON: &str = include_str!("shaders/sky_common.glsl");
 /// Noise, the colour grade, rain ripples and lake ice, shared by the scene and the water.
 const SURFACE_COMMON: &str = include_str!("shaders/surface_common.glsl");
+/// Tree crowns and the ground covers in the colours of the season (the scene's).
+const NATURE: &str = include_str!("shaders/nature.glsl");
 /// The sea's waves, shared by the water's vertex and fragment shaders.
 const WAVES: &str = include_str!("shaders/waves.glsl");
 pub const SCENE_VERTEX: &str = include_str!("shaders/scene.vert");
@@ -31,7 +33,7 @@ fn fragment(body: &str, derivatives: bool) -> String {
 /// The scene's fragment shader. Derivatives give it time-of-day face shading; without them it
 /// keeps the baked light.
 pub fn scene_fragment(derivatives: bool) -> String {
-    fragment(&format!("{SURFACE_COMMON}\n{SCENE_FRAGMENT}"), derivatives)
+    fragment(&format!("{SURFACE_COMMON}\n{NATURE}\n{SCENE_FRAGMENT}"), derivatives)
 }
 
 /// The water's vertex shader.

@@ -6,7 +6,8 @@ or late January). The date, the temperature and the weather are under the clock.
 and short winter ones where the sun barely clears the roofs. Deciduous trees bud in April, blossom pink and white
 in spring, turn orange and red in October and stand bare from late November to April; conifers and palms stay green. Lawns
 are fresh in spring, lush in summer and straw-coloured in a dry August; fields go from bare soil to green shoots,
-yellow rapeseed, golden wheat and stubble.
+golden wheat and stubble, rapeseed flowers yellow in May and maize stands tall into October. Meadows flower in June,
+heather in August, and reeds and dune grass turn to straw in autumn.
 
 The weather changes by itself after anything from half an hour (a thunderstorm) to six game hours (a clear spell), with odds that follow the season and the hour: showers and
 thunderstorms in summer, fog in autumn mornings, snow only when it is cold enough (rain falls as snow below freezing).

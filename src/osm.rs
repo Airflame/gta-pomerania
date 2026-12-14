@@ -122,7 +122,7 @@ fn is_line_tagged(tags: &Tags) -> bool {
         || tags.contains_key("railway")
         || tags.contains_key("waterway")
         || tags.contains_key("barrier")
-        || matches!(tags.get("natural").map(|value| value.as_str()), Some("coastline"))
+        || matches!(tags.get("natural").map(|value| value.as_str()), Some("coastline" | "tree_row"))
         || matches!(tags.get("man_made").map(|value| value.as_str()), Some("pier" | "breakwater" | "groyne"))
 }
 
@@ -210,6 +210,11 @@ pub fn load(path: &str) -> Result<MapData, String> {
                 if closed && !barrier_line && is_area_tagged(&tags) && !highway_line {
                     data.areas.push(Area { outer: points, holes: Vec::new(), tags });
                 } else if is_line_tagged(&tags) {
+                    // a fence or a hedge drawn as the outline of the land it closes in (allotment
+                    // gardens, fenced estates) is that land too
+                    if closed && barrier_line && !highway_line && is_area_tagged(&tags) {
+                        data.areas.push(Area { outer: points.clone(), holes: Vec::new(), tags: tags.clone() });
+                    }
                     data.ways.push(Way { nodes: ids, points, tags });
                 } else if closed && tags.contains_key("natural") {
                     data.areas.push(Area { outer: points, holes: Vec::new(), tags });

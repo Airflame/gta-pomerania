@@ -100,13 +100,23 @@
   umbrellas along the beaches.
 * **About 17,500 roads and paths**: widths come from the road class and lane count, with centre and edge markings,
   red cycle paths, paved footways and pedestrian zones such as Rynek Staromiejski.
-* **Land use**: parks, forests (including the woods of Góra Chełmska), farmland with crop rows, lawns with
-  mowing stripes, cemeteries, allotments, water (Jezioro Jamno, Jezioro Lubiatowo, Dzierżęcinka and other streams),
+* **Land use**: parks, forests (including the woods of Góra Chełmska), farmland, lawns, meadows, heath, scrub,
+  wetlands, cemeteries, allotments, water (Jezioro Jamno, Jezioro Lubiatowo, Dzierżęcinka and other streams),
   the Baltic Sea north of the real coastline, beaches, car parks and railways (including the narrow-gauge line).
-  Main streets in built-up areas get pavements.
-* **Trees**: individually mapped trees, plus forests and parks filled procedurally (never on water), with conifers,
-  birches, poplars, broadleaf trees, the odd copper beech, and palms for the neon look. Trees that are natural
-  monuments are big old broadleaf trees.
+  Main streets in built-up areas get pavements. Each kind of ground has its own surface, drawn in the shader:
+  * every field grows one crop (cereal, rapeseed, maize, grass ley or fallow) in rows, with tractor tramlines;
+  * lawns have mowing stripes and the odd daisy, meadows tufts of grass and wildflowers in early summer;
+  * the forest floor is leaf litter, needles and moss; heath is heather that flowers purple in August;
+  * beaches have wind ripples, shells, a line of washed-up wrack and wet sand at the waterline;
+  * wetlands are sedge with reed streaks and pools of dark water, frozen in a hard winter;
+  * allotment gardens are split into plots with vegetable beds between paths.
+* **Trees**: individually mapped trees and tree rows, plus forests and parks filled procedurally (never on water).
+  Forests take their mix from OSM `leaf_type`: spruces with tiered crowns, pines with flat crowns on tall orange
+  trunks, birches, poplars and round broadleaf trees, the odd copper beech, and palms for the neon look. Trees that
+  are natural monuments are big old broadleaf trees. Orchards are planted in rows.
+* **Plants**: bushes under the trees and in parks and cemeteries, thickets on scrub, junipers on heath, reeds in
+  marshes and along the shore, marram grass on the dunes behind the beach, fruit trees in the allotments and hay
+  bales on some fields. They grow in clumps, and keep off roads, paths and buildings.
 * **Traffic** drives on the real street graph. It respects one-way streets and roundabouts and keeps
   to the right-hand side (Polish traffic). It brakes for cars ahead and slows down for turns.
   A hard crash knocks a car out of traffic.

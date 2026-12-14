@@ -36,6 +36,12 @@ pub struct Environment {
     pub grass: [f32; 4],
     /// farmland: the colour it turns to, and how far (w)
     pub farmland: [f32; 4],
+    /// fields of rapeseed: the colour they turn to, and how far (w)
+    pub rapeseed: [f32; 4],
+    /// fields of maize: the colour they turn to, and how far (w)
+    pub maize: [f32; 4],
+    /// x: wildflowers in the meadows, y: heather in bloom (shares of their peak, see `season`)
+    pub wildflowers: [f32; 4],
 }
 
 // Components of the `Environment` vectors that hold several values.
@@ -56,7 +62,7 @@ pub const NIGHT: usize = 3;
 /// `key_light`: its strength
 pub const KEY_LIGHT_STRENGTH: usize = 3;
 
-const ENVIRONMENT_UNIFORMS: [&str; 15] = [
+const ENVIRONMENT_UNIFORMS: [&str; 18] = [
     "sky_horizon",
     "sky_low",
     "sky_middle",
@@ -72,6 +78,9 @@ const ENVIRONMENT_UNIFORMS: [&str; 15] = [
     "foliage",
     "grass",
     "farmland",
+    "rapeseed",
+    "maize",
+    "wildflowers",
 ];
 
 /// What the scene shader gets per draw (`scene.vert`, `scene.frag`).

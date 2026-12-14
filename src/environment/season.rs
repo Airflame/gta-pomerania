@@ -187,6 +187,9 @@ impl Calendar {
         environment.foliage = leaves(self.day);
         environment.grass = cyclic(self.day, &GRASS);
         environment.farmland = cyclic(self.day, &FARMLAND);
+        environment.rapeseed = cyclic(self.day, &RAPESEED);
+        environment.maize = cyclic(self.day, &MAIZE);
+        environment.wildflowers = cyclic(self.day, &WILDFLOWERS);
     }
 }
 
@@ -228,6 +231,46 @@ const FARMLAND: [(f32, [f32; 4]); 9] = [
     (243.0, [0.80, 0.70, 0.50, 0.60]),
     (274.0, [0.46, 0.36, 0.28, 0.80]),
     (319.0, [0.42, 0.40, 0.28, 0.75]),
+];
+
+/// Rapeseed through the year (as `FARMLAND`): sown in late summer, it stays a dark leafy green
+/// through the winter, blooms bright yellow in May, sets green pods and is cut, golden-brown, in
+/// late July; then stubble and the plough.
+const RAPESEED: [(f32, [f32; 4]); 9] = [
+    (15.0, [0.34, 0.44, 0.27, 0.60]),
+    (90.0, [0.36, 0.50, 0.26, 0.70]),
+    (112.0, [0.62, 0.66, 0.20, 0.80]),
+    (127.0, [1.00, 0.86, 0.12, 0.95]),
+    (148.0, [0.52, 0.62, 0.26, 0.80]),
+    (195.0, [0.70, 0.58, 0.34, 0.80]),
+    (215.0, [0.78, 0.70, 0.48, 0.60]),
+    (240.0, [0.44, 0.36, 0.28, 0.80]),
+    (285.0, [0.38, 0.48, 0.27, 0.65]),
+];
+
+/// Maize through the year (as `FARMLAND`): bare soil until it comes up in late May, deep green
+/// by July, tan and dry in late September, cut in October.
+const MAIZE: [(f32, [f32; 4]); 7] = [
+    (15.0, [0.42, 0.37, 0.29, 0.75]),
+    (135.0, [0.44, 0.38, 0.28, 0.80]),
+    (165.0, [0.40, 0.52, 0.26, 0.70]),
+    (200.0, [0.30, 0.52, 0.20, 0.85]),
+    (245.0, [0.40, 0.50, 0.22, 0.80]),
+    (272.0, [0.66, 0.58, 0.36, 0.80]),
+    (295.0, [0.46, 0.40, 0.30, 0.80]),
+];
+
+/// Wildflowers and heather through the year: (wildflowers, heather in bloom, unused, unused),
+/// shares of their peak. Meadows flower from late April to August, most in June; heather in
+/// August and early September.
+const WILDFLOWERS: [(f32, [f32; 4]); 7] = [
+    (95.0, [0.0, 0.0, 0.0, 0.0]),
+    (125.0, [0.45, 0.0, 0.0, 0.0]),
+    (165.0, [1.0, 0.0, 0.0, 0.0]),
+    (205.0, [0.75, 0.15, 0.0, 0.0]),
+    (232.0, [0.40, 1.0, 0.0, 0.0]),
+    (258.0, [0.15, 0.55, 0.0, 0.0]),
+    (290.0, [0.0, 0.0, 0.0, 0.0]),
 ];
 
 /// Values interpolated smoothly between keyframes (day of the year, value) that go round the year.

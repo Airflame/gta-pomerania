@@ -1,6 +1,7 @@
 //! Colours and styles of the map features, and tag parsing helpers.
 
 use crate::osm::Tags;
+use crate::render::GroundCover;
 use crate::water::LAKE_SURFACE_LIFT;
 
 /// The number at the start of a tag value ("12", "7,5 m", "3.25m"), ignoring units.
@@ -140,7 +141,9 @@ pub(super) fn area_style(tags: &Tags) -> Option<AreaStyle> {
             "farmland" => style([176, 170, 106], 0.04, 0.0),
             "farmyard" => style([158, 146, 108], 0.05, 0.0),
             "meadow" | "grass" | "village_green" | "recreation_ground" | "greenfield" => style([116, 152, 82], 0.06, 0.0),
-            "orchard" | "vineyard" | "plant_nursery" => style([104, 142, 70], 0.06, 14.0),
+            // (their trees stand in rows, see `vegetation::planting`)
+            "orchard" | "vineyard" | "plant_nursery" => style([104, 142, 70], 0.06, 0.0),
+            "flowerbed" => style([92, 124, 66], 0.06, 0.0),
             "allotments" => style([122, 146, 84], 0.06, 0.0),
             "cemetery" => style([102, 128, 88], 0.06, 16.0),
             "construction" | "brownfield" | "landfill" => style([168, 152, 122], 0.05, 0.0),
@@ -151,9 +154,52 @@ pub(super) fn area_style(tags: &Tags) -> Option<AreaStyle> {
     None
 }
 
+/// The ground cover the shader draws on an area (None: plain, its colour and tone patches only).
+/// The tags are looked at in the order of `area_style`.
+pub(super) fn ground_cover(tags: &Tags) -> Option<GroundCover> {
+    let tag = |key: &str| tags.get(key).map(|value| value.as_str());
+    if tag("natural") == Some("water") || tag("highway").is_some() || tag("amenity") == Some("parking") {
+        return None;
+    }
+    if let Some(leisure) = tag("leisure") {
+        return matches!(leisure, "park" | "garden" | "pitch").then_some(GroundCover::Lawn);
+    }
+    if let Some(natural) = tag("natural") {
+        return match natural {
+            "wood" => Some(GroundCover::ForestFloor),
+            "scrub" => Some(GroundCover::Scrub),
+            "grassland" | "fell" => Some(GroundCover::Meadow),
+            "heath" => Some(GroundCover::Heath),
+            "wetland" if tag("wetland") == Some("wet_meadow") => Some(GroundCover::Meadow),
+            "wetland" => Some(GroundCover::Wetland),
+            "sand" | "beach" => Some(GroundCover::Sand),
+            _ => None,
+        };
+    }
+    match tag("landuse")? {
+        "farmland" => Some(GroundCover::Farmland),
+        "forest" => Some(GroundCover::ForestFloor),
+        "meadow" | "greenfield" => Some(GroundCover::Meadow),
+        "grass" | "village_green" | "recreation_ground" | "orchard" | "vineyard" | "plant_nursery" | "cemetery" => Some(GroundCover::Lawn),
+        "allotments" => Some(GroundCover::Allotments),
+        "flowerbed" => Some(GroundCover::Flowerbed),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ground_covers() {
+        let tags = |pairs: &[(&str, &str)]| pairs.iter().map(|(key, value)| (key.to_string(), value.to_string())).collect::<Tags>();
+        assert_eq!(ground_cover(&tags(&[("landuse", "farmland")])), Some(GroundCover::Farmland));
+        assert_eq!(ground_cover(&tags(&[("natural", "wood"), ("landuse", "forest")])), Some(GroundCover::ForestFloor));
+        assert_eq!(ground_cover(&tags(&[("natural", "wetland"), ("wetland", "wet_meadow")])), Some(GroundCover::Meadow));
+        assert_eq!(ground_cover(&tags(&[("natural", "water"), ("landuse", "reservoir")])), None);
+        assert_eq!(ground_cover(&tags(&[("landuse", "residential")])), None);
+    }
 
     #[test]
     fn numbers_with_units_and_commas() {

@@ -1,5 +1,5 @@
-// The scene: baked and time-of-day lighting, the colour grade, sky-coloured fog, the seasons and
-// the weather on the ground, procedural facades (windows, neon), reflective wet asphalt and water,
+// The scene: baked and time-of-day lighting, the colour grade, sky-coloured fog, the weather on
+// the ground (the seasons and the ground covers are in nature.glsl), procedural facades (windows, neon), reflective wet asphalt and water,
 // interiors in their own light and pastel haze, and the additive light pass.
 
 varying lowp vec3 v_color;
@@ -36,10 +36,6 @@ const float INDOOR_HAZE_START = 12.0;
 const float INDOOR_HAZE_END = 150.0;
 const float INDOOR_HAZE_SHARE = 0.42;
 
-// Kinds of tree crown (see `Crown` in mesh.rs).
-const float CROWN_BROADLEAF = 0.0;
-const float CROWN_BIRCH = 1.0;
-
 // Facade styles (see `Facade` in mesh.rs): uv.x = style * FACADE_STYLE_STRIDE + distance along the
 // facade; styles from FACADE_SHOP_STYLES up have shop-front neon.
 const float FACADE_STYLE_STRIDE = 4000.0;
@@ -58,15 +54,7 @@ const float FLOOR_HEIGHT = 3.0;
 // width of a shop sign above the ground floor
 const float SHOP_SIGN_WIDTH = 9.9;
 
-// uv.y of ground layers (see `GROUND_UV`, `CROP_ROWS_UV` and `MOWING_STRIPES_UV` in Rust)
-const float GROUND_LAYER_BELOW = -1.1;
-const float FARMLAND_ABOVE = -2.5;
-const float CROP_OR_MOWING_BELOW = -1.5;
-// uv.y of the bare ground and of the ground under water (`GROUND_UV` and `BED_UV`); under water
-// uv.x is how deep the water over it is (m)
-const float BARE_GROUND = -1.25;
-const float UNDER_WATER = -1.45;
-// The ground under water: wet, darker by this share; light rippling over it (caustics) in the
+// The ground under water (see `UNDER_WATER` in nature.glsl): wet, darker by this share; light rippling over it (caustics) in the
 // shallows, this bright, fading out by this depth (m), in patterns this big (m).
 const float WET_BED_DARKENING = 0.22;
 const float CAUSTICS = 0.9;
@@ -87,22 +75,6 @@ bool is_style(float style, float code) {
     return style > code - 0.5 && style < code + 0.5;
 }
 
-// How much of the fine detail of the ground shows at this distance.
-float near_ground_detail(float view_distance) {
-    return 1.0 - smoothstep(40.0, 160.0, view_distance);
-}
-
-// Stripes: 1 where fract(position) >= threshold, else 0, averaged over the pixel_width periods a
-// pixel spans, so that they blur into their mean instead of shimmering when a pixel covers much
-// of a stripe. (The width is held above 0.02: the position runs to thousands of periods, where
-// fract keeps ~0.001 of a period.)
-float stripes(float position, float threshold, float pixel_width) {
-    pixel_width = max(pixel_width, 0.02);
-    vec2 ends = vec2(position - 0.5 * pixel_width, position + 0.5 * pixel_width);
-    vec2 fractions = fract(ends);
-    return ((floor(ends.y) - floor(ends.x)) * (1.0 - threshold) + max(fractions.y - threshold, 0.0) - max(fractions.x - threshold, 0.0)) / pixel_width;
-}
-
 // Light focused by the ripples on the water onto the ground under it: bright where two layers of
 // drifting noise cross, 0..1 (fading to its mean where a pixel, `footprint` wide, covers much of
 // a pattern).
@@ -120,32 +92,6 @@ vec3 neon_color(float pick) {
     if (pick < 0.70) return vec3(0.66, 0.30, 1.0);   // violet
     if (pick < 0.85) return vec3(1.0, 0.55, 0.12);   // sunset orange
     return vec3(0.35, 1.0, 0.55);                    // mint
-}
-
-// A tree crown in the colours of the season. `kind`: see CROWN_*; `seed`: 0..1, the tree's own.
-vec3 foliage_color(vec3 color, float kind, float seed) {
-    float luminance = dot(color, LUMA);
-    if (kind > CROWN_BIRCH + 0.5) {
-        // evergreens darken and dull a little in winter
-        return mix(color, vec3(luminance) * vec3(0.9, 1.04, 0.95), 0.3 * foliage.y) * (1.0 - 0.1 * foliage.y);
-    }
-    // each tree keeps a calendar of its own: some turn and drop their leaves before others
-    float turned = clamp((foliage.x - seed * 0.45) / 0.55, 0.0, 1.0);
-    float bare = clamp((foliage.y - seed * 0.3) / 0.7, 0.0, 1.0);
-    // late spring: fresh lime green
-    color = mix(color, color * vec3(1.0, 1.22, 0.78) + vec3(0.02, 0.04, 0.0), foliage.w * 0.8);
-    // fruit trees in blossom, pink or white
-    if (kind < CROWN_BROADLEAF + 0.5 && seed > 0.86) {
-        vec3 blossom = fract(seed * 37.0) < 0.6 ? vec3(1.0, 0.62, 0.82) : vec3(1.0, 0.95, 0.97);
-        color = mix(color, blossom * (luminance * 2.4 + 0.1), foliage.z);
-    }
-    // autumn: gold, orange, red or rust (birches and poplars go gold)
-    float pick = fract(seed * 13.7);
-    vec3 autumn = kind > CROWN_BROADLEAF + 0.5 ? vec3(1.0, 0.80, 0.25)
-           : (pick < 0.35 ? vec3(1.0, 0.70, 0.16) : (pick < 0.65 ? vec3(1.0, 0.44, 0.12) : (pick < 0.87 ? vec3(0.92, 0.20, 0.14) : vec3(0.72, 0.42, 0.22))));
-    color = mix(color, autumn * (luminance * 1.9 + 0.04), turned);
-    // bare branches: a grey-violet haze of twigs
-    return mix(color, vec3(0.50, 0.42, 0.46) * (luminance * 1.4 + 0.08), bare);
 }
 
 void main() {
@@ -205,46 +151,17 @@ void main() {
     }
 #endif
 
-    // the seasons: tree crowns, grass and fields change colour through the year
+    // the seasons and the ground covers: tree crowns, grass and fields change colour through the
+    // year, and each kind of ground has a pattern of its own (see nature.glsl)
     bool is_ground = v_uv.y < GROUND_LAYER_BELOW && !self_lit && !is_road && !is_water;
     if (is_leaf) {
         color = foliage_color(color, floor(v_uv.x), fract(v_uv.x));
     } else if (is_ground) {
-        float luminance = dot(color, LUMA);
-        if (v_uv.y < CROP_OR_MOWING_BELOW && v_uv.y > FARMLAND_ABOVE) {
-            // farmland (lit like the summer crop); each field (its rows' direction, uv.x) a little different
-            color = mix(color, farmland.rgb * (0.9 + 0.2 * fract(v_uv.x * 7.31)) * (luminance / 0.65), farmland.w);
-        } else {
-            color = mix(color, vec3(luminance) * grass.rgb, smoothstep(0.01, 0.07, color.g - max(color.r, color.b)) * grass.w);
-        }
-    }
-
-    // ground layers: large-scale tone variation, crop rows and mowing stripes. Patterns fade to
-    // their average once a pixel covers a good part of a period (they would shimmer from afar).
-    if (is_ground) {
-        float tone_noise = mix(0.5, hash(floor(ground_position / 23.0)), 1.0 - smoothstep(4.0, 11.0, pixel_footprint)) * 0.5
-                         + mix(0.5, hash(floor(ground_position / 61.0) + 7.0), 1.0 - smoothstep(10.0, 30.0, pixel_footprint)) * 0.5;
-        color *= 0.9 + 0.2 * tone_noise;
-        if (v_uv.y < CROP_OR_MOWING_BELOW) {
-            vec2 row_direction = vec2(cos(v_uv.x), sin(v_uv.x));
-            float across_rows = dot(ground_position, row_direction);
-#ifdef HAS_DERIVATIVES
-            float across_rows_per_pixel = fwidth(across_rows);
-#else
-            float across_rows_per_pixel = pixel_footprint;
-#endif
-            if (v_uv.y < FARMLAND_ABOVE) {
-                // mowing stripes
-                color *= mix(0.965, 0.93 + 0.07 * stripes(across_rows / 6.0, 0.5, across_rows_per_pixel / 6.0), 1.0 - smoothstep(1.0, 3.0, pixel_footprint));
-            } else {
-                // crop rows
-                color *= mix(1.0, 0.86 + 0.14 * stripes(across_rows / 1.6, 0.45, across_rows_per_pixel / 1.6), near_ground_detail(view_distance) * (1.0 - smoothstep(0.3, 0.8, pixel_footprint)));
-            }
-        }
+        color = ground_color(color, v_uv, ground_position, pixel_footprint, view_distance, view_direction, sun_direction);
     }
 
     // the ground under water (from the shore, where it turns wet, out)
-    float submerged = v_uv.y < BARE_GROUND && v_uv.y > CROP_OR_MOWING_BELOW ? clamp((BARE_GROUND - v_uv.y) / (BARE_GROUND - UNDER_WATER), 0.0, 1.0) : 0.0;
+    float submerged = v_uv.y < BARE_GROUND && v_uv.y > GROUND_COVERS_BELOW ? clamp((BARE_GROUND - v_uv.y) / (BARE_GROUND - UNDER_WATER), 0.0, 1.0) : 0.0;
 
     // snow lies on what faces up (crowns catch it on their slopes): in patches while it is thin,
     // cleared from the streets to grey slush at the sides; not on vehicles (surface.z), nor under water

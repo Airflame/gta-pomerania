@@ -166,6 +166,7 @@ pub fn build(data: &MapData, sea_triangles: &[[Vec2; 3]], renderer: &Renderer) -
     let interiors = areas.interiors;
     let building_count = areas.building_count;
     let mut tree_count = areas.tree_count;
+    let plant_count = areas.plant_count;
     // Map: the sea, areas by layer, then the buildings on top
     let mut ground = areas.ground;
     ground.sort_by(|first, second| first.0.total_cmp(&second.0));
@@ -175,7 +176,8 @@ pub fn build(data: &MapData, sea_triangles: &[[Vec2; 3]], renderer: &Renderer) -
         .chain(ground.into_iter().map(|(_, triangle, color)| (triangle, map_area_color(color))));
     let map = Map2D { triangles: map_area_triangles.chain(areas.map.triangles).collect(), lines: map_lines, outlines: areas.map.outlines };
 
-    tree_count += areas::single_trees(&mut chunks, data, &site, &hints);
+    tree_count += vegetation::single_trees(&mut chunks, data, &site, &hints);
+    tree_count += vegetation::tree_rows(&mut chunks, data, &site);
 
     // street furniture, walls, piers, masts, boats, beach umbrellas
     let mut prop_count = props::build(&mut chunks, data, roads, &mut walls, &hints.park);
@@ -225,10 +227,11 @@ pub fn build(data: &MapData, sea_triangles: &[[Vec2; 3]], renderer: &Renderer) -
     parallel::drop_later((chunks, pieces));
 
     let stats = format!(
-        "{} buildings, {} road ways, {} trees, {} props, {} chunks, {:.1}M vertices, {} graph nodes, {} raised lines",
+        "{} buildings, {} road ways, {} trees, {} plants, {} props, {} chunks, {:.1}M vertices, {} graph nodes, {} raised lines",
         building_count,
         road_count,
         tree_count,
+        plant_count,
         prop_count,
         opaque_meshes.len(),
         vertex_count as f32 / 1e6,

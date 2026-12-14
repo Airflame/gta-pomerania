@@ -27,8 +27,8 @@ pub(super) fn disc(mesh: &mut MeshBuilder, centre: Vec2, radius: f32, height_at:
 }
 
 /// A triangle of a ground layer cut along the terrain's triangles (see `terrain::conform`), each
-/// corner at `height_at`, so that it lies exactly on the ground.
-pub(super) fn conformed(mesh: &mut MeshBuilder, triangle: [Vec2; 3], height_at: &dyn Fn(Vec2) -> f32, color: [u8; 3], material: u8, uv: [f32; 2]) {
+/// corner at `height_at`, so that it lies exactly on the ground, with the uv `uv_at` it.
+pub(super) fn conformed(mesh: &mut MeshBuilder, triangle: [Vec2; 3], height_at: &dyn Fn(Vec2) -> f32, color: [u8; 3], material: u8, uv_at: &dyn Fn(Vec2) -> [f32; 2]) {
     /// The pieces share their corners, keyed to the millimetre.
     const KEY_SCALE: f32 = 1000.0;
     thread_local! {
@@ -41,7 +41,7 @@ pub(super) fn conformed(mesh: &mut MeshBuilder, triangle: [Vec2; 3], height_at: 
             piece_indices.clear();
             for corner in piece {
                 let key = ((corner.x * KEY_SCALE).round() as i32, (corner.y * KEY_SCALE).round() as i32);
-                let index = *corners.entry(key).or_insert_with(|| mesh.vertex_with_material(to_3d(*corner, height_at(*corner)), color, material, uv));
+                let index = *corners.entry(key).or_insert_with(|| mesh.vertex_with_material(to_3d(*corner, height_at(*corner)), color, material, uv_at(*corner)));
                 if piece_indices.last() != Some(&index) && piece_indices.first() != Some(&index) {
                     piece_indices.push(index);
                 }
@@ -127,8 +127,8 @@ pub(super) fn ribbon(chunks: &mut Chunks, points: &[Vec2], profile: &Profile, ha
         let (start_left, end_left, start_right, end_right) = (start - offsets[index], end - offsets[index + 1], start + offsets[index], end + offsets[index + 1]);
         if let Some(ground_offsets) = profile.ground_offsets(index) {
             let height_at = height_beside_segment(start, end, ground_offsets, lift);
-            conformed(mesh, [start_left, end_left, end_right], &height_at, color, material, GROUND_UV);
-            conformed(mesh, [start_left, end_right, start_right], &height_at, color, material, GROUND_UV);
+            conformed(mesh, [start_left, end_left, end_right], &height_at, color, material, &|_| GROUND_UV);
+            conformed(mesh, [start_left, end_right, start_right], &height_at, color, material, &|_| GROUND_UV);
             continue;
         }
         let pieces = (start.distance(end) / RAISED_PIECE_LENGTH).ceil().max(1.0) as usize;
@@ -157,7 +157,7 @@ pub(super) fn ribbon(chunks: &mut Chunks, points: &[Vec2], profile: &Profile, ha
                         let ring: Vec<Vec2> =
                             (0..CAP_SIDES).map(|side| points[index] + Vec2::from_angle(side as f32 / CAP_SIDES as f32 * std::f32::consts::TAU) * half_width).collect();
                         for side in 0..CAP_SIDES {
-                            conformed(mesh, [points[index], ring[side], ring[(side + 1) % CAP_SIDES]], &height_at, color, material, GROUND_UV);
+                            conformed(mesh, [points[index], ring[side], ring[(side + 1) % CAP_SIDES]], &height_at, color, material, &|_| GROUND_UV);
                         }
                     }
                     None => disc(mesh, points[index], half_width, |point| profile.height_at(points, segment, fraction, point) + lift, color, material),
@@ -314,8 +314,8 @@ pub(super) fn dashed(chunks: &mut Chunks, points: &[Vec2], profile: &Profile, pa
                         let height_at = |point: Vec2| height(point) + dash_offset;
                         let (start_left, end_left) = (edge_point(start, MARKING_HALF_WIDTH), edge_point(end, MARKING_HALF_WIDTH));
                         let flat = |point: Vec3| Vec2::new(point.x, point.z);
-                        conformed(mesh, [flat(start_right), flat(end_right), flat(end_left)], &height_at, color, material, GROUND_UV);
-                        conformed(mesh, [flat(start_right), flat(end_left), flat(start_left)], &height_at, color, material, GROUND_UV);
+                        conformed(mesh, [flat(start_right), flat(end_right), flat(end_left)], &height_at, color, material, &|_| GROUND_UV);
+                        conformed(mesh, [flat(start_right), flat(end_left), flat(start_left)], &height_at, color, material, &|_| GROUND_UV);
                     }
                     _ => ground_quad(mesh, [start_right, end_right, edge_point(end, MARKING_HALF_WIDTH), edge_point(start, MARKING_HALF_WIDTH)], color, material),
                 }
