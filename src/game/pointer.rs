@@ -1,6 +1,6 @@
-//! The mouse pointer: caught on foot (hidden and held in the window, so that moving the mouse
-//! turns the player and looks up and down, as in first-person games), and let go for the map,
-//! the pause menu, in a vehicle and while another window has the focus.
+//! The mouse pointer: caught while playing (hidden and held in the window, so that moving the
+//! mouse turns the player on foot, or the camera round a vehicle, and looks up and down), and let
+//! go for the map, the pause menu and while another window has the focus.
 
 use macroquad::input::utils::{register_input_subscriber, repeat_all_miniquad_input};
 use macroquad::miniquad::EventHandler;

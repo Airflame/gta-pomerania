@@ -4,7 +4,7 @@
 //! - `controls`: the keys and the mouse, the clock and the settings
 //! - `on_foot`: the player on foot, getting in and out of vehicles
 //! - `person`: how a person looks and moves, and their jointed model
-//! - `pointer`: catching the mouse pointer for looking around on foot
+//! - `pointer`: catching the mouse pointer for looking around
 //! - `vehicles`: the physics of the player's and the parked vehicles, collisions between them,
 //!   the tractor beam, spawning
 //! - `traffic`: AI traffic around the player
@@ -262,9 +262,9 @@ impl Game {
                 menu::Action::None => {}
             }
             self.apply_settings();
-            // on foot the mouse looks around, unless the map or the menu needs the pointer (no
-            // camera jump when it is caught or let go)
-            if self.pointer.update(self.on_foot.is_some() && !self.show_map && !self.menu.open) {
+            // the mouse looks around, unless the map or the menu needs the pointer (no camera
+            // jump when it is caught or let go)
+            if self.pointer.update(!self.show_map && !self.menu.open) {
                 self.last_mouse = Vec2::from(mouse_position());
             }
             let dt = if paused { 0.0 } else { dt };

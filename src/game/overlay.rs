@@ -75,7 +75,7 @@ const HELP: [&str; 29] = [
     "A / D           steer",
     "Space           handbrake",
     "F / Enter       get in / out of a car (take any car)",
-    "V / C           camera mode     mouse drag: look around",
+    "V / C           camera mode     mouse: look around",
     "Mouse wheel     camera distance",
     "ON FOOT",
     "W / S, A / D    walk forward / back, step left / right",

@@ -86,9 +86,9 @@ stay at ground level, the line above is raised over them and the passage under i
 | Space | handbrake (drift) |
 | F / Enter | get in / out of a car; you can take any car, including traffic |
 | V / C | camera mode: chase / far / bonnet / top-down (on foot: over the shoulder / far / first person / top-down) |
-| Mouse drag, wheel | look around, camera distance |
+| Mouse, wheel | look around the car (the camera swings back behind it when the mouse stands still), camera distance |
 | M | full map of Koszalin with street names (wheel: zoom, drag: pan) |
-| Esc | pause menu: resume, settings (render distance, mouse look speed, season, weather; saved to `settings.json`), quit |
+| Esc | pause menu: resume, settings (render distance, mouse sensitivity, season, weather; saved to `settings.json`), quit |
 | N | spawn a car in front of you |
 | J | spawn a plane in front of you |
 | R | put the car back on the nearest road |
@@ -109,7 +109,7 @@ you and looks up and down. It is let go for the map, the pause menu and when ano
 | W / S or ↑ / ↓ | walk forward / back |
 | A / D or ← / → | step left / right |
 | Shift | sprint |
-| Mouse | turn and look up and down (the speed is in the settings) |
+| Mouse | turn and look up and down (the sensitivity is in the settings) |
 | Middle mouse button (hold) | look around without turning; let go and the view swings back |
 
 ### Flying

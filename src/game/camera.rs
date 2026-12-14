@@ -50,11 +50,13 @@ pub struct Camera {
     pub zoom: f32,
     /// where the followed vehicle was last frame (the eye moves with aircraft before smoothing)
     followed: Vec3,
+    /// how long the mouse has not turned the camera round a vehicle, s
+    pub mouse_still: f32,
 }
 
 impl Camera {
     pub fn new(mode: CameraMode, pitch: Option<f32>, zoom: f32) -> Camera {
-        Camera { yaw: 0.0, orbit: 0.0, pitch: pitch.unwrap_or(DEFAULT_PITCH), mode, eye: Vec3::ZERO, zoom, followed: Vec3::ZERO }
+        Camera { yaw: 0.0, orbit: 0.0, pitch: pitch.unwrap_or(DEFAULT_PITCH), mode, eye: Vec3::ZERO, zoom, followed: Vec3::ZERO, mouse_still: 0.0 }
     }
 }
 

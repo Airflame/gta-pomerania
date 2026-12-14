@@ -1,4 +1,4 @@
-//! The pause menu (Esc): Resume, Settings (render distance, mouse look speed, season, weather), Quit; and the spawn
+//! The pause menu (Esc): Resume, Settings (render distance, mouse sensitivity, season, weather), Quit; and the spawn
 //! menus, which pick a car (N) or an aircraft (J) to appear in front of the player.
 //! Works with the keyboard (arrows or W / S, Enter, Left / Right, Esc) and the mouse.
 
@@ -69,9 +69,10 @@ const RESUME_ROW: usize = 0;
 const SETTINGS_ROW: usize = 1;
 const QUIT_ROW: usize = 2;
 /// The rows of the settings page with a value to change (Back follows them).
-const SETTINGS: [&str; 4] = ["Render distance", "Mouse look speed", "Season", "Weather"];
+const SETTINGS: [&str; 4] = ["Render distance", "Mouse sensitivity", "Season", "Weather"];
 const RENDER_DISTANCE_ROW: usize = 0;
-const MOUSE_LOOK_ROW: usize = 1;
+/// (a slider, the others step through choices)
+const MOUSE_SENSITIVITY_ROW: usize = 1;
 const SEASON_ROW: usize = 2;
 /// The number keys pick a vehicle in a spawn menu straight away.
 const NUMBER_KEYS: [KeyCode; 9] = [KeyCode::Key1, KeyCode::Key2, KeyCode::Key3, KeyCode::Key4, KeyCode::Key5, KeyCode::Key6, KeyCode::Key7, KeyCode::Key8, KeyCode::Key9];
@@ -89,6 +90,16 @@ const ROW_GAP: f32 = 8.0;
 /// width of the value column of a settings row ("< 1100 m >"), this far in from the right end
 const VALUE_WIDTH: f32 = 240.0;
 const VALUE_INSET: f32 = 16.0;
+/// The slider in the value column: the percentage takes this much room at its right end, and the
+/// track leaves this much room on either side; the track's thickness, and the knob's radius and
+/// the share of it its bright core takes. The part of the track below the knob is drawn in the
+/// value's colour, the rest in this share of its alpha.
+const SLIDER_TEXT_WIDTH: f32 = 84.0;
+const SLIDER_MARGIN: f32 = 14.0;
+const SLIDER_THICKNESS: f32 = 3.0;
+const KNOB_RADIUS: f32 = 8.0;
+const KNOB_CORE_SHARE: f32 = 0.45;
+const UNFILLED_TRACK_ALPHA: f32 = 0.3;
 /// Labels with a value start this far into their row.
 const LABEL_INSET: f32 = 18.0;
 
@@ -121,6 +132,8 @@ pub struct Menu {
     picked: [usize; 2],
     /// the mouse picks a row only when it moves (so it does not fight the keyboard)
     last_mouse: Vec2,
+    /// the mouse sensitivity slider is held with the mouse (it is saved when let go)
+    sliding: bool,
 }
 
 /// Was any of the `keys` pressed this frame?
@@ -128,14 +141,31 @@ fn pressed(keys: &[KeyCode]) -> bool {
     keys.iter().any(|key| is_key_pressed(*key))
 }
 
+/// Left side of the value column of a row.
+fn value_left(row: Rect) -> f32 {
+    row.right() - VALUE_INSET - VALUE_WIDTH
+}
+
 /// Middle of the value column of a row.
 fn value_centre(row: Rect) -> f32 {
     row.right() - VALUE_INSET - VALUE_WIDTH * 0.5
 }
 
+/// The ends of the slider's track in the value column of a row (x, in pixels).
+fn slider_track(row: Rect) -> (f32, f32) {
+    let left = value_left(row) + SLIDER_MARGIN;
+    (left, value_left(row) + VALUE_WIDTH - SLIDER_TEXT_WIDTH - SLIDER_MARGIN)
+}
+
+/// Where along the slider of a row (0..1) the pointer at `x` is.
+fn slider_at(row: Rect, x: f32) -> f32 {
+    let (left, right) = slider_track(row);
+    ((x - left) / (right - left)).clamp(0.0, 1.0)
+}
+
 impl Menu {
     pub fn new() -> Menu {
-        Menu { open: false, page: Page::Main, selected: 0, picked: [0; 2], last_mouse: Vec2::ZERO }
+        Menu { open: false, page: Page::Main, selected: 0, picked: [0; 2], last_mouse: Vec2::ZERO, sliding: false }
     }
 
     /// Opens the menu on its main page, or on the settings page.
@@ -186,6 +216,15 @@ impl Menu {
         let mouse = Vec2::from(mouse_position());
         let moved = mouse != self.last_mouse;
         self.last_mouse = mouse;
+        // the slider follows the held mouse wherever it goes, until let go (or the menu closes)
+        if self.sliding {
+            if self.open && is_mouse_button_down(MouseButton::Left) {
+                settings.set_sensitivity_slider(slider_at(self.row_rect(MOUSE_SENSITIVITY_ROW), mouse.x));
+                return Action::None;
+            }
+            self.sliding = false;
+            settings.save();
+        }
         if !self.open {
             if is_key_pressed(KeyCode::Escape) {
                 self.open_at(false);
@@ -231,12 +270,23 @@ impl Menu {
             }
             (Page::Main, SETTINGS_ROW) if activate => self.show(Page::Settings, 0),
             (Page::Main, QUIT_ROW) if activate => return Action::Quit,
+            (Page::Settings, MOUSE_SENSITIVITY_ROW) => {
+                // a click on the slider takes hold of it there; the arrows move it a step
+                let row_rect = self.row_rect(MOUSE_SENSITIVITY_ROW);
+                if clicked && mouse.x > value_left(row_rect) {
+                    self.sliding = true;
+                    settings.set_sensitivity_slider(slider_at(row_rect, mouse.x));
+                } else if step != 0 {
+                    settings.step_mouse_sensitivity(step);
+                    settings.save();
+                }
+            }
             (Page::Settings, row) if row < SETTINGS.len() && (activate || step != 0) => {
                 // the arrows around the value step down or up; the rest of the row (and Enter)
                 // steps up, going round at the end
                 let (step, wrap) = if clicked {
                     let row_rect = self.row_rect(row);
-                    if mouse.x > row_rect.right() - VALUE_INSET - VALUE_WIDTH { (if mouse.x < value_centre(row_rect) { -1 } else { 1 }, false) } else { (1, true) }
+                    if mouse.x > value_left(row_rect) { (if mouse.x < value_centre(row_rect) { -1 } else { 1 }, false) } else { (1, true) }
                 } else if step != 0 {
                     (step, false)
                 } else {
@@ -244,7 +294,6 @@ impl Menu {
                 };
                 match row {
                     RENDER_DISTANCE_ROW => settings.step_distance(step, wrap),
-                    MOUSE_LOOK_ROW => settings.step_mouse_look(step, wrap),
                     SEASON_ROW => settings.step_season(step, wrap),
                     _ => settings.step_weather(step, wrap),
                 }
@@ -263,7 +312,7 @@ impl Menu {
             Page::Main => (MAIN_ROWS[row], None),
             Page::Settings => match row {
                 RENDER_DISTANCE_ROW => (SETTINGS[row], Some(format!("<  {:.0} m  >", settings.render_distance))),
-                MOUSE_LOOK_ROW => (SETTINGS[row], Some(format!("<  {:.0} %  >", settings.mouse_look * PERCENT))),
+                MOUSE_SENSITIVITY_ROW => (SETTINGS[row], Some(format!("{:.0} %", settings.mouse_sensitivity * PERCENT))),
                 SEASON_ROW => (SETTINGS[row], Some(format!("<  {}  >", settings.season.map_or("Auto", |season| season.name())))),
                 _ if row < SETTINGS.len() => (SETTINGS[row], Some(format!("<  {}  >", settings.weather.map_or("Auto", |weather| weather.name())))),
                 _ => ("Back", None),
@@ -311,8 +360,15 @@ impl Menu {
                         _ => label.to_string(),
                     };
                     hud.neon(&label, row_rect.x + LABEL_INSET, baseline, ROW_TEXT_SIZE, color);
+                    let value_color = if selected { PINK } else { LAVENDER };
                     let width = hud.measure(&value, ROW_TEXT_SIZE);
-                    hud.neon(&value, value_centre(row_rect) - width * 0.5, baseline, ROW_TEXT_SIZE, if selected { PINK } else { LAVENDER });
+                    if self.page == Page::Settings && row == MOUSE_SENSITIVITY_ROW {
+                        draw_slider(row_rect, settings.sensitivity_slider(), value_color);
+                        let text_centre = value_left(row_rect) + VALUE_WIDTH - SLIDER_TEXT_WIDTH * 0.5;
+                        hud.neon(&value, text_centre - width * 0.5, baseline, ROW_TEXT_SIZE, value_color);
+                    } else {
+                        hud.neon(&value, value_centre(row_rect) - width * 0.5, baseline, ROW_TEXT_SIZE, value_color);
+                    }
                 }
                 None => {
                     let width = hud.measure(label, ROW_TEXT_SIZE);
@@ -329,4 +385,15 @@ impl Menu {
         let width = hud.measure(&hint, HINT_SIZE);
         hud.text(&hint, menu_box.x + (menu_box.w - width) * 0.5, menu_box.bottom() - HINT_BASELINE, HINT_SIZE, HINT_COLOR);
     }
+}
+
+/// The slider in the value column of a row, with its knob at `share` (0..1) of the way along.
+fn draw_slider(row: Rect, share: f32, color: Color) {
+    let (left, right) = slider_track(row);
+    let y = row.y + row.h * 0.5;
+    let knob = left + (right - left) * share;
+    draw_line(left, y, right, y, SLIDER_THICKNESS, Color { a: color.a * UNFILLED_TRACK_ALPHA, ..color });
+    draw_line(left, y, knob, y, SLIDER_THICKNESS, color);
+    draw_circle(knob, y, KNOB_RADIUS, color);
+    draw_circle(knob, y, KNOB_RADIUS * KNOB_CORE_SHARE, WHITE);
 }

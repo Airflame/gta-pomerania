@@ -55,14 +55,13 @@ const MAX_MAP_ZOOM: f32 = 48.0;
 const CAMERA_ZOOM_STEP: f32 = 0.88;
 const MIN_CAMERA_ZOOM: f32 = 0.4;
 const MAX_CAMERA_ZOOM: f32 = 4.0;
-/// Dragging turns the camera round by this many radians per pixel and pitches it by this many;
-/// let go, it swings back behind the player at this rate (1/s).
-const ORBIT_PER_PIXEL: f32 = 0.006;
-const PITCH_PER_PIXEL: f32 = 0.004;
-const ORBIT_RETURN_RATE: f32 = 1.5;
-/// On foot, moving the caught mouse turns the player and looks up and down by this many radians
-/// per pixel (times the mouse look speed of the settings).
+/// Moving the caught mouse turns by this many radians per pixel (times the mouse sensitivity of
+/// the settings): the player and the view up and down on foot, the camera round a vehicle.
 const LOOK_PER_PIXEL: f32 = 0.0012;
+/// The camera swings back behind the player at this rate (1/s): on foot when the middle button
+/// is let go, in a vehicle once the mouse has stood still this long (s).
+const ORBIT_RETURN_RATE: f32 = 1.5;
+const ORBIT_RETURN_DELAY: f32 = 1.5;
 
 impl Game {
     /// Map, help, camera mode, getting in and out, weather, season, teleports.
@@ -180,8 +179,9 @@ impl Game {
     }
 
     /// Mouse: on foot it turns the player and looks up and down (held middle button: looks around
-    /// them); behind a vehicle a drag turns the camera round it; the wheel sets the camera's
-    /// distance. On the map it pans and zooms.
+    /// them); in a vehicle it turns the camera round it and up and down, and the camera swings
+    /// back behind it when the mouse stands still; the wheel sets the camera's distance. On the
+    /// map it pans and zooms.
     pub(super) fn handle_mouse(&mut self, dt: f32) {
         let mouse = Vec2::from(mouse_position());
         let moved = mouse - self.last_mouse;
@@ -198,8 +198,8 @@ impl Game {
             if wheel != 0.0 {
                 self.camera.zoom = (self.camera.zoom * if wheel > 0.0 { CAMERA_ZOOM_STEP } else { 1.0 / CAMERA_ZOOM_STEP }).clamp(MIN_CAMERA_ZOOM, MAX_CAMERA_ZOOM);
             }
+            let turn = moved * LOOK_PER_PIXEL * self.settings.mouse_sensitivity;
             if let Some(person) = self.on_foot.as_mut() {
-                let turn = moved * LOOK_PER_PIXEL * self.settings.mouse_look;
                 let free_look = is_mouse_button_down(MouseButton::Middle);
                 if free_look {
                     self.camera.orbit += turn.x;
@@ -212,11 +212,15 @@ impl Game {
                 if free_look || self.pointer.caught {
                     self.camera.pitch = (self.camera.pitch + turn.y).clamp(ON_FOOT_MIN_PITCH, ON_FOOT_MAX_PITCH);
                 }
-            } else if is_mouse_button_down(MouseButton::Right) || is_mouse_button_down(MouseButton::Left) {
-                self.camera.orbit += moved.x * ORBIT_PER_PIXEL;
-                self.camera.pitch = (self.camera.pitch + moved.y * PITCH_PER_PIXEL).clamp(MIN_PITCH, MAX_PITCH);
+            } else if self.pointer.caught && moved != Vec2::ZERO {
+                self.camera.orbit = (self.camera.orbit + turn.x).rem_euclid(TAU);
+                self.camera.pitch = (self.camera.pitch + turn.y).clamp(MIN_PITCH, MAX_PITCH);
+                self.camera.mouse_still = 0.0;
             } else {
-                self.camera.orbit = lerp_angle(self.camera.orbit, 0.0, (ORBIT_RETURN_RATE * dt).min(1.0));
+                self.camera.mouse_still += dt;
+                if self.camera.mouse_still > ORBIT_RETURN_DELAY {
+                    self.camera.orbit = lerp_angle(self.camera.orbit, 0.0, (ORBIT_RETURN_RATE * dt).min(1.0));
+                }
             }
         }
     }
