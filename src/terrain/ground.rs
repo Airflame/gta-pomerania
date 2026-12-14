@@ -1,9 +1,9 @@
-//! The ground mesh: the full grid in chunks around the city, coarser cells beyond. Under the
-//! lakes and the sea it follows their beds, in sand or silt.
+//! The ground mesh: the full grid around the player, a region at a time (see
+//! `world::streaming`), and coarser cells everywhere else. Under the lakes and the sea it follows
+//! their beds, in sand or silt.
 
 use super::{bed, in_sea, water_depth, CELL_SIZE, TERRAIN};
-use crate::parallel;
-use crate::render::{shade, GpuMesh, MeshBuilder, Renderer, MATERIAL_TINT};
+use crate::render::{shade, MeshBuilder, MATERIAL_TINT};
 use macroquad::math::{Vec2, Vec3};
 
 /// The ground mesh lies this far below `height` (or the bed), so that the draped layers above
@@ -20,92 +20,59 @@ pub const GROUND_UV: [f32; 2] = [0.0, -1.25];
 /// and the bare ground's `GROUND_UV` the shore turns wet (see `scene.frag`).
 const BED_UV: f32 = -1.45;
 
-/// The detailed ground is built in chunks of this many cells across.
-const CHUNK_CELLS: usize = 16;
-/// The coarse ground's cells are this many grid cells across, in blocks of this many cells.
+/// The detailed ground is built in patches of this many cells across.
+const PATCH_CELLS: usize = 16;
+/// The coarse ground's cells are this many grid cells across.
 const COARSE_CELLS: usize = 8;
 /// Skirts hang this far down from the edges of the ground patches, m.
 const SKIRT_DEPTH: f32 = 6.0;
 
-/// The ground: the full grid (20 m) over `detail_low..detail_high` in chunks, and coarser cells
-/// (160 m) around it reaching `reach` metres further, where heights continue from the grid's edge.
-pub fn ground_meshes(renderer: &Renderer, detail_low: Vec2, detail_high: Vec2, reach: f32) -> Vec<GpuMesh> {
-    let (origin, grid_columns, grid_rows) = match TERRAIN.get() {
-        Some(terrain) => (terrain.origin, terrain.columns, terrain.rows),
-        None => (Vec2::ZERO, 0, 0),
-    };
-    // detailed region in whole chunks, inside the grid
-    let chunk_size = CELL_SIZE * CHUNK_CELLS as f32;
-    let detail_low_snapped = ((detail_low - origin) / chunk_size).floor() * chunk_size + origin;
-    let detail_high_snapped = ((detail_high - origin) / chunk_size).ceil() * chunk_size + origin;
-    let grid_end = origin + Vec2::new((grid_columns.max(1) - 1) as f32, (grid_rows.max(1) - 1) as f32) * CELL_SIZE;
-    let (detail_low_snapped, detail_high_snapped) =
-        if grid_columns > 0 { (detail_low_snapped.max(origin), detail_high_snapped.min(grid_end)) } else { (Vec2::ZERO, Vec2::ZERO) };
-    // the meshes are built on all cores and uploaded in order
-    let mut meshes = Vec::new();
-    let mut detail_cells = Vec2::ZERO;
-    if detail_high_snapped.x > detail_low_snapped.x && detail_high_snapped.y > detail_low_snapped.y {
-        detail_cells = ((detail_high_snapped - detail_low_snapped) / CELL_SIZE).round();
-        let (columns, rows) = (detail_cells.x as usize, detail_cells.y as usize);
-        let chunk_corners: Vec<(usize, usize)> =
-            (0..rows).step_by(CHUNK_CELLS).flat_map(|first_row| (0..columns).step_by(CHUNK_CELLS).map(move |first_column| (first_column, first_row))).collect();
-        meshes.extend(parallel::map(&chunk_corners, |&(first_column, first_row)| {
+/// The corners of the terrain grid, if the elevation file is loaded.
+pub fn grid_bounds() -> Option<(Vec2, Vec2)> {
+    let terrain = TERRAIN.get()?;
+    let end = terrain.origin + Vec2::new((terrain.columns.max(1) - 1) as f32, (terrain.rows.max(1) - 1) as f32) * CELL_SIZE;
+    Some((terrain.origin, end))
+}
+
+/// The full grid (20 m cells) over the box `low`..`high` (a region, whose corners lie on grid
+/// lines), in patches, with skirts hanging from the box's edges to hide the cracks against the
+/// coarse ground beside it. Empty unless the box lies on the grid.
+pub fn detailed_ground(low: Vec2, high: Vec2) -> Vec<MeshBuilder> {
+    let Some((grid_low, grid_high)) = grid_bounds() else { return Vec::new() };
+    if low.cmplt(grid_low).any() || high.cmpgt(grid_high).any() {
+        return Vec::new();
+    }
+    let cells = ((high - low) / CELL_SIZE).round();
+    let (columns, rows) = (cells.x as usize, cells.y as usize);
+    let mut patches = Vec::new();
+    for first_row in (0..rows).step_by(PATCH_CELLS) {
+        for first_column in (0..columns).step_by(PATCH_CELLS) {
             let mut mesh = MeshBuilder::new();
-            let (chunk_columns, chunk_rows) = ((columns - first_column).min(CHUNK_CELLS), (rows - first_row).min(CHUNK_CELLS));
-            let corner = detail_low_snapped + Vec2::new(first_column as f32, first_row as f32) * CELL_SIZE;
-            // skirts on the edges of the detailed region (towards the coarse cells)
-            let skirts = [first_row == 0, first_column + chunk_columns == columns, first_row + chunk_rows == rows, first_column == 0];
-            ground_patch(&mut mesh, corner, chunk_columns, chunk_rows, CELL_SIZE, skirts);
-            mesh
-        }));
+            let (patch_columns, patch_rows) = ((columns - first_column).min(PATCH_CELLS), (rows - first_row).min(PATCH_CELLS));
+            let corner = low + Vec2::new(first_column as f32, first_row as f32) * CELL_SIZE;
+            let skirts = [first_row == 0, first_column + patch_columns == columns, first_row + patch_rows == rows, first_column == 0];
+            ground_patch(&mut mesh, corner, patch_columns, patch_rows, CELL_SIZE, skirts);
+            patches.push(mesh);
+        }
     }
-    // coarse surroundings, in blocks of COARSE_CELLS x COARSE_CELLS cells
+    patches
+}
+
+/// Coarse cells (160 m) over the box `low`..`high` (a region), with skirts hanging from all its
+/// edges. Off the grid the heights continue from the grid's edge.
+pub fn coarse_ground(low: Vec2, high: Vec2) -> MeshBuilder {
     let coarse_cell_size = CELL_SIZE * COARSE_CELLS as f32;
-    let block_size = coarse_cell_size * COARSE_CELLS as f32;
-    let (low, high) = if grid_columns > 0 {
-        (origin - Vec2::splat(reach), grid_end + Vec2::splat(reach))
-    } else {
-        (detail_low - Vec2::splat(reach), detail_high + Vec2::splat(reach))
-    };
-    // align the coarse lattice with the detailed region's corner
-    let first_block = detail_low_snapped + ((low - detail_low_snapped) / block_size).floor() * block_size;
-    let in_detail = |point: Vec2| {
-        detail_cells != Vec2::ZERO
-            && point.x >= detail_low_snapped.x - 0.5
-            && point.y >= detail_low_snapped.y - 0.5
-            && point.x <= detail_high_snapped.x + 0.5
-            && point.y <= detail_high_snapped.y + 0.5
-    };
-    let mut blocks = Vec::new();
-    let mut block_z = first_block.y;
-    while block_z < high.y {
-        let mut block_x = first_block.x;
-        while block_x < high.x {
-            blocks.push(Vec2::new(block_x, block_z));
-            block_x += block_size;
+    let cells = ((high - low) / coarse_cell_size).round();
+    let (columns, rows) = (cells.x as usize, cells.y as usize);
+    let mut mesh = MeshBuilder::new();
+    for row in 0..rows {
+        for column in 0..columns {
+            let corner = low + Vec2::new(column as f32, row as f32) * coarse_cell_size;
+            let skirts = [row == 0, column + 1 == columns, row + 1 == rows, column == 0];
+            ground_patch(&mut mesh, corner, 1, 1, coarse_cell_size, skirts);
         }
-        block_z += block_size;
     }
-    meshes.extend(parallel::map(&blocks, |block| {
-        let mut mesh = MeshBuilder::new();
-        for cell in 0..COARSE_CELLS * COARSE_CELLS {
-            let corner = *block + Vec2::new((cell % COARSE_CELLS) as f32, (cell / COARSE_CELLS) as f32) * coarse_cell_size;
-            let centre = corner + Vec2::splat(coarse_cell_size * 0.5);
-            if in_detail(centre) {
-                continue;
-            }
-            // skirts where the cell meets the detailed region (north, east, south, west)
-            let neighbours = [
-                centre - Vec2::new(0.0, coarse_cell_size),
-                centre + Vec2::new(coarse_cell_size, 0.0),
-                centre + Vec2::new(0.0, coarse_cell_size),
-                centre - Vec2::new(coarse_cell_size, 0.0),
-            ];
-            ground_patch(&mut mesh, corner, 1, 1, coarse_cell_size, neighbours.map(in_detail));
-        }
-        mesh
-    }));
-    meshes.iter().filter_map(|mesh| renderer.upload(mesh)).collect()
+    mesh
 }
 
 /// A grid of `columns` x `rows` cells of size `cell_size` from `corner`, split like the height

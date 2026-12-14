@@ -1,14 +1,14 @@
 //! Building the areas (land use, water, buildings) and what grows on them (see `vegetation`), in
 //! parallel parts that are joined in order.
 
-use super::chunks::Chunks;
+use super::chunks::{Chunks, Keep};
 use super::indoor::Interior;
 use super::map2d::Map2D;
-use super::ribbons::conformed;
+use super::ribbons::conformed_in_chunks;
 use super::roads::{RoadKind, Roads};
 use super::style::{area_style, ground_cover, AreaStyle, PARKING_COLOR, WATER_COLOR};
 use super::vegetation::{plant_area, shore_value};
-use crate::geometry::{self, Grid};
+use crate::geometry::{self, Grid, IndexedPolygon};
 use crate::osm::{Area, MapData};
 use crate::parallel;
 use crate::render::{GroundCover, MATERIAL_TINT, MATERIAL_WATER, MATERIAL_WET};
@@ -95,6 +95,15 @@ impl<'a> Site<'a> {
         found
     }
 
+    /// The footprints of the buildings that reach into the box `low`..`high`.
+    pub(super) fn footprints_near(&self, low: Vec2, high: Vec2) -> Vec<&'a [Vec2]> {
+        let mut indices = Vec::new();
+        self.footprint_grid.query(low, high, |index| indices.push(index));
+        indices.sort_unstable();
+        indices.dedup();
+        indices.into_iter().map(|index| self.footprints[index as usize]).collect()
+    }
+
     pub fn in_building(&self, point: Vec2) -> bool {
         let mut found = false;
         self.footprint_grid.query(point, point, |index| found = found || geometry::point_in_polygon(point, self.footprints[index as usize]));
@@ -107,15 +116,18 @@ impl<'a> Site<'a> {
     }
 }
 
-/// Builds all areas on all cores. Returns what they add to the world apart from the meshes,
-/// and the meshes of each part (in area order).
-pub(super) fn area_features(data: &MapData, site: &Site, hints: &landmarks::Hints) -> (AreasPart, Vec<Chunks>) {
-    let lifts = layer_lifts(data);
+/// Builds the areas `indices` (in ascending order) on all cores, keeping the chunks `keep`
+/// covers; `lifts` are the ground layers' sub-layer lifts (see `layer_lifts`). Returns what they
+/// add to the world apart from the meshes, and the meshes of each part (in area order).
+pub(super) fn area_features(data: &MapData, indices: &[u32], lifts: &[f32], site: &Site, hints: &landmarks::Hints, keep: Keep) -> (AreasPart, Vec<Chunks>) {
     let mut areas = AreasPart::default();
     let mut meshes = Vec::new();
-    for mut part in parallel::map_ranges(data.areas.len(), |range| {
-        let mut part = AreasPart::default();
-        range.for_each(|index| area_feature(&mut part, &data.areas[index], lifts[index], site, hints));
+    for mut part in parallel::map_ranges(indices.len(), |range| {
+        let mut part = AreasPart { chunks: Chunks::new(keep), ..AreasPart::default() };
+        range.for_each(|index| {
+            let area = indices[index] as usize;
+            area_feature(&mut part, &data.areas[area], lifts[area], site, hints)
+        });
         part
     }) {
         meshes.push(std::mem::take(&mut part.chunks));
@@ -129,11 +141,28 @@ fn in_area(point: Vec2, area: &Area) -> bool {
     geometry::point_in_polygon(point, &area.outer) && !area.holes.iter().any(|hole| geometry::point_in_polygon(point, hole))
 }
 
+/// An area prepared for many `in_area` tests (see `IndexedPolygon`).
+struct IndexedArea<'a> {
+    outer: IndexedPolygon<'a>,
+    holes: Vec<IndexedPolygon<'a>>,
+}
+
+impl<'a> IndexedArea<'a> {
+    fn new(area: &'a Area) -> IndexedArea<'a> {
+        IndexedArea { outer: IndexedPolygon::new(&area.outer), holes: area.holes.iter().map(|hole| IndexedPolygon::new(hole)).collect() }
+    }
+
+    /// The same as `in_area`.
+    fn contains(&self, point: Vec2) -> bool {
+        self.outer.contains(point) && !self.holes.iter().any(|hole| hole.contains(point))
+    }
+}
+
 /// Do two areas overlap? (corners and edge midpoints of each tested against the other; areas
 /// that only share a border may count as overlapping, which costs nothing)
-fn overlap(first: &Area, second: &Area) -> bool {
-    let probe = |area: &Area, other: &Area| area.outer.windows(2).any(|edge| in_area(edge[0], other) || in_area((edge[0] + edge[1]) * 0.5, other));
-    probe(first, second) || probe(second, first)
+fn overlap(first: &Area, second: &Area, first_indexed: &IndexedArea, second_indexed: &IndexedArea) -> bool {
+    let probe = |area: &Area, other: &IndexedArea| area.outer.windows(2).any(|edge| other.contains(edge[0]) || other.contains((edge[0] + edge[1]) * 0.5));
+    probe(first, second_indexed) || probe(second, first_indexed)
 }
 
 /// Sub-layers of ground layers of one class are this far apart (m), at most this many of them.
@@ -150,7 +179,7 @@ const LAYER_GRID_CELL: f32 = 256.0;
 /// apart to the fog's end, not the fractions of a millimetre that halving steps came down to
 /// (reed beds in a swamp in a marsh by Lubiatowo lake, 0.6 mm under the forest, flickered).
 /// Deeper stacks are rare (two areas in the whole map) and share the top sub-layer.
-fn layer_lifts(data: &MapData) -> Vec<f32> {
+pub(super) fn layer_lifts(data: &MapData) -> Vec<f32> {
     struct Layer {
         area: usize,
         lift: f32,
@@ -171,6 +200,7 @@ fn layer_lifts(data: &MapData) -> Vec<f32> {
         .collect();
     // by height, then largest first (index for ties: the result must not depend on the run)
     layers.sort_by(|first, second| first.lift.total_cmp(&second.lift).then(second.size.total_cmp(&first.size)).then(first.area.cmp(&second.area)));
+    let indexed: Vec<IndexedArea> = parallel::map(&layers, |layer| IndexedArea::new(&data.areas[layer.area]));
     let mut sub_layer = vec![0u32; data.areas.len()];
     let mut start = 0;
     while start < layers.len() {
@@ -178,15 +208,25 @@ fn layer_lifts(data: &MapData) -> Vec<f32> {
         // each height on its own: the larger areas already placed are in the grid
         let mut grid = Grid::new(LAYER_GRID_CELL);
         for (index, layer) in layers[start..end].iter().enumerate() {
+            // each larger area once (a large one is in many cells of the grid); the highest
+            // overlapping one counts, whatever the order
+            let mut candidates = Vec::new();
+            grid.query(layer.low, layer.high, |placed| candidates.push(placed));
+            candidates.sort_unstable();
+            candidates.dedup();
             let mut highest_below = None;
-            grid.query(layer.low, layer.high, |placed| {
-                let other = &layers[start + placed as usize];
+            for placed in candidates {
+                let other_index = start + placed as usize;
+                let other = &layers[other_index];
                 let other_sub_layer = sub_layer[other.area];
                 let boxes_overlap = other.low.cmple(layer.high).all() && layer.low.cmple(other.high).all();
-                if highest_below.is_none_or(|highest| other_sub_layer > highest) && boxes_overlap && overlap(&data.areas[layer.area], &data.areas[other.area]) {
+                if highest_below.is_none_or(|highest| other_sub_layer > highest)
+                    && boxes_overlap
+                    && overlap(&data.areas[layer.area], &data.areas[other.area], &indexed[start + index], &indexed[other_index])
+                {
                     highest_below = Some(other_sub_layer);
                 }
-            });
+            }
             sub_layer[layer.area] = highest_below.map_or(0, |highest| highest + 1);
             grid.insert_box(layer.low, layer.high, index as u32);
         }
@@ -222,9 +262,19 @@ fn area_feature(part: &mut AreasPart, area: &Area, sub_layer_lift: f32, site: &S
     // the direction of the area's pattern (crop rows, mowing stripes, plots), which also tells
     // areas apart
     let direction = GroundCover::direction(geometry::hash01(centre.x, centre.y, 17));
-    {
+    // the ground layer and what grows on it, where chunks are kept (the global pass only wants
+    // the map's triangles)
+    if chunks.keeps_meshes() {
+        let near: Vec<[Vec2; 3]> = triangles
+            .iter()
+            .filter(|triangle| {
+                let (low, high) = geometry::bounds(triangle.as_slice());
+                chunks.keeps_any(low, high)
+            })
+            .copied()
+            .collect();
         // lakes and rivers go to the water pass
-        let mesh = if color == WATER_COLOR { chunks.water_draped(centre) } else { chunks.draped(centre) };
+        let water = color == WATER_COLOR;
         let material = if color == WATER_COLOR {
             MATERIAL_WATER
         } else if color == PARKING_COLOR {
@@ -239,13 +289,13 @@ fn area_feature(part: &mut AreasPart, area: &Area, sub_layer_lift: f32, site: &S
             None => [direction, GROUND_UV[1]],
         };
         // `draped` adds the ground height to every corner
-        for triangle in &triangles {
-            conformed(mesh, *triangle, &|_| lift, color, material, &uv_at);
+        for triangle in &near {
+            conformed_in_chunks(chunks, water, *triangle, &|_| lift, color, material, &uv_at);
         }
+        let growth = plant_area(chunks, area, &near, tree_spacing, direction, site, hints);
+        part.tree_count += growth.trees;
+        part.plant_count += growth.plants;
     }
-    let growth = plant_area(chunks, area, &triangles, tree_spacing, direction, site, hints);
-    part.tree_count += growth.trees;
-    part.plant_count += growth.plants;
     part.ground.extend(triangles.into_iter().map(|triangle| (lift, triangle, color)));
 }
 

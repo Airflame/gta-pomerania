@@ -2,7 +2,7 @@
 //! bridges and tunnels, the road segments for lookups and the lines of the 2D map, in parallel
 //! parts that are joined in order.
 
-use super::chunks::Chunks;
+use super::chunks::{Chunks, Keep};
 use super::elevation::{Elevation, Profile, RAISED_OFFSET};
 use super::map2d::{label_rank, MapLine};
 use super::ribbons::{dashed, ribbon, Cuts, DashPattern};
@@ -382,14 +382,15 @@ fn linear_feature(part: &mut LinesPart, context: &LinesContext, way_index: usize
     }
 }
 
-/// Builds the linear features of all ways on all cores. Returns what they add to the world
-/// apart from the meshes, and the meshes of each part (in way order).
-pub(super) fn linear_features(context: &LinesContext) -> (LinesPart, Vec<Chunks>) {
+/// Builds the linear features of the ways `ways` (indices, in ascending order) on all cores,
+/// keeping the chunks `keep` covers. Returns what they add to the world apart from the meshes,
+/// and the meshes of each part (in way order).
+pub(super) fn linear_features(context: &LinesContext, ways: &[u32], keep: Keep) -> (LinesPart, Vec<Chunks>) {
     let mut lines = LinesPart::default();
     let mut meshes = Vec::new();
-    for mut part in parallel::map_ranges(context.data.ways.len(), |ways| {
-        let mut part = LinesPart::default();
-        ways.for_each(|way_index| linear_feature(&mut part, context, way_index));
+    for mut part in parallel::map_ranges(ways.len(), |range| {
+        let mut part = LinesPart { chunks: Chunks::new(keep), ..LinesPart::default() };
+        range.for_each(|index| linear_feature(&mut part, context, ways[index] as usize));
         part
     }) {
         meshes.push(std::mem::take(&mut part.chunks));

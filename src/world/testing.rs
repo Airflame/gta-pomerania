@@ -3,6 +3,7 @@
 //! graph made by hand.
 
 use super::road_graph::{Edge, Node, RoadGraph};
+use super::streaming::Streaming;
 use super::{segment_grid, Map2D, Skyline, World, BARRIER_GRID_CELL, SURFACE_GRID_CELL, WALL_GRID_CELL, ROAD_SEGMENT_GRID_CELL};
 use crate::geometry::Grid;
 use macroquad::math::Vec2;
@@ -14,12 +15,8 @@ impl World {
         let wall_grid = segment_grid(WALL_GRID_CELL, &walls, |wall| *wall);
         let nodes = roads.into_iter().map(|(position, edges)| Node { position, y: 0.0, edges }).collect();
         World {
-            chunks: Vec::new(),
-            water: Vec::new(),
+            streaming: Streaming::idle(),
             sea: None,
-            glow: Vec::new(),
-            occluded_glow: Vec::new(),
-            ground: Vec::new(),
             walls,
             wall_grid,
             barriers: Vec::new(),
@@ -36,7 +33,7 @@ impl World {
             labels: Vec::new(),
             map2d: Map2D { triangles: Vec::new(), lines: Vec::new(), outlines: Vec::new() },
             // an empty raster: nothing stands taller than the ground
-            skyline: Skyline::new(Vec2::ONE, Vec2::ZERO),
+            skyline: Skyline::default(),
             bounds_min: Vec2::ZERO,
             bounds_max: Vec2::ZERO,
             stats: String::new(),

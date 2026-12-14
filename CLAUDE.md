@@ -1,8 +1,11 @@
 # GTA Pomerania
 
 An open-world driving game in Rust (macroquad 0.4 / raw miniquad GL), set around Koszalin, Jezioro Jamno and Mielno.
-The city is built at startup from real OpenStreetMap data (`assets/koszalin.json`) draped over a real elevation
-model (`assets/koszalin_dem.bin`). The README covers controls, data sources and the debug flags.
+The world covers the whole of powiat koszaliński. It is built from real OpenStreetMap data (`assets/koszalin.json`,
+split by `pbf2json` into `koszalin-2.json`, `koszalin-3.json`, ... to stay under GitHub's file size limit) draped
+over a real elevation model (`assets/koszalin_dem.bin`). At startup a global pass works out everything but the
+meshes (collision, road graph, 2D map); the meshes are built a region (1.28 km) at a time around the camera on a
+worker thread (`world/streaming`). The README covers controls, data sources and the debug flags.
 
 ## Commands
 
@@ -38,6 +41,11 @@ Every module begins with a `//!` comment saying what it holds and how it is divi
 - **`cli.rs`** holds the command-line options.
 - **`radio/`** plays the player's own stations in vehicles (sound through `rodio`).
 - **`world/`** turns OSM into meshes, collision data, the road graph and lookups.
+  - `world/streaming/` loads and frees the regions; `chunks.rs` holds `Keep`, which lets the same builders make
+    either the global pass (no meshes) or one region (its chunks only). A builder must put each object into the
+    chunk of a point on or near the feature it comes from, so that a region comes out the same whichever regions
+    around it are built.
+  - Screenshots wait until every region in sight is loaded, so they stay comparable.
 - **`scenery/`** holds buildings, props and the hand-modelled places.
   - `scenery/shapes.rs` and `scenery/lettering.rs` are the shared mesh primitives.
 - **`environment/`** holds day and night, seasons and weather.

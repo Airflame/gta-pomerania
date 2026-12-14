@@ -12,6 +12,8 @@ pub const SCENE_VERTEX: &str = include_str!("shaders/scene.vert");
 const SCENE_FRAGMENT: &str = include_str!("shaders/scene.frag");
 const WATER_VERTEX: &str = include_str!("shaders/water.vert");
 const WATER_FRAGMENT: &str = include_str!("shaders/water.frag");
+/// The 2D map's vertex shader (with the scene's fragment shader): it widens the map's lines.
+pub const MAP_VERTEX: &str = include_str!("shaders/map.vert");
 pub const SKY_VERTEX: &str = include_str!("shaders/sky.vert");
 const SKY_FRAGMENT: &str = include_str!("shaders/sky.frag");
 pub const PRECIPITATION_VERTEX: &str = include_str!("shaders/precipitation.vert");

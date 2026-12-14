@@ -255,6 +255,14 @@ impl MeshBuilder {
         MeshBuilder { vertices: Vec::with_capacity(vertices), indices: Vec::with_capacity(indices), ..Self::new() }
     }
 
+    /// Empties the mesh, keeping its buffers and its placement.
+    pub fn clear(&mut self) {
+        self.vertices.clear();
+        self.indices.clear();
+        self.min = Vec3::splat(f32::MAX);
+        self.max = Vec3::splat(f32::MIN);
+    }
+
     /// The index the next vertex added will get.
     pub fn next_index(&self) -> u32 {
         self.vertices.len() as u32

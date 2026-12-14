@@ -126,6 +126,8 @@ pub struct Game {
     /// the mall the player is in (for its welcome message)
     in_mall: Option<&'static str>,
     demo: DemoInput,
+    /// every frame waits until all the regions in sight are loaded (for screenshots)
+    complete_world: bool,
     settings: Settings,
     /// the pause menu (Esc); the game stands still while it is open
     menu: Menu,
@@ -193,6 +195,7 @@ impl Game {
             in_resort: false,
             in_mall: None,
             demo: DemoInput { throttle: args.throttle, steering: args.steering, beam: args.beam },
+            complete_world: args.screenshot.is_some(),
             settings,
             menu: Menu::new(),
             radio,

@@ -53,6 +53,42 @@ pub(super) fn conformed(mesh: &mut MeshBuilder, triangle: [Vec2; 3], height_at: 
     });
 }
 
+/// A triangle of a ground layer cut like `conformed`, each piece in the chunk of its middle
+/// (large areas such as forests reach over many chunks, and over regions that are loaded one
+/// at a time), drawn in the water pass if `water`. Pieces in chunks not kept are skipped.
+pub(super) fn conformed_in_chunks(chunks: &mut Chunks, water: bool, triangle: [Vec2; 3], height_at: &dyn Fn(Vec2) -> f32, color: [u8; 3], material: u8, uv_at: &dyn Fn(Vec2) -> [f32; 2]) {
+    /// The pieces in a chunk share their corners, keyed by the chunk and the position to the
+    /// millimetre.
+    const KEY_SCALE: f32 = 1000.0;
+    type CornerKey = ((i32, i32), (i32, i32));
+    thread_local! {
+        static CORNERS: std::cell::RefCell<HashMap<CornerKey, u32>> = std::cell::RefCell::new(HashMap::new());
+    }
+    CORNERS.with_borrow_mut(|corners| {
+        corners.clear();
+        let mut piece_indices = Vec::with_capacity(8);
+        terrain::conform(triangle, &mut |piece: &[Vec2]| {
+            let middle = piece.iter().copied().sum::<Vec2>() / piece.len() as f32;
+            if !chunks.keeps(middle) {
+                return;
+            }
+            let chunk = Chunks::key(middle);
+            let mesh = if water { chunks.water_draped(middle) } else { chunks.draped(middle) };
+            piece_indices.clear();
+            for corner in piece {
+                let key = (chunk, ((corner.x * KEY_SCALE).round() as i32, (corner.y * KEY_SCALE).round() as i32));
+                let index = *corners.entry(key).or_insert_with(|| mesh.vertex_with_material(to_3d(*corner, height_at(*corner)), color, material, uv_at(*corner)));
+                if piece_indices.last() != Some(&index) && piece_indices.first() != Some(&index) {
+                    piece_indices.push(index);
+                }
+            }
+            for corner in 1..piece_indices.len().saturating_sub(1) {
+                mesh.indices.extend_from_slice(&[piece_indices[0], piece_indices[corner], piece_indices[corner + 1]]);
+            }
+        });
+    });
+}
+
 /// The mesh for the piece of a ribbon at `point`: rivers (`MATERIAL_WATER`) are drawn in the
 /// water pass.
 fn ribbon_mesh(chunks: &mut Chunks, point: Vec2, material: u8) -> &mut MeshBuilder {
@@ -120,7 +156,7 @@ pub(super) fn ribbon(chunks: &mut Chunks, points: &[Vec2], profile: &Profile, ha
     }
     for index in 0..count - 1 {
         let (start, end) = (points[index], points[index + 1]);
-        if start.distance_squared(end) < 1e-6 {
+        if start.distance_squared(end) < 1e-6 || !chunks.keeps((start + end) * 0.5) {
             continue;
         }
         let mesh = ribbon_mesh(chunks, (start + end) * 0.5, material);
@@ -147,7 +183,7 @@ pub(super) fn ribbon(chunks: &mut Chunks, points: &[Vec2], profile: &Profile, ha
         for index in 0..count {
             if index == 0 || index == count - 1 || sharp[index] {
                 let (segment, fraction) = if index + 1 < count { (index, 0.0) } else { (index - 1, 1.0) };
-                if points[segment].distance_squared(points[segment + 1]) < 1e-6 {
+                if points[segment].distance_squared(points[segment + 1]) < 1e-6 || !chunks.keeps(points[index]) {
                     continue;
                 }
                 let mesh = ribbon_mesh(chunks, points[index], material);

@@ -1,5 +1,6 @@
 //! Loading of OpenStreetMap data (Overpass-style JSON with `out geom`, as `tools/pbf2json` writes
-//! it) and projection of geographic coordinates to local metres.
+//! it, possibly in several parts: see `part_path`) and projection of geographic coordinates to
+//! local metres.
 //!
 //! World coordinates: x = east (m), z = south (m), y = up. Origin = Koszalin's
 //! Old Town (Rynek Staromiejski area).
@@ -73,6 +74,7 @@ struct RawElement {
 }
 
 /// An open or closed polyline (roads, rails, waterways).
+#[derive(Clone)]
 pub struct Way {
     pub nodes: Vec<u64>,
     pub points: Vec<Vec2>,
@@ -80,12 +82,14 @@ pub struct Way {
 }
 
 /// A polygon with optional holes (buildings, landuse, water, ...).
+#[derive(Clone)]
 pub struct Area {
     pub outer: Vec<Vec2>,
     pub holes: Vec<Vec<Vec2>>,
     pub tags: Tags,
 }
 
+#[derive(Clone)]
 pub struct PointFeature {
     pub position: Vec2,
     pub tags: Tags,
@@ -95,6 +99,18 @@ pub struct MapData {
     pub ways: Vec<Way>,
     pub areas: Vec<Area>,
     pub points: Vec<PointFeature>,
+}
+
+impl MapData {
+    /// A copy of the ways, areas and points at these indices (each list in ascending order, so
+    /// that the copy keeps the order of the data).
+    pub fn subset(&self, ways: &[u32], areas: &[u32], points: &[u32]) -> MapData {
+        MapData {
+            ways: ways.iter().map(|&index| self.ways[index as usize].clone()).collect(),
+            areas: areas.iter().map(|&index| self.areas[index as usize].clone()).collect(),
+            points: points.iter().map(|&index| self.points[index as usize].clone()).collect(),
+        }
+    }
 }
 
 /// Is a closed way with these tags an area (rather than a closed line)?
@@ -173,10 +189,37 @@ fn project_all(positions: &[Option<LatLon>]) -> Vec<Vec2> {
     positions.iter().flatten().map(|position| project(position.lat, position.lon)).collect()
 }
 
+/// The path of part `number` (from 1) of the map data at `path`: the file itself, then
+/// `name-2.json`, `name-3.json`, ... beside it. (A large map is split so that no file goes over
+/// GitHub's size limit; `tools/pbf2json` writes the parts.)
+pub fn part_path(path: &str, number: usize) -> String {
+    if number == 1 {
+        return path.to_string();
+    }
+    match path.rfind('.').filter(|&dot| !path[dot..].contains(['/', '\\'])) {
+        Some(dot) => format!("{}-{number}{}", &path[..dot], &path[dot..]),
+        None => format!("{path}-{number}"),
+    }
+}
+
+/// The elements of the map data at `path` and of the parts that follow it, in order.
+fn read_parts(path: &str) -> Result<Vec<RawElement>, String> {
+    let mut elements = Vec::new();
+    for number in 1.. {
+        let part = part_path(path, number);
+        if number > 1 && !std::path::Path::new(&part).exists() {
+            break;
+        }
+        let text = std::fs::read_to_string(&part).map_err(|error| format!("Cannot read {part}: {error}"))?;
+        let raw: RawFile = serde_json::from_str(&text).map_err(|error| format!("Cannot parse {part}: {error}"))?;
+        elements.extend(raw.elements);
+    }
+    Ok(elements)
+}
+
+/// Loads the map data at `path` (and the parts that follow it, see `part_path`).
 pub fn load(path: &str) -> Result<MapData, String> {
-    let text = std::fs::read_to_string(path).map_err(|error| format!("Cannot read {path}: {error}"))?;
-    let raw: RawFile = serde_json::from_str(&text).map_err(|error| format!("Cannot parse {path}: {error}"))?;
-    drop(text);
+    let raw = RawFile { elements: read_parts(path)? };
 
     let mut data = MapData { ways: Vec::new(), areas: Vec::new(), points: Vec::new() };
 
@@ -261,6 +304,13 @@ mod tests {
         let tags: Tags = [("name".to_string(), "Rynek".to_string())].into_iter().collect();
         assert_eq!(tag(&tags, "name"), "Rynek");
         assert_eq!(tag(&tags, "highway"), "");
+    }
+
+    #[test]
+    fn part_paths() {
+        assert_eq!(part_path("assets/koszalin.json", 1), "assets/koszalin.json");
+        assert_eq!(part_path("assets/koszalin.json", 3), "assets/koszalin-3.json");
+        assert_eq!(part_path("./maps.v2/koszalin", 2), "./maps.v2/koszalin-2");
     }
 
     #[test]

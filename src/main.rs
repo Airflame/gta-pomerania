@@ -109,8 +109,7 @@ async fn main() {
     }
     let load_time = started.elapsed().as_secs_f32();
     let renderer = Renderer::new();
-    let world = world::build(&data, &sea, &renderer);
-    drop(data);
+    let world = world::build(data, &sea, &renderer);
     println!("Loaded in {:.2}s, built in {:.2}s: {}", load_time, started.elapsed().as_secs_f32() - load_time, world.stats);
     let hud = Hud::new(&world, &renderer, loading.fonts);
     // the player's own radio stations (see tools/radio); screenshots are silent

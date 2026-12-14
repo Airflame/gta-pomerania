@@ -96,19 +96,30 @@ fn in_triangle(point: Vec2, triangle: &[Vec2; 3]) -> bool {
 }
 
 /// Visits the points of `lattice` inside `triangles` (jittered with hashes salted by `salt`).
-fn lattice_points(triangles: &[[Vec2; 3]], lattice: Lattice, salt: u32, mut visit: impl FnMut(Vec2)) {
+/// With a `window` (a box in the world), only the lattice points that can fall in it are
+/// looked at (and some around it): the points are the same, wherever the search stops.
+fn lattice_points(triangles: &[[Vec2; 3]], lattice: Lattice, salt: u32, window: Option<(Vec2, Vec2)>, mut visit: impl FnMut(Vec2)) {
     let along = Vec2::from_angle(lattice.heading);
     let across = along.perp();
     let spacing = lattice.spacing;
     let reach = spacing * (lattice.jitter * 0.5);
+    // in the lattice's frame: x along its heading, y across
+    let to_local = |corner: Vec2| Vec2::new(corner.dot(along), corner.dot(across));
+    let local_window = window.map(|(low, high)| geometry::bounds_of([low, Vec2::new(high.x, low.y), high, Vec2::new(low.x, high.y)].map(to_local)));
     for triangle in triangles {
-        // in the lattice's frame: x along its heading, y across
-        let local = triangle.map(|corner| Vec2::new(corner.dot(along), corner.dot(across)));
-        let (low, high) = geometry::bounds_of(local);
+        let local = triangle.map(to_local);
+        let (mut low, mut high) = geometry::bounds_of(local);
+        if let Some((window_low, window_high)) = local_window {
+            (low, high) = (low.max(window_low), high.min(window_high));
+            if low.cmpgt(high).any() {
+                continue;
+            }
+        }
         let (first_row, last_row) = (((low.y - reach.y) / spacing.y).ceil() as i64, ((high.y + reach.y) / spacing.y).floor() as i64);
         for row in first_row..=last_row {
             let row_y = row as f32 * spacing.y;
             let Some((low_x, high_x)) = band_extent(&local, row_y - reach.y, row_y + reach.y) else { continue };
+            let (low_x, high_x) = if local_window.is_some() { (low_x.max(low.x), high_x.min(high.x)) } else { (low_x, high_x) };
             for column in ((low_x - reach.x) / spacing.x).ceil() as i64..=((high_x + reach.x) / spacing.x).floor() as i64 {
                 let anchor = Vec2::new(column as f32 * spacing.x, row_y);
                 let jitter = Vec2::new(geometry::hash01(anchor.x, anchor.y, salt) - 0.5, geometry::hash01(anchor.x, anchor.y, salt + 1) - 0.5);
@@ -261,11 +272,12 @@ pub struct Growth {
 pub fn plant_area(chunks: &mut Chunks, area: &Area, triangles: &[[Vec2; 3]], tree_spacing: f32, direction: f32, site: &Site, hints: &landmarks::Hints) -> Growth {
     let tag = |key: &str| area.tags.get(key).map(|value| value.as_str());
     let mut growth = Growth { trees: 0, plants: 0 };
+    let window = chunks.window();
     let clear = |point: Vec2, road_clearance: f32| !site.near_road(point, road_clearance) && !site.in_building(point) && !site.in_water(point);
     if tree_spacing > 0.0 {
         let woodland = Woodland::of(&area.tags);
         let parkish = matches!(tag("leisure"), Some("park" | "garden"));
-        lattice_points(triangles, Lattice::square(tree_spacing, TREE_JITTER), 7, |point| {
+        lattice_points(triangles, Lattice::square(tree_spacing, TREE_JITTER), 7, window, |point| {
             if !clear(point, TREE_ROAD_CLEARANCE) {
                 return;
             }
@@ -281,7 +293,7 @@ pub fn plant_area(chunks: &mut Chunks, area: &Area, triangles: &[[Vec2; 3]], tre
     }
     if matches!(tag("landuse"), Some("orchard" | "vineyard" | "plant_nursery")) {
         let rows = Lattice { spacing: Vec2::new(ORCHARD_TREE_SPACING, ORCHARD_ROW_SPACING), heading: direction + FRAC_PI_2, jitter: ORCHARD_JITTER };
-        lattice_points(triangles, rows, 13, |point| {
+        lattice_points(triangles, rows, 13, window, |point| {
             if clear(point, BUSH_ROAD_CLEARANCE) {
                 fruit_tree(chunks.on_ground(point), point, geometry::hash01(point.x, point.y, 14));
                 growth.trees += 1;
@@ -290,7 +302,7 @@ pub fn plant_area(chunks: &mut Chunks, area: &Area, triangles: &[[Vec2; 3]], tre
     }
     if tag("landuse") == Some("farmland") && geometry::hash01(direction, 0.0, 15) < BALE_FIELD_SHARE {
         let bales = Lattice { spacing: BALE_SPACING, heading: direction + FRAC_PI_2, jitter: BALE_JITTER };
-        lattice_points(triangles, bales, 16, |point| {
+        lattice_points(triangles, bales, 16, window, |point| {
             let seed = geometry::hash01(point.x, point.y, 18);
             if seed < BALES_ON_LATTICE && clear(point, BUSH_ROAD_CLEARANCE) {
                 let heading = direction + (geometry::hash01(point.x, point.y, 19) - 0.5) * 2.0 * BALE_TURN;
@@ -303,7 +315,7 @@ pub fn plant_area(chunks: &mut Chunks, area: &Area, triangles: &[[Vec2; 3]], tre
     let mut shore_cache: HashMap<(i32, i32), f32> = HashMap::new();
     for (index, scatter) in scatters(&area.tags).iter().enumerate() {
         let salt = 20 + 4 * index as u32;
-        lattice_points(triangles, scatter.lattice, salt, |point| {
+        lattice_points(triangles, scatter.lattice, salt, window, |point| {
             let kept = if scatter.patch > 0.0 { patches(point, scatter.patch, salt + 2) > scatter.above } else { geometry::hash01(point.x, point.y, salt + 2) >= scatter.above };
             if !kept {
                 return;
@@ -419,12 +431,12 @@ mod tests {
         // a square in two triangles, and a long thin sliver
         let square = [[Vec2::new(0.0, 0.0), Vec2::new(100.0, 0.0), Vec2::new(100.0, 100.0)], [Vec2::new(0.0, 0.0), Vec2::new(100.0, 100.0), Vec2::new(0.0, 100.0)]];
         let mut points = Vec::new();
-        lattice_points(&square, Lattice::square(10.0, 0.8), 1, |point| points.push(point));
+        lattice_points(&square, Lattice::square(10.0, 0.8), 1, None, |point| points.push(point));
         assert!((90..=110).contains(&points.len()), "about one point per 100 m²: {}", points.len());
         assert!(points.iter().all(|point| point.x >= 0.0 && point.x <= 100.0 && point.y >= 0.0 && point.y <= 100.0));
         let sliver = [[Vec2::new(0.0, 0.0), Vec2::new(1000.0, 1000.0), Vec2::new(1000.0, 1004.0)]];
         let mut count = 0;
-        lattice_points(&sliver, Lattice { spacing: Vec2::new(2.0, 2.0), heading: 0.3, jitter: 0.5 }, 1, |point| {
+        lattice_points(&sliver, Lattice { spacing: Vec2::new(2.0, 2.0), heading: 0.3, jitter: 0.5 }, 1, None, |point| {
             assert!(in_triangle(point, &sliver[0]));
             count += 1;
         });
