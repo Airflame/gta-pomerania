@@ -314,6 +314,7 @@ mod tests {
         let data = MapData {
             ways: Vec::new(),
             points: Vec::new(),
+            borders: Vec::new(),
             areas: vec![
                 area(("landuse", "religious"), 1400.0, -13200.0, 40.0),   // church plot in the estate
                 area(("landuse", "residential"), 1300.0, -13300.0, 500.0), // the estate

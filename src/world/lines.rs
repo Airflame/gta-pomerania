@@ -421,6 +421,7 @@ mod tests {
             ],
             points: Vec::new(),
             areas: Vec::new(),
+            borders: Vec::new(),
         };
         let junctions = road_junctions(&data);
         assert_eq!(junctions.len(), 1, "footways are no junctions: {junctions:?}");

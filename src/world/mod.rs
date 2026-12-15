@@ -1,5 +1,6 @@
 //! Converts OpenStreetMap data into renderable chunks, collision data,
-//! a drivable road graph and lookup structures (street names, districts). `build` is the global
+//! a drivable road graph and lookup structures (street names, districts, the names of lakes and
+//! rivers). `build` is the global
 //! pass at startup, which works out everything but the meshes; the meshes are built a region at
 //! a time as the camera comes near (`streaming`). `testing` builds a small world without the GPU
 //! for unit tests.
@@ -24,6 +25,7 @@ mod style;
 #[cfg(test)]
 mod testing;
 mod vegetation;
+mod water_names;
 
 use crate::geometry::{self, Grid};
 use crate::osm::MapData;
@@ -44,7 +46,7 @@ pub use chunks::Chunks;
 pub use indoor::Interior;
 pub use lines::{Surface, SurfaceSegment};
 pub use map2d::{join_chains, Map2D, MapLine, StreetLabel};
-pub use places::Place;
+pub use places::{Place, PlaceKind};
 pub use polyline::{perp, point_at, polyline_length};
 pub use road_graph::{Edge, RoadGraph};
 pub use roads::{road_style, RoadKind, RoadSegment, RoadStyle, Roads};
@@ -52,6 +54,7 @@ pub use skyline::Skyline;
 pub use structures::Barrier;
 pub use style::{divide_color, parse_color, parse_number, pick, scale_color, NEON_COLORS};
 pub use vegetation::{palm, palm_trunk};
+pub use water_names::{LakeName, RiverName, WaterNames};
 
 pub struct World {
     /// the meshes, loaded a region at a time around the camera
@@ -77,6 +80,7 @@ pub struct World {
     pub places: Vec<Place>,
     /// street labels sorted by priority (major roads and long stretches first)
     pub labels: Vec<StreetLabel>,
+    pub water_names: WaterNames,
     pub map2d: Map2D,
     /// heights of the static scenery, for aircraft (filled in as regions are built)
     pub skyline: Skyline,
@@ -136,8 +140,10 @@ fn coarse_ground(renderer: &Renderer, bounds_min: Vec2, bounds_max: Vec2) -> Vec
 /// labels, the malls' interiors), for the whole map. The builders run as they would for the
 /// meshes, but keep none (see `Keep::Nothing`); then the worker that builds the regions' meshes
 /// takes over the data.
-pub fn build(data: MapData, sea_triangles: &[[Vec2; 3]], renderer: &Renderer) -> World {
+pub fn build(mut data: MapData, sea_triangles: &[[Vec2; 3]], renderer: &Renderer) -> World {
     let keep = Keep::Nothing;
+    // (only the map draws them)
+    let borders = std::mem::take(&mut data.borders);
     // bounds from buildings: long roads, rivers and the coastline run far outside the downloaded area
     let (bounds_min, bounds_max) = geometry::bounds_of(data.areas.iter().filter(|area| area.tags.contains_key("building")).flat_map(|area| area.outer.iter().copied()));
     let density = Density::of_buildings(&data);
@@ -173,7 +179,7 @@ pub fn build(data: MapData, sea_triangles: &[[Vec2; 3]], renderer: &Renderer) ->
         .iter()
         .map(|triangle| (*triangle, map_area_color(WATER_COLOR)))
         .chain(ground.into_iter().map(|(_, triangle, color)| (triangle, map_area_color(color))));
-    let map = Map2D { triangles: map_area_triangles.chain(areas.map.triangles).collect(), lines: map_lines, outlines: areas.map.outlines };
+    let map = Map2D { triangles: map_area_triangles.chain(areas.map.triangles).collect(), lines: map_lines, outlines: areas.map.outlines, borders };
 
     // the walls of street furniture, walls, piers, Mielno's set pieces and beach
     let mut chunks = Chunks::new(keep);
@@ -193,6 +199,7 @@ pub fn build(data: MapData, sea_triangles: &[[Vec2; 3]], renderer: &Renderer) ->
     let wall_grid = segment_grid(WALL_GRID_CELL, &walls, |wall| *wall);
     let road_graph = RoadGraph::build(&data, &elevation);
     let places = places::find_places(&data);
+    let water_names = water_names::find(&data);
     let coarse = coarse_ground(renderer, bounds_min, bounds_max);
 
     let barrier_grid = segment_grid(BARRIER_GRID_CELL, &barriers, |barrier| (barrier.start, barrier.end));
@@ -232,6 +239,7 @@ pub fn build(data: MapData, sea_triangles: &[[Vec2; 3]], renderer: &Renderer) ->
         road_graph,
         places,
         labels,
+        water_names,
         map2d: map,
         skyline: Skyline::default(),
         bounds_min,

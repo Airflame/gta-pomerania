@@ -96,7 +96,7 @@ stay at ground level, the line above is raised over them and the passage under i
 | F / Enter | get in / out of a car; you can take any car, including traffic |
 | V / C | camera mode: chase / far / bonnet / top-down (on foot: over the shoulder / far / first person / top-down) |
 | Mouse, wheel | look around the car (the camera swings back behind it when the mouse stands still), camera distance |
-| M | full map of Koszalin with street names (wheel: zoom, drag: pan) |
+| M | full map of the region (wheel: zoom, drag: pan): the city, towns and villages, and zoomed in the districts and street names; lakes and rivers; the borders of the powiats and gminas |
 | Esc | pause menu: resume, settings (render distance, mouse sensitivity, season, weather; saved to `settings.json`), quit |
 | N | spawn a car in front of you |
 | J | spawn a plane in front of you |
@@ -163,7 +163,8 @@ glowing rooftop trims; wet asphalt that reflects the sky; clear water over sandy
 and deep blue further out, mirroring the sky at low angles, glittering in the sun and the moonlight, with light
 rippling over the bed; the Baltic's waves rolling in with the wind and breaking in foam on the beach; coloured street lamps with
 pools of light; palm trees; glowing car lights, headlight beams and neon underglow; and a pink/cyan
-HUD with a dark neon map.
+HUD with a dark neon map, which names places, lakes, rivers and streets and marks the borders of the powiats
+(orange) and gminas (pale amber).
 
 Every vehicle has a radio. The game comes without songs, so you fill the stations with your own music: open
 `tools/radio` (`cargo run --release --manifest-path tools/radio/Cargo.toml`) and drop folders of music on its window.
@@ -202,18 +203,18 @@ Each module starts with a comment saying what is in it and how it is divided.
 | `src/cli.rs` | command-line options (the debug flags below) |
 | `src/settings.rs` | the settings saved in `settings.json` |
 | `src/radio/` | the radio heard in vehicles: the stations' `library` (shared with `tools/radio`), the live `schedule`, the sound output (`player`) |
-| `src/osm.rs` | loads Overpass JSON, projects lat/lon to local metres, assembles multipolygons |
+| `src/osm.rs` | loads Overpass JSON, projects lat/lon to local metres, assembles multipolygons and the borders of the powiats and gminas |
 | `src/terrain/` | elevation model: loads the DEM (`dem`), smooths it and levels the sea, lakes and building pads (`levelling`), digs the beds of the lakes and the sea and builds the water map (`bed`), cuts ground layers along its triangles (`conform`), builds the ground mesh (`ground`) |
 | `src/water/` | the water's surface: the levels of the lakes and the sea, what is in the water at a point, and the sea's rolling `waves` |
 | `src/geometry.rs` | 2D geometry: triangulation (earcut), OBB, spatial hash grid, smoothstep and angle helpers |
 | `src/parallel.rs` | runs world-building work on all cores |
-| `src/world/` | builds the city from the map: road ribbons and markings (`roads`, `ribbons`, `lines`), bridges and tunnels (`elevation`, `structures`), land use (`areas`), trees, bushes, reeds and grass and where they grow (`vegetation`), street lamps, the road graph for the traffic, the skyline for aircraft, street names and districts (`places`, `queries`), buildings that can be walked into (`indoor`), the 2D map (`map2d`), the GPU chunks and the regions they are grouped in (`chunks`), and loading the regions around the camera on a worker thread (`streaming`) |
+| `src/world/` | builds the city from the map: road ribbons and markings (`roads`, `ribbons`, `lines`), bridges and tunnels (`elevation`, `structures`), land use (`areas`), trees, bushes, reeds and grass and where they grow (`vegetation`), street lamps, the road graph for the traffic, the skyline for aircraft, street names and districts (`places`, `queries`), the names of lakes and rivers on the map (`water_names`), buildings that can be walked into (`indoor`), the 2D map (`map2d`), the GPU chunks and the regions they are grouped in (`chunks`), and loading the regions around the camera on a worker thread (`streaming`) |
 | `src/scenery/` | what stands in the world: generic `buildings` (styles, roofs, details), street furniture, walls, piers and boats (`props`), the hand-modelled `landmarks`, the `campus` of Politechnika Koszalińska, the `park` with the Filharmonia, the `mielno` resort, the shopping `malls` Forum and Emka (outside and in); shared mesh `shapes` and `lettering` |
 | `src/environment/` | the sky and the climate: the day and night cycle (`daynight`), the calendar (`season`), and the `weather` (spells, lightning, its look on the sky and the light, rain and snow) |
 | `src/render/` | miniquad renderer: meshes, GPU chunks, frustum culling, shader uniforms, the precipitation pass, the `water` pass (lakes, rivers and the sea with its waves); GLSL shaders in `src/render/shaders/` (`nature.glsl`: the ground covers and foliage colours) |
 | `src/vehicle/` | vehicles: kinds, ground contact and collisions; `car` (driving, driving into the water, AI traffic, models) and `aircraft` (flight, tractor beam, models) |
 | `src/game/` | the game loop: camera, input (`controls`, the mouse `pointer`), walking, wading and swimming (`on_foot`), the jointed and animated `person`, the player's and parked vehicles, traffic around the player, teleports, drawing the scene and the HUD (`scene`, `overlay`) |
-| `src/ui/` | the HUD (neon text, logo, fonts, text cache), the window `icon`, the minimap and full map with street labels, the menus, the loading screen |
+| `src/ui/` | the HUD (neon text, logo, fonts, text cache), the window `icon`, the minimap and full map (`map/`: borders, and the names of places, lakes, rivers and streets), the menus, the loading screen |
 | `tools/pbf2json` | separate tool: converts an `.osm.pbf` extract into the game's Overpass-style JSON |
 | `tools/dem` | separate tool: builds `assets/koszalin_dem.bin` from Terrain Tiles |
 | `tools/loading_art` | separate tool: builds the loading screen collage `assets/loading.png` from photos on Wikimedia Commons |

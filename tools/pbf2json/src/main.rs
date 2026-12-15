@@ -9,7 +9,7 @@
 //! is kept if it matches the tags and has a node inside the box. Ways keep their geometry beyond the
 //! box up to a margin of about 15 km, like Overpass returns whole ways.
 //!
-//! The file is read three times: relations first (to know which ways are multipolygon members),
+//! The file is read three times: relations first (to know which ways are relation members),
 //! then nodes (coordinates near the box, and point features inside it), then ways.
 //!
 //! An output larger than `MAX_PART_BYTES` is split into parts, each a JSON file of its own, so
@@ -85,9 +85,11 @@ fn way_wanted(tags: &Tags) -> bool {
         || is(tags, "man_made", &["pier", "tower", "breakwater", "groyne", "mast"])
 }
 
-/// `relation[type=multipolygon][...]` statements of the query.
+/// `relation[...]` statements of the query: multipolygons of the wanted kinds, and the borders of
+/// powiats (admin level 6) and gminas (7).
 fn relation_wanted(tags: &Tags) -> bool {
-    is(tags, "type", &["multipolygon"]) && ["landuse", "natural", "leisure", "building"].iter().any(|key| has(tags, key))
+    (is(tags, "type", &["multipolygon"]) && ["landuse", "natural", "leisure", "building"].iter().any(|key| has(tags, key)))
+        || (is(tags, "boundary", &["administrative"]) && is(tags, "admin_level", &["6", "7"]))
 }
 
 /// `node[...]` statements of the query.
@@ -178,7 +180,7 @@ fn run() -> Result<(), String> {
     let started = std::time::Instant::now();
     let read = |what: &str| ElementReader::from_path(&input).map_err(|error| format!("cannot open {input} for {what}: {error}"));
 
-    // ---- pass 1: multipolygon relations of the wanted kinds
+    // ---- pass 1: relations of the wanted kinds
     let mut relations: Vec<Relation> = Vec::new();
     read("relations")?
         .for_each(|element| {
@@ -202,7 +204,7 @@ fn run() -> Result<(), String> {
         })
         .map_err(|error| error.to_string())?;
     let member_ways: HashSet<i64> = relations.iter().flat_map(|relation| relation.members.iter().filter(|member| member.kind == "way").map(|member| member.id)).collect();
-    eprintln!("pass 1: {} multipolygon relations ({:.1}s)", relations.len(), started.elapsed().as_secs_f32());
+    eprintln!("pass 1: {} relations ({:.1}s)", relations.len(), started.elapsed().as_secs_f32());
 
     // ---- pass 2: node coordinates near the box, point features inside it
     let mut coordinates: Vec<(i64, f64, f64)> = Vec::new();
@@ -228,7 +230,7 @@ fn run() -> Result<(), String> {
 
     // ---- pass 3: ways
     let mut ways: Vec<Value> = Vec::new();
-    // geometry of multipolygon member ways, and whether they touch the box
+    // geometry of relation member ways, and whether they touch the box
     let mut member_geometry: HashMap<i64, (Vec<Value>, bool)> = HashMap::new();
     read("ways")?
         .for_each(|element| {

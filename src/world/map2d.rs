@@ -1,6 +1,7 @@
 //! The 2D map: its primitives and the street name labels.
 
 use super::{polyline::{point_at, polyline_length}, roads::RoadKind};
+use crate::osm::Border;
 use macroquad::math::Vec2;
 use std::collections::HashMap;
 
@@ -32,6 +33,8 @@ pub struct Map2D {
     pub lines: Vec<MapLine>,
     /// building footprint edges (drawn on the detailed vector map)
     pub outlines: Vec<(Vec2, Vec2)>,
+    /// the borders of the powiats and gminas
+    pub borders: Vec<Border>,
 }
 
 /// Lower = more important. None = never labelled.

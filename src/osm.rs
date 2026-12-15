@@ -2,6 +2,9 @@
 //! it, possibly in several parts: see `part_path`) and projection of geographic coordinates to
 //! local metres.
 //!
+//! Besides the features of the world, the data holds the borders of the powiats and gminas
+//! (administrative boundary relations), which only the map draws.
+//!
 //! World coordinates: x = east (m), z = south (m), y = up. Origin = Koszalin's
 //! Old Town (Rynek Staromiejski area).
 
@@ -56,6 +59,9 @@ struct LatLon {
 struct RawMember {
     #[serde(rename = "type")]
     kind: String,
+    /// the member's id
+    #[serde(rename = "ref", default)]
+    reference: u64,
     #[serde(default)]
     role: String,
     geometry: Option<Vec<Option<LatLon>>>,
@@ -95,20 +101,31 @@ pub struct PointFeature {
     pub tags: Tags,
 }
 
+/// A stretch of an administrative border, of the most important unit it bounds.
+#[derive(Clone)]
+pub struct Border {
+    /// OSM admin level: 6 for a powiat, 7 for a gmina
+    pub level: u8,
+    pub points: Vec<Vec2>,
+}
+
 pub struct MapData {
     pub ways: Vec<Way>,
     pub areas: Vec<Area>,
     pub points: Vec<PointFeature>,
+    /// the borders of the powiats and gminas, each stretch once
+    pub borders: Vec<Border>,
 }
 
 impl MapData {
     /// A copy of the ways, areas and points at these indices (each list in ascending order, so
-    /// that the copy keeps the order of the data).
+    /// that the copy keeps the order of the data), without the borders.
     pub fn subset(&self, ways: &[u32], areas: &[u32], points: &[u32]) -> MapData {
         MapData {
             ways: ways.iter().map(|&index| self.ways[index as usize].clone()).collect(),
             areas: areas.iter().map(|&index| self.areas[index as usize].clone()).collect(),
             points: points.iter().map(|&index| self.points[index as usize].clone()).collect(),
+            borders: Vec::new(),
         }
     }
 }
@@ -189,6 +206,28 @@ fn project_all(positions: &[Option<LatLon>]) -> Vec<Vec2> {
     positions.iter().flatten().map(|position| project(position.lat, position.lon)).collect()
 }
 
+/// The runs of known positions (of at least two points) between the missing ones. (The
+/// converter leaves out the nodes far beyond the box; a border must not jump across the gap.)
+fn known_runs(positions: &[Option<LatLon>]) -> Vec<Vec<Vec2>> {
+    positions
+        .split(|position| position.is_none())
+        .filter(|run| run.len() >= 2)
+        .map(project_all)
+        .collect()
+}
+
+/// A way of the borders: the lowest admin level of the relations it belongs to, and the runs of
+/// its points that the data holds.
+type BorderWay = (u8, Vec<Vec<Vec2>>);
+
+/// The admin level of a powiat or gmina boundary relation with these tags.
+fn border_level(tags: &Tags) -> Option<u8> {
+    if tag(tags, "boundary") != "administrative" {
+        return None;
+    }
+    tag(tags, "admin_level").parse().ok()
+}
+
 /// The path of part `number` (from 1) of the map data at `path`: the file itself, then
 /// `name-2.json`, `name-3.json`, ... beside it. (A large map is split so that no file goes over
 /// GitHub's size limit; `tools/pbf2json` writes the parts.)
@@ -221,7 +260,8 @@ fn read_parts(path: &str) -> Result<Vec<RawElement>, String> {
 pub fn load(path: &str) -> Result<MapData, String> {
     let raw = RawFile { elements: read_parts(path)? };
 
-    let mut data = MapData { ways: Vec::new(), areas: Vec::new(), points: Vec::new() };
+    let mut data = MapData { ways: Vec::new(), areas: Vec::new(), points: Vec::new(), borders: Vec::new() };
+    let mut border_ways: HashMap<u64, BorderWay> = HashMap::new();
 
     for element in raw.elements {
         let tags = element.tags.unwrap_or_default();
@@ -265,6 +305,14 @@ pub fn load(path: &str) -> Result<MapData, String> {
             }
             "relation" => {
                 let Some(members) = element.members else { continue };
+                if let Some(level) = border_level(&tags) {
+                    for member in members {
+                        let Some(geometry) = member.geometry.filter(|_| member.kind == "way") else { continue };
+                        let entry = border_ways.entry(member.reference).or_insert_with(|| (level, known_runs(&geometry)));
+                        entry.0 = entry.0.min(level);
+                    }
+                    continue;
+                }
                 let mut outers = Vec::new();
                 let mut inners = Vec::new();
                 for member in members {
@@ -292,6 +340,9 @@ pub fn load(path: &str) -> Result<MapData, String> {
             _ => {}
         }
     }
+    let mut border_ways: Vec<(u64, BorderWay)> = border_ways.into_iter().collect();
+    border_ways.sort_unstable_by_key(|(id, _)| *id);
+    data.borders = border_ways.into_iter().flat_map(|(_, (level, runs))| runs.into_iter().map(move |points| Border { level, points })).collect();
     Ok(data)
 }
 

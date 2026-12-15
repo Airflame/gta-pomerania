@@ -14,6 +14,7 @@
   relation[type=multipolygon][natural];
   relation[type=multipolygon][leisure];
   relation[type=multipolygon][building];
+  relation[boundary=administrative][admin_level~"^(6|7)$"];
   node[natural=tree];
   node[place];
   node[railway=station];
