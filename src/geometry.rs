@@ -38,6 +38,60 @@ pub fn point_in_polygon(point: Vec2, polygon: &[Vec2]) -> bool {
     inside
 }
 
+/// A polygon prepared for many `point_in_polygon` tests: its edges sorted into bands of y, so
+/// that a test looks only at the edges of the band of its point (same answers, much faster for
+/// polygons of thousands of corners).
+pub struct IndexedPolygon<'a> {
+    polygon: &'a [Vec2],
+    low_y: f32,
+    high_y: f32,
+    band_height: f32,
+    /// per band, the edges (the index of the corner they end at) that reach into it
+    bands: Vec<Vec<u32>>,
+}
+
+impl<'a> IndexedPolygon<'a> {
+    /// About this many corners per band.
+    const CORNERS_PER_BAND: usize = 8;
+
+    pub fn new(polygon: &'a [Vec2]) -> IndexedPolygon<'a> {
+        let (low, high) = bounds(polygon);
+        let band_count = (polygon.len() / Self::CORNERS_PER_BAND).max(1);
+        let band_height = ((high.y - low.y) / band_count as f32).max(1e-3);
+        let mut bands = vec![Vec::new(); band_count];
+        let band_of = |y: f32| (((y - low.y) / band_height) as usize).min(band_count - 1);
+        let count = polygon.len();
+        for current in 0..count {
+            let previous = if current == 0 { count - 1 } else { current - 1 };
+            let (start_y, end_y) = (polygon[current].y, polygon[previous].y);
+            for edges in &mut bands[band_of(start_y.min(end_y))..=band_of(start_y.max(end_y))] {
+                edges.push(current as u32);
+            }
+        }
+        IndexedPolygon { polygon, low_y: low.y, high_y: high.y, band_height, bands }
+    }
+
+    /// The same as `point_in_polygon(point, polygon)`.
+    pub fn contains(&self, point: Vec2) -> bool {
+        if self.polygon.is_empty() || point.y < self.low_y || point.y > self.high_y {
+            return false;
+        }
+        let band = (((point.y - self.low_y) / self.band_height) as usize).min(self.bands.len() - 1);
+        let count = self.polygon.len();
+        let mut inside = false;
+        for &current in &self.bands[band] {
+            let current = current as usize;
+            let start = self.polygon[current];
+            let end = self.polygon[if current == 0 { count - 1 } else { current - 1 }];
+            // the test of `point_in_polygon`
+            if (start.y > point.y) != (end.y > point.y) && point.x < (end.x - start.x) * (point.y - start.y) / (end.y - start.y) + start.x {
+                inside = !inside;
+            }
+        }
+        inside
+    }
+}
+
 /// Bounding box (min, max) of points (inverted, MAX..MIN, if there are none).
 pub fn bounds_of(points: impl IntoIterator<Item = Vec2>) -> (Vec2, Vec2) {
     points.into_iter().fold((Vec2::splat(f32::MAX), Vec2::splat(f32::MIN)), |(low, high), point| (low.min(point), high.max(point)))
@@ -279,6 +333,25 @@ mod tests {
         let far: Vec<Vec2> = [(0.0, 0.0), (1.5, 0.0), (1.5, 1.0), (0.0, 1.0)].iter().map(|&(x, y)| Vec2::new(1371.3 + x, -13218.7 + y)).collect();
         assert!((signed_area(&far) - 1.5).abs() < 1e-3, "{}", signed_area(&far));
         assert!((signed_area(&far.iter().rev().copied().collect::<Vec<_>>()) + 1.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn indexed_polygons_agree() {
+        // a wiggly ring of 400 corners, sampled on a lattice over and around it
+        let ring: Vec<Vec2> = (0..400)
+            .map(|index| {
+                let angle = index as f32 / 400.0 * std::f32::consts::TAU;
+                Vec2::new(angle.cos(), angle.sin()) * (100.0 + 30.0 * (angle * 7.0).sin())
+            })
+            .collect();
+        let indexed = IndexedPolygon::new(&ring);
+        for row in -70..=70 {
+            for column in -70..=70 {
+                let point = Vec2::new(column as f32 * 2.03, row as f32 * 2.03);
+                assert_eq!(indexed.contains(point), point_in_polygon(point, &ring), "{point}");
+            }
+        }
+        assert!(!IndexedPolygon::new(&[]).contains(Vec2::ZERO));
     }
 
     #[test]

@@ -55,7 +55,7 @@ pub enum SurfaceKind {
 
 pub struct Renderer {
     scene_pipeline: Pipeline,
-    /// same shader, no depth test: for flat 2D map layers drawn in order
+    /// the map's shader, no depth test: for flat 2D map layers drawn in order
     flat_pipeline: Pipeline,
     /// same shader, additive blending, no depth write: light pools, halos, beams (miniquad turns
     /// the depth test off along with depth writes, so these show through what stands before them)
@@ -138,6 +138,7 @@ impl Renderer {
             VertexAttribute::new("in_uv", VertexFormat::Float2),
         ];
         let scene_shader = shader_with_optional_derivatives(context, "scene", shaders::SCENE_VERTEX, shaders::scene_fragment, uniforms::scene_layout, &[]);
+        let map_shader = shader_with_optional_derivatives(context, "map", shaders::MAP_VERTEX, shaders::scene_fragment, uniforms::scene_layout, &[]);
         let sky_shader = shader_with_optional_derivatives(context, "sky", shaders::SKY_VERTEX, shaders::sky_fragment, uniforms::sky_layout, &[]);
         let precipitation_shader = context
             .new_shader(
@@ -153,7 +154,7 @@ impl Renderer {
         let premultiplied_alpha = Some(BlendState::new(Equation::Add, BlendFactor::One, BlendFactor::OneMinusValue(BlendValue::SourceAlpha)));
         let mut pipeline = |shader: ShaderId, params: PipelineParams| context.new_pipeline(&[BufferLayout::default()], &attributes, shader, params);
         let scene_pipeline = pipeline(scene_shader, depth_tested);
-        let flat_pipeline = pipeline(scene_shader, no_depth);
+        let flat_pipeline = pipeline(map_shader, no_depth);
         let glow_pipeline = pipeline(scene_shader, PipelineParams { depth_write: false, color_blend: additive, ..depth_tested });
         // depth writes on, for miniquad to keep the depth test: `begin_occluded_glow` masks them
         let occluded_glow_pipeline = pipeline(scene_shader, PipelineParams { color_blend: additive, ..depth_tested });
@@ -214,6 +215,15 @@ impl Renderer {
             min: mesh.min,
             max: mesh.max,
         })
+    }
+
+    /// Frees the buffers of a mesh that is no longer drawn.
+    pub fn free(&self, mesh: GpuMesh) {
+        let gl = unsafe { get_internal_gl() };
+        for buffer in mesh.bindings.vertex_buffers {
+            gl.quad_context.delete_buffer(buffer);
+        }
+        gl.quad_context.delete_buffer(mesh.bindings.index_buffer);
     }
 
     /// Camera at `eye` looking at `target`, with a perspective projection of vertical field of
@@ -334,8 +344,21 @@ impl Renderer {
         context.apply_pipeline(&self.flat_pipeline);
     }
 
-    /// Draws flat geometry with an explicit clip-space matrix, no fog.
-    pub fn draw_flat(&self, mesh: &GpuMesh, mvp: Mat4) {
+    /// Limits the flat drawing to a screen rectangle (top-left origin, logical pixels), rounded
+    /// out to whole pixels.
+    pub fn clip_flat(&self, left: f32, top: f32, right: f32, bottom: f32) {
+        let gl = unsafe { get_internal_gl() };
+        let (_, framebuffer_height) = framebuffer_size();
+        let scale = macroquad::prelude::screen_dpi_scale();
+        let (pixel_left, pixel_top) = ((left * scale).floor() as i32, (top * scale).floor() as i32);
+        let (pixel_right, pixel_bottom) = ((right * scale).ceil() as i32, (bottom * scale).ceil() as i32);
+        // the scissor rectangle counts from the bottom
+        gl.quad_context.apply_scissor_rect(pixel_left, framebuffer_height - pixel_bottom, pixel_right - pixel_left, pixel_bottom - pixel_top);
+    }
+
+    /// Draws flat geometry with an explicit clip-space matrix, no fog, its lines (see map.vert)
+    /// `widen` metres wider on each side.
+    pub fn draw_flat(&self, mesh: &GpuMesh, mvp: Mat4, widen: f32) {
         let gl = unsafe { get_internal_gl() };
         let context = gl.quad_context;
         context.apply_bindings(&mesh.bindings);
@@ -347,7 +370,7 @@ impl Renderer {
             tint: [1.0; 4],
             sun: MAP_SUN,
             surface: [0.0; 4],
-            origin: [0.0; 4],
+            origin: [0.0, 0.0, 0.0, widen],
             environment: self.map_environment,
         };
         context.apply_uniforms(UniformsSource::table(&scene_uniforms));

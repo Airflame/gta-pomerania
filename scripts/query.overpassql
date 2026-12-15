@@ -1,4 +1,4 @@
-[out:json][timeout:900][maxsize:2147483648][bbox:54.140,16.040,54.318,16.285];
+[out:json][timeout:900][maxsize:2147483648][bbox:53.885,15.791,54.335,16.813];
 (
   way[highway];
   way[building];
@@ -14,6 +14,7 @@
   relation[type=multipolygon][natural];
   relation[type=multipolygon][leisure];
   relation[type=multipolygon][building];
+  relation[boundary=administrative][admin_level~"^(6|7)$"];
   node[natural=tree];
   node[place];
   node[railway=station];

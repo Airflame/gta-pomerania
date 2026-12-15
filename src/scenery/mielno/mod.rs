@@ -85,6 +85,20 @@ pub fn zone(point: Vec2) -> f32 {
     spit.max(town)
 }
 
+/// Can what the resort builds (see `build`) stand in the box `low`..`high`? (Its pieces stand in
+/// its zone, the arches on the roads into it a little outside.)
+pub fn may_reach(low: Vec2, high: Vec2) -> bool {
+    /// The arches stand within this distance of the zone's edge, m.
+    const ARCH_REACH: f32 = 500.0;
+    let (west, east) = (osm::project(SPIT_WEST_END.0, SPIT_WEST_END.1), osm::project(SPIT_EAST_END.0, SPIT_EAST_END.1));
+    let town = osm::project(TOWN_CENTRE.0, TOWN_CENTRE.1);
+    let boxes = [
+        (west.min(east) - Vec2::splat(SPIT_FADE_END + ARCH_REACH), west.max(east) + Vec2::splat(SPIT_FADE_END + ARCH_REACH)),
+        (town - Vec2::splat(TOWN_FADE_END + ARCH_REACH), town + Vec2::splat(TOWN_FADE_END + ARCH_REACH)),
+    ];
+    boxes.iter().any(|(box_low, box_high)| low.cmple(*box_high).all() && high.cmpge(*box_low).all())
+}
+
 /// Is `point` in the resort (more than halfway into its zone)?
 pub fn in_resort(point: Vec2) -> bool {
     zone(point) > 0.5

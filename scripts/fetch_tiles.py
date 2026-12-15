@@ -8,6 +8,7 @@ tile that keeps timing out is split into four smaller tiles.
 
     python scripts/fetch_tiles.py [tiles_per_side]
 """
+import glob
 import hashlib
 import json
 import os
@@ -99,6 +100,9 @@ def main():
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump({"version": 0.6, "generator": "fetch_tiles.py", "elements": out}, f, ensure_ascii=False, separators=(",", ":"))
     os.replace(tmp, os.path.join(ROOT, "assets", "koszalin.json"))
+    # the result is one file: remove the parts of a map split by tools/pbf2json
+    for part in glob.glob(os.path.join(ROOT, "assets", "koszalin-[0-9]*.json")):
+        os.remove(part)
     print(f"OK: {len(out)} elements")
 
 

@@ -1,6 +1,9 @@
 //! Converts OpenStreetMap data into renderable chunks, collision data,
-//! a drivable road graph and lookup structures (street names, districts). `testing` builds a
-//! small world without the GPU for unit tests.
+//! a drivable road graph and lookup structures (street names, districts, the names of lakes and
+//! rivers). `build` is the global
+//! pass at startup, which works out everything but the meshes; the meshes are built a region at
+//! a time as the camera comes near (`streaming`). `testing` builds a small world without the GPU
+//! for unit tests.
 
 mod areas;
 mod chunks;
@@ -16,11 +19,13 @@ mod road_graph;
 mod roads;
 mod skyline;
 mod street_lamps;
+mod streaming;
 mod structures;
 mod style;
 #[cfg(test)]
 mod testing;
 mod vegetation;
+mod water_names;
 
 use crate::geometry::{self, Grid};
 use crate::osm::MapData;
@@ -30,16 +35,18 @@ use crate::water::SEA_LEVEL;
 use crate::scenery::{landmarks, mielno, props};
 use crate::terrain;
 use areas::Site;
+use chunks::{region_at, region_bounds, Keep, RegionKey};
 use lines::{Density, LinesContext, LinesPart, StreetNames};
 use macroquad::math::Vec2;
 use map2d::build_labels;
+use streaming::{RegionSource, Streaming};
 use style::{map_area_color, WATER_COLOR};
 
 pub use chunks::Chunks;
 pub use indoor::Interior;
 pub use lines::{Surface, SurfaceSegment};
 pub use map2d::{join_chains, Map2D, MapLine, StreetLabel};
-pub use places::Place;
+pub use places::{Place, PlaceKind};
 pub use polyline::{perp, point_at, polyline_length};
 pub use road_graph::{Edge, RoadGraph};
 pub use roads::{road_style, RoadKind, RoadSegment, RoadStyle, Roads};
@@ -47,20 +54,14 @@ pub use skyline::Skyline;
 pub use structures::Barrier;
 pub use style::{divide_color, parse_color, parse_number, pick, scale_color, NEON_COLORS};
 pub use vegetation::{palm, palm_trunk};
+pub use water_names::{LakeName, RiverName, WaterNames};
 
 pub struct World {
-    pub chunks: Vec<GpuMesh>,
-    /// lakes, ponds and rivers, drawn in the water pass
-    pub water: Vec<GpuMesh>,
+    /// the meshes, loaded a region at a time around the camera
+    pub streaming: Streaming,
     /// the Baltic Sea north of the coastline, flat (drawn only without the elevation file: else
     /// the water pass draws the sea round the camera, with its waves)
     pub sea: Option<GpuMesh>,
-    /// additive light geometry (lamp pools, halos), drawn after the opaque chunks
-    pub glow: Vec<GpuMesh>,
-    /// additive lights that nearer geometry hides (the malls' lights), drawn with them
-    pub occluded_glow: Vec<GpuMesh>,
-    /// the terrain, in chunks
-    pub ground: Vec<GpuMesh>,
     walls: Vec<(Vec2, Vec2)>,
     wall_grid: Grid,
     /// parapets and guard rails on bridges and ramps (they only stop what is at their height)
@@ -79,8 +80,9 @@ pub struct World {
     pub places: Vec<Place>,
     /// street labels sorted by priority (major roads and long stretches first)
     pub labels: Vec<StreetLabel>,
+    pub water_names: WaterNames,
     pub map2d: Map2D,
-    /// heights of the static scenery, for aircraft
+    /// heights of the static scenery, for aircraft (filled in as regions are built)
     pub skyline: Skyline,
     /// the corners of the built-up area (the bounds of the buildings)
     pub bounds_min: Vec2,
@@ -88,8 +90,7 @@ pub struct World {
     pub stats: String,
 }
 
-/// The full terrain grid reaches this far beyond the buildings, the coarse ground the next further.
-const DETAILED_GROUND_MARGIN: f32 = 1500.0;
+/// The coarse ground reaches this far beyond the terrain grid (or the buildings, without one), m.
 const COARSE_GROUND_REACH: f32 = 6000.0;
 const ROAD_SEGMENT_GRID_CELL: f32 = 40.0;
 const WALL_GRID_CELL: f32 = 24.0;
@@ -97,8 +98,6 @@ const BARRIER_GRID_CELL: f32 = 24.0;
 const SURFACE_GRID_CELL: f32 = 30.0;
 /// Raised surfaces are found this far beyond their sides.
 const SURFACE_GRID_MARGIN: f32 = 1.0;
-/// Mielno's palms stand clear of buildings and of roads by this much.
-const RESORT_PALM_ROAD_CLEARANCE: f32 = 2.6;
 
 /// The street name of each way (None for ways that are not drawn roads).
 fn way_names(data: &MapData, names: &mut StreetNames) -> Vec<Option<u32>> {
@@ -114,19 +113,6 @@ fn way_names(data: &MapData, names: &mut StreetNames) -> Vec<Option<u32>> {
         .collect()
 }
 
-/// Mielno's palms along its streets. Returns how many there are.
-fn resort_road_palms(chunks: &mut Chunks, data: &MapData, site: &Site) -> usize {
-    let mut count = 0;
-    for way in &data.ways {
-        let Some(style) = road_style(&way.tags) else { continue };
-        let street = matches!(style.kind, RoadKind::Major | RoadKind::Minor) && !way.tags.contains_key("tunnel");
-        if street && way.points.iter().any(|point| mielno::in_resort(*point)) {
-            count += mielno::road_palms(chunks, &way.points, style.half_width, &|point| site.in_building(point) || site.near_road(point, RESORT_PALM_ROAD_CLEARANCE));
-        }
-    }
-    count
-}
-
 /// Indexes the segment `ends` gives for each item under the item's position in `items`.
 fn segment_grid<T>(cell_size: f32, items: &[T], ends: impl Fn(&T) -> (Vec2, Vec2)) -> Grid {
     let mut grid = Grid::new(cell_size);
@@ -137,36 +123,55 @@ fn segment_grid<T>(cell_size: f32, items: &[T], ends: impl Fn(&T) -> (Vec2, Vec2
     grid
 }
 
-pub fn build(data: &MapData, sea_triangles: &[[Vec2; 3]], renderer: &Renderer) -> World {
+/// The coarse ground of every region over the terrain grid (or the buildings' bounds, without
+/// one) and `COARSE_GROUND_REACH` beyond.
+fn coarse_ground(renderer: &Renderer, bounds_min: Vec2, bounds_max: Vec2) -> Vec<(RegionKey, GpuMesh)> {
+    let (low, high) = terrain::grid_bounds().unwrap_or((bounds_min, bounds_max));
+    let (first, last) = (region_at(low - Vec2::splat(COARSE_GROUND_REACH)), region_at(high + Vec2::splat(COARSE_GROUND_REACH)));
+    let keys: Vec<RegionKey> = (first.1..=last.1).flat_map(|row| (first.0..=last.0).map(move |column| (column, row))).collect();
+    let meshes = parallel::map(&keys, |key| {
+        let (low, high) = region_bounds(*key);
+        terrain::coarse_ground(low, high)
+    });
+    keys.into_iter().zip(meshes).filter_map(|(key, mesh)| Some((key, renderer.upload(&mesh)?))).collect()
+}
+
+/// The global pass: everything but the meshes (collision, the road graph, the 2D map, the
+/// labels, the malls' interiors), for the whole map. The builders run as they would for the
+/// meshes, but keep none (see `Keep::Nothing`); then the worker that builds the regions' meshes
+/// takes over the data.
+pub fn build(mut data: MapData, sea_triangles: &[[Vec2; 3]], renderer: &Renderer) -> World {
+    let keep = Keep::Nothing;
+    // (only the map draws them)
+    let borders = std::mem::take(&mut data.borders);
     // bounds from buildings: long roads, rivers and the coastline run far outside the downloaded area
     let (bounds_min, bounds_max) = geometry::bounds_of(data.areas.iter().filter(|area| area.tags.contains_key("building")).flat_map(|area| area.outer.iter().copied()));
-    let density = Density::of_buildings(data);
-    let hints = landmarks::Hints::find(data);
+    let density = Density::of_buildings(&data);
+    let hints = landmarks::Hints::find(&data);
 
     // ---- elevations of roads, railways and waterways (bridges, ramps)
-    let elevation = elevation::solve(data);
+    let elevation = elevation::solve(&data);
 
     // ---- linear features: roads, rails, waterways
     let mut names = StreetNames::default();
-    let way_names = way_names(data, &mut names);
-    let junctions = lines::road_junctions(data);
-    let context = LinesContext { data, elevation: &elevation, density: &density, way_names: &way_names, junctions: &junctions };
-    let (lines, mut meshes) = lines::linear_features(&context);
+    let way_names = way_names(&data, &mut names);
+    let junctions = lines::road_junctions(&data);
+    let all_ways: Vec<u32> = (0..data.ways.len() as u32).collect();
+    let context = LinesContext { data: &data, elevation: &elevation, density: &density, way_names: &way_names, junctions: &junctions };
+    let (lines, _) = lines::linear_features(&context, &all_ways, keep);
     let LinesPart { chunks: _, barriers, surfaces, surface_segments, road_segments, map_lines, named, road_count } = lines;
     let labels = build_labels(named);
     let road_segment_grid = segment_grid(ROAD_SEGMENT_GRID_CELL, &road_segments, |segment| (segment.start, segment.end));
 
     // ---- areas (landuse/nature/water) and buildings
     let roads = Roads { segments: &road_segments, grid: &road_segment_grid };
-    let site = Site::new(data, roads);
-    let (areas, area_meshes) = areas::area_features(data, &site, &hints);
-    meshes.extend(area_meshes);
-    let (mut chunks, pieces) = Chunks::concat(meshes);
+    let site = Site::new(&data, roads);
+    let lifts = areas::layer_lifts(&data);
+    let all_areas: Vec<u32> = (0..data.areas.len() as u32).collect();
+    let (areas, _) = areas::area_features(&data, &all_areas, &lifts, &site, &hints, keep);
     let mut walls = areas.walls;
     let interiors = areas.interiors;
     let building_count = areas.building_count;
-    let mut tree_count = areas.tree_count;
-    let plant_count = areas.plant_count;
     // Map: the sea, areas by layer, then the buildings on top
     let mut ground = areas.ground;
     ground.sort_by(|first, second| first.0.total_cmp(&second.0));
@@ -174,17 +179,13 @@ pub fn build(data: &MapData, sea_triangles: &[[Vec2; 3]], renderer: &Renderer) -
         .iter()
         .map(|triangle| (*triangle, map_area_color(WATER_COLOR)))
         .chain(ground.into_iter().map(|(_, triangle, color)| (triangle, map_area_color(color))));
-    let map = Map2D { triangles: map_area_triangles.chain(areas.map.triangles).collect(), lines: map_lines, outlines: areas.map.outlines };
+    let map = Map2D { triangles: map_area_triangles.chain(areas.map.triangles).collect(), lines: map_lines, outlines: areas.map.outlines, borders };
 
-    tree_count += vegetation::single_trees(&mut chunks, data, &site, &hints);
-    tree_count += vegetation::tree_rows(&mut chunks, data, &site);
-
-    // street furniture, walls, piers, masts, boats, beach umbrellas
-    let mut prop_count = props::build(&mut chunks, data, roads, &mut walls, &hints.park);
-
-    // Mielno: palms along the streets, the deptak, the set pieces and the beach
-    tree_count += resort_road_palms(&mut chunks, data, &site);
-    prop_count += mielno::build(&mut chunks, data, roads, &mut walls, &|point| site.in_building(point));
+    // the walls of street furniture, walls, piers, Mielno's set pieces and beach
+    let mut chunks = Chunks::new(keep);
+    let mut prop_count = props::build(&mut chunks, &data, roads, &mut walls, &hints.park);
+    prop_count += mielno::build(&mut chunks, &data, roads, &mut walls, &|point| site.in_building(point));
+    drop(site);
 
     // the Baltic Sea north of the coastline
     let sea = {
@@ -196,11 +197,10 @@ pub fn build(data: &MapData, sea_triangles: &[[Vec2; 3]], renderer: &Renderer) -
     };
 
     let wall_grid = segment_grid(WALL_GRID_CELL, &walls, |wall| *wall);
-    let road_graph = RoadGraph::build(data, &elevation);
-    let places = places::find_places(data);
-
-    // ---- ground: the full terrain grid around the city, coarser beyond
-    let ground = terrain::ground_meshes(renderer, bounds_min - Vec2::splat(DETAILED_GROUND_MARGIN), bounds_max + Vec2::splat(DETAILED_GROUND_MARGIN), COARSE_GROUND_REACH);
+    let road_graph = RoadGraph::build(&data, &elevation);
+    let places = places::find_places(&data);
+    let water_names = water_names::find(&data);
+    let coarse = coarse_ground(renderer, bounds_min, bounds_max);
 
     let barrier_grid = segment_grid(BARRIER_GRID_CELL, &barriers, |barrier| (barrier.start, barrier.end));
     let mut surface_grid = Grid::new(SURFACE_GRID_CELL);
@@ -211,41 +211,20 @@ pub fn build(data: &MapData, sea_triangles: &[[Vec2; 3]], renderer: &Renderer) -
         surface_grid.insert_box(start.min(end) - margin, start.max(end) + margin, index as u32);
     }
 
-    // ---- skyline raster for aircraft (from the opaque geometry, before it goes to the GPU)
-    let mut skyline = Skyline::new(bounds_min, bounds_max);
-    skyline.add_meshes(&chunks.opaque.values().collect::<Vec<_>>());
-    // only solid structures count: trees and street furniture are flown through
-    skyline.keep_solid(&walls, &site.footprints);
-
-    // ---- upload chunks
-    let vertex_count = chunks.opaque.values().chain(chunks.glow.values()).chain(chunks.occluded_glow.values()).chain(chunks.water.values()).map(|mesh| mesh.vertices.len()).sum::<usize>();
-    let opaque_meshes: Vec<GpuMesh> = chunks.opaque.values().filter_map(|mesh| renderer.upload(mesh)).collect();
-    let glow_meshes: Vec<GpuMesh> = chunks.glow.values().filter_map(|mesh| renderer.upload(mesh)).collect();
-    let occluded_glow_meshes: Vec<GpuMesh> = chunks.occluded_glow.values().filter_map(|mesh| renderer.upload(mesh)).collect();
-    let water_meshes: Vec<GpuMesh> = chunks.water.values().filter_map(|mesh| renderer.upload(mesh)).collect();
-    // the CPU copies of the meshes are no longer needed
-    parallel::drop_later((chunks, pieces));
-
     let stats = format!(
-        "{} buildings, {} road ways, {} trees, {} plants, {} props, {} chunks, {:.1}M vertices, {} graph nodes, {} raised lines",
+        "{} buildings, {} road ways, {} props, {} graph nodes, {} raised lines, {} ground blocks",
         building_count,
         road_count,
-        tree_count,
-        plant_count,
         prop_count,
-        opaque_meshes.len(),
-        vertex_count as f32 / 1e6,
         road_graph.nodes.len(),
-        surfaces.len()
+        surfaces.len(),
+        coarse.len()
     );
 
+    let source = RegionSource { data, elevation, density, hints, junctions, way_names, lifts, road_segments: road_segments.clone(), walls: walls.clone() };
     World {
-        chunks: opaque_meshes,
-        water: water_meshes,
+        streaming: Streaming::start(source, coarse),
         sea,
-        glow: glow_meshes,
-        occluded_glow: occluded_glow_meshes,
-        ground,
         walls,
         wall_grid,
         barriers,
@@ -260,10 +239,19 @@ pub fn build(data: &MapData, sea_triangles: &[[Vec2; 3]], renderer: &Renderer) -
         road_graph,
         places,
         labels,
+        water_names,
         map2d: map,
-        skyline,
+        skyline: Skyline::default(),
         bounds_min,
         bounds_max,
         stats,
+    }
+}
+
+impl World {
+    /// Loads the meshes of the regions within `radius` of `camera` and frees those far beyond
+    /// (see `Streaming::update`); with `complete` it waits for all of them.
+    pub fn stream(&mut self, renderer: &Renderer, camera: Vec2, radius: f32, complete: bool) {
+        self.streaming.update(renderer, &mut self.skyline, camera, radius, complete);
     }
 }

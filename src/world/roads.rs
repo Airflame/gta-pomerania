@@ -40,6 +40,7 @@ impl RoadKind {
 }
 
 /// A straight piece of a road's centre line.
+#[derive(Clone, Copy)]
 pub struct RoadSegment {
     pub start: Vec2,
     pub end: Vec2,

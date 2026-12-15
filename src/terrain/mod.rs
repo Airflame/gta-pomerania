@@ -16,7 +16,7 @@
 //! - `levelling`: softening the survey, levelling the lakes and the building pads
 //! - `bed`: how deep the lakes and the sea are, and the water map the renderer reads
 //! - `conform`: cutting ground layers along the grid's triangles
-//! - `ground`: the ground mesh
+//! - `ground`: the ground mesh, detailed a region at a time and coarse elsewhere
 
 mod bed;
 mod conform;
@@ -28,7 +28,7 @@ mod tests;
 
 pub use bed::{WaterMap, WATER_MAP_DEPTH_RANGE};
 pub use conform::conform;
-pub use ground::{ground_meshes, GROUND_SINK, GROUND_UV};
+pub use ground::{coarse_ground, detailed_ground, grid_bounds, GROUND_SINK, GROUND_UV};
 
 use crate::osm::{self, MapData};
 use crate::parallel;

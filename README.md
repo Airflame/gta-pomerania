@@ -1,9 +1,10 @@
 # GTA Pomerania
 
-An open-world driving game set in **Koszalin, Poland**, the coast around **Jezioro Jamno** and the surroundings,
-written in Rust. It is loosely inspired by GTA Vice City aesthetically. You drive around a faithful 3D model of 
-the region (316 km²: a rectangle roughly 16 km east to west by 20 km north to south.), take any car or aircraft 
-you like and explore.
+An open-world driving game set in **Koszalin, Poland**, the coast around **Jezioro Jamno** and the whole of
+**powiat koszaliński** around them (Mielno, Sianów, Polanów, Bobolice, Będzino, Biesiekierz, Manowo, Świeszyno) 
+including some towns from powiat białogardzki (Białogard, Karlino, Tychowo), written in Rust. It is loosely inspired by 
+GTA Vice City aesthetically. You drive around a faithful 3D model of the region (3334 km²: a rectangle roughly 67 km 
+east to west by 50 km north to south), take any car or aircraft you like and explore.
 
 The whole city is built from real **OpenStreetMap** data, so the streets, building
 footprints, parks, forests, lakes, railway lines and district names all match the real places. The ground
@@ -34,7 +35,9 @@ hills, and bridges, viaducts and underpasses are lifted or sunk to match.
 cargo run --release
 ```
 
-The map data (`assets/koszalin.json`, about 33 MB) is already included. The most reliable way to refresh it
+The map data (about 115 MB) is already included, split into parts of at most 45 MB so that each stays under
+GitHub's file size limit: `assets/koszalin.json`, `assets/koszalin-2.json`, `assets/koszalin-3.json`. The game
+reads them one after another. The most reliable way to refresh it
 with the latest OSM data is the Geofabrik extract of the Zachodniopomorskie voivodeship (about 100 MB). The
 script downloads it, verifies its checksum and converts it with the small Rust tool in `tools/pbf2json`, which is
 built on first use. On Windows with the GNU toolchain it falls back to the MSVC toolchain.
@@ -46,8 +49,9 @@ built on first use. On Windows with the GNU toolchain it falls back to the MSVC 
 
 Pass `--no-download` (`-NoDownload` in PowerShell) to convert an extract you have already downloaded.
 
-The bounding box (54.140–54.318 N, 16.040–16.285 E: Koszalin, Jamno, the lake, Mielno and the Baltic
-coast) and the feature selection are in `scripts/query.overpassql`. The converter reads both from that file.
+The bounding box (53.885–54.335 N, 15.791–16.813 E: powiat koszaliński, with Koszalin in its middle, and the
+Baltic coast) and the feature selection are in `scripts/query.overpassql`. The converter reads both from that
+file, and splits its output into parts when it is larger than 45 MB.
 The same data can also be queried from the Overpass API when its public servers aren't overloaded:
 
 ```sh
@@ -62,7 +66,10 @@ If the Overpass servers time out on the full query, it can be downloaded in tile
 python scripts/fetch_tiles.py 3     # 3×3 tiles, merged into assets/koszalin.json
 ```
 
-The elevation model (`assets/koszalin_dem.bin`, about 2 MB) is included too. The `tools/dem` tool rebuilds it from
+These two write the whole map into one file (and remove the parts of a split one), which is fine to play
+with but too large to commit to GitHub.
+
+The elevation model (`assets/koszalin_dem.bin`, about 16 MB) is included too. The `tools/dem` tool rebuilds it from
 the public [Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) on AWS (Terrarium PNGs, z13 averaged to a
 grid of about 22 m). It reads the bounding box from `scripts/query.overpassql`, adds a 3 km margin and caches the
 tiles in `target/dem-tiles`; `--preview relief.png` also writes a shaded relief picture. If the file is missing,
@@ -89,7 +96,7 @@ stay at ground level, the line above is raised over them and the passage under i
 | F / Enter | get in / out of a car; you can take any car, including traffic |
 | V / C | camera mode: chase / far / bonnet / top-down (on foot: over the shoulder / far / first person / top-down) |
 | Mouse, wheel | look around the car (the camera swings back behind it when the mouse stands still), camera distance |
-| M | full map of Koszalin with street names (wheel: zoom, drag: pan) |
+| M | full map of the region (wheel: zoom, drag: pan): the city, towns and villages, and zoomed in the districts and street names; lakes and rivers; the borders of the powiats and gminas |
 | Esc | pause menu: resume, settings (render distance, mouse sensitivity, season, weather; saved to `settings.json`), quit |
 | N | spawn a car in front of you |
 | J | spawn a plane in front of you |
@@ -156,7 +163,8 @@ glowing rooftop trims; wet asphalt that reflects the sky; clear water over sandy
 and deep blue further out, mirroring the sky at low angles, glittering in the sun and the moonlight, with light
 rippling over the bed; the Baltic's waves rolling in with the wind and breaking in foam on the beach; coloured street lamps with
 pools of light; palm trees; glowing car lights, headlight beams and neon underglow; and a pink/cyan
-HUD with a dark neon map.
+HUD with a dark neon map, which names places, lakes, rivers and streets and marks the borders of the powiats
+(orange) and gminas (pale amber).
 
 Every vehicle has a radio. The game comes without songs, so you fill the stations with your own music: open
 `tools/radio` (`cargo run --release --manifest-path tools/radio/Cargo.toml`) and drop folders of music on its window.
@@ -195,18 +203,18 @@ Each module starts with a comment saying what is in it and how it is divided.
 | `src/cli.rs` | command-line options (the debug flags below) |
 | `src/settings.rs` | the settings saved in `settings.json` |
 | `src/radio/` | the radio heard in vehicles: the stations' `library` (shared with `tools/radio`), the live `schedule`, the sound output (`player`) |
-| `src/osm.rs` | loads Overpass JSON, projects lat/lon to local metres, assembles multipolygons |
+| `src/osm.rs` | loads Overpass JSON, projects lat/lon to local metres, assembles multipolygons and the borders of the powiats and gminas |
 | `src/terrain/` | elevation model: loads the DEM (`dem`), smooths it and levels the sea, lakes and building pads (`levelling`), digs the beds of the lakes and the sea and builds the water map (`bed`), cuts ground layers along its triangles (`conform`), builds the ground mesh (`ground`) |
 | `src/water/` | the water's surface: the levels of the lakes and the sea, what is in the water at a point, and the sea's rolling `waves` |
 | `src/geometry.rs` | 2D geometry: triangulation (earcut), OBB, spatial hash grid, smoothstep and angle helpers |
 | `src/parallel.rs` | runs world-building work on all cores |
-| `src/world/` | builds the city from the map: road ribbons and markings (`roads`, `ribbons`, `lines`), bridges and tunnels (`elevation`, `structures`), land use (`areas`), trees, bushes, reeds and grass and where they grow (`vegetation`), street lamps, the road graph for the traffic, the skyline for aircraft, street names and districts (`places`, `queries`), buildings that can be walked into (`indoor`), the 2D map (`map2d`) and the GPU chunks (`chunks`) |
+| `src/world/` | builds the city from the map: road ribbons and markings (`roads`, `ribbons`, `lines`), bridges and tunnels (`elevation`, `structures`), land use (`areas`), trees, bushes, reeds and grass and where they grow (`vegetation`), street lamps, the road graph for the traffic, the skyline for aircraft, street names and districts (`places`, `queries`), the names of lakes and rivers on the map (`water_names`), buildings that can be walked into (`indoor`), the 2D map (`map2d`), the GPU chunks and the regions they are grouped in (`chunks`), and loading the regions around the camera on a worker thread (`streaming`) |
 | `src/scenery/` | what stands in the world: generic `buildings` (styles, roofs, details), street furniture, walls, piers and boats (`props`), the hand-modelled `landmarks`, the `campus` of Politechnika Koszalińska, the `park` with the Filharmonia, the `mielno` resort, the shopping `malls` Forum and Emka (outside and in); shared mesh `shapes` and `lettering` |
 | `src/environment/` | the sky and the climate: the day and night cycle (`daynight`), the calendar (`season`), and the `weather` (spells, lightning, its look on the sky and the light, rain and snow) |
 | `src/render/` | miniquad renderer: meshes, GPU chunks, frustum culling, shader uniforms, the precipitation pass, the `water` pass (lakes, rivers and the sea with its waves); GLSL shaders in `src/render/shaders/` (`nature.glsl`: the ground covers and foliage colours) |
 | `src/vehicle/` | vehicles: kinds, ground contact and collisions; `car` (driving, driving into the water, AI traffic, models) and `aircraft` (flight, tractor beam, models) |
 | `src/game/` | the game loop: camera, input (`controls`, the mouse `pointer`), walking, wading and swimming (`on_foot`), the jointed and animated `person`, the player's and parked vehicles, traffic around the player, teleports, drawing the scene and the HUD (`scene`, `overlay`) |
-| `src/ui/` | the HUD (neon text, logo, fonts, text cache), the window `icon`, the minimap and full map with street labels, the menus, the loading screen |
+| `src/ui/` | the HUD (neon text, logo, fonts, text cache), the window `icon`, the minimap and full map (`map/`: borders, and the names of places, lakes, rivers and streets), the menus, the loading screen |
 | `tools/pbf2json` | separate tool: converts an `.osm.pbf` extract into the game's Overpass-style JSON |
 | `tools/dem` | separate tool: builds `assets/koszalin_dem.bin` from Terrain Tiles |
 | `tools/loading_art` | separate tool: builds the loading screen collage `assets/loading.png` from photos on Wikimedia Commons |

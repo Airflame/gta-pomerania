@@ -9,8 +9,14 @@
 //! is kept if it matches the tags and has a node inside the box. Ways keep their geometry beyond the
 //! box up to a margin of about 15 km, like Overpass returns whole ways.
 //!
-//! The file is read three times: relations first (to know which ways are multipolygon members),
+//! The file is read three times: relations first (to know which ways are relation members),
 //! then nodes (coordinates near the box, and point features inside it), then ways.
+//!
+//! An output larger than `MAX_PART_BYTES` is split into parts, each a JSON file of its own, so
+//! that each stays well under GitHub's file size limit: `koszalin.json` holds the first elements,
+//! `koszalin-2.json`, `koszalin-3.json`, ... the next ones, in order (the game reads them one
+//! after another, see `osm::part_path`). Parts left over from an earlier, larger output are
+//! removed.
 
 use osmpbf::{Element, ElementReader, RelMemberType};
 use serde_json::{json, Map, Value};
@@ -29,6 +35,11 @@ const COORDINATE_SCALE: f64 = 1e7;
 const BBOX_SETTING: &str = "[bbox:";
 /// What Overpass writes before the elements.
 const HEADER: &str = "{\"version\":0.6,\"generator\":\"pbf2json\",\"osm3s\":{\"copyright\":\"The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.\"},\"elements\":[";
+/// What Overpass writes after the elements.
+const FOOTER: &[u8] = b"]}\n";
+/// A part of the output holds at most this many bytes (GitHub warns about files over 50 MB and
+/// refuses those over 100 MB).
+const MAX_PART_BYTES: usize = 45_000_000;
 const USAGE: &str = "usage: pbf2json <input.osm.pbf> <output.json> (--query scripts/query.overpassql | --bbox s,w,n,e)";
 
 #[derive(Clone, Copy)]
@@ -74,9 +85,11 @@ fn way_wanted(tags: &Tags) -> bool {
         || is(tags, "man_made", &["pier", "tower", "breakwater", "groyne", "mast"])
 }
 
-/// `relation[type=multipolygon][...]` statements of the query.
+/// `relation[...]` statements of the query: multipolygons of the wanted kinds, and the borders of
+/// powiats (admin level 6) and gminas (7).
 fn relation_wanted(tags: &Tags) -> bool {
-    is(tags, "type", &["multipolygon"]) && ["landuse", "natural", "leisure", "building"].iter().any(|key| has(tags, key))
+    (is(tags, "type", &["multipolygon"]) && ["landuse", "natural", "leisure", "building"].iter().any(|key| has(tags, key)))
+        || (is(tags, "boundary", &["administrative"]) && is(tags, "admin_level", &["6", "7"]))
 }
 
 /// `node[...]` statements of the query.
@@ -167,7 +180,7 @@ fn run() -> Result<(), String> {
     let started = std::time::Instant::now();
     let read = |what: &str| ElementReader::from_path(&input).map_err(|error| format!("cannot open {input} for {what}: {error}"));
 
-    // ---- pass 1: multipolygon relations of the wanted kinds
+    // ---- pass 1: relations of the wanted kinds
     let mut relations: Vec<Relation> = Vec::new();
     read("relations")?
         .for_each(|element| {
@@ -191,7 +204,7 @@ fn run() -> Result<(), String> {
         })
         .map_err(|error| error.to_string())?;
     let member_ways: HashSet<i64> = relations.iter().flat_map(|relation| relation.members.iter().filter(|member| member.kind == "way").map(|member| member.id)).collect();
-    eprintln!("pass 1: {} multipolygon relations ({:.1}s)", relations.len(), started.elapsed().as_secs_f32());
+    eprintln!("pass 1: {} relations ({:.1}s)", relations.len(), started.elapsed().as_secs_f32());
 
     // ---- pass 2: node coordinates near the box, point features inside it
     let mut coordinates: Vec<(i64, f64, f64)> = Vec::new();
@@ -217,7 +230,7 @@ fn run() -> Result<(), String> {
 
     // ---- pass 3: ways
     let mut ways: Vec<Value> = Vec::new();
-    // geometry of multipolygon member ways, and whether they touch the box
+    // geometry of relation member ways, and whether they touch the box
     let mut member_geometry: HashMap<i64, (Vec<Value>, bool)> = HashMap::new();
     read("ways")?
         .for_each(|element| {
@@ -277,31 +290,63 @@ fn run() -> Result<(), String> {
         relations_json.push(json!({"type": "relation", "id": relation.id, "members": members, "tags": tags_json(&relation.tags)}));
     }
 
-    // ---- write (to a temporary file first, so a failed run leaves the old output)
-    let partial = format!("{output}.tmp");
-    {
+    // ---- the elements, in parts of at most MAX_PART_BYTES
+    let mut parts: Vec<Vec<u8>> = Vec::new();
+    for element in points.iter().chain(ways.iter()).chain(relations_json.iter()) {
+        let text = serde_json::to_vec(element).map_err(|error| error.to_string())?;
+        let starts_part = parts.last().is_none_or(|part| part.len() + text.len() + b",\n".len() + FOOTER.len() > MAX_PART_BYTES && part.len() > HEADER.len());
+        if starts_part {
+            parts.push(HEADER.as_bytes().to_vec());
+        } else {
+            parts.last_mut().expect("a part was started").extend_from_slice(b",\n");
+        }
+        parts.last_mut().expect("a part was started").extend_from_slice(&text);
+    }
+    if parts.is_empty() {
+        parts.push(HEADER.as_bytes().to_vec());
+    }
+
+    // ---- write (to temporary files first, so a failed run leaves the old output)
+    let paths: Vec<String> = (1..=parts.len()).map(|number| part_path(&output, number)).collect();
+    for (part, path) in parts.iter_mut().zip(&paths) {
+        part.extend_from_slice(FOOTER);
+        let partial = format!("{path}.tmp");
         let file = std::fs::File::create(&partial).map_err(|error| format!("cannot create {partial}: {error}"))?;
         let mut writer = BufWriter::new(file);
-        let io_error = |error: std::io::Error| error.to_string();
-        writer.write_all(HEADER.as_bytes()).map_err(io_error)?;
-        for (index, element) in points.iter().chain(ways.iter()).chain(relations_json.iter()).enumerate() {
-            if index > 0 {
-                writer.write_all(b",\n").map_err(io_error)?;
-            }
-            serde_json::to_writer(&mut writer, element).map_err(|error| error.to_string())?;
-        }
-        writer.write_all(b"]}\n").map_err(io_error)?;
-        writer.flush().map_err(io_error)?;
+        writer.write_all(part).and_then(|_| writer.flush()).map_err(|error| format!("cannot write {partial}: {error}"))?;
     }
-    std::fs::rename(&partial, &output).map_err(|error| format!("cannot move {partial} to {output}: {error}"))?;
+    for path in &paths {
+        let partial = format!("{path}.tmp");
+        std::fs::rename(&partial, path).map_err(|error| format!("cannot move {partial} to {path}: {error}"))?;
+    }
+    // parts of an earlier, larger output
+    for number in parts.len() + 1.. {
+        let stale = part_path(&output, number);
+        if std::fs::remove_file(&stale).is_err() {
+            break;
+        }
+    }
     eprintln!(
-        "wrote {output}: {} nodes, {} ways, {} relations ({:.1}s)",
+        "wrote {}: {} nodes, {} ways, {} relations ({:.1}s)",
+        paths.join(", "),
         points.len(),
         ways.len(),
         relations_json.len(),
         started.elapsed().as_secs_f32()
     );
     Ok(())
+}
+
+/// The path of part `number` (from 1) of the output `output`: the output itself, then
+/// `name-2.json`, `name-3.json`, ... beside it. (The game finds them with `osm::part_path`.)
+fn part_path(output: &str, number: usize) -> String {
+    if number == 1 {
+        return output.to_string();
+    }
+    match output.rfind('.').filter(|&dot| !output[dot..].contains(['/', '\\'])) {
+        Some(dot) => format!("{}-{number}{}", &output[..dot], &output[dot..]),
+        None => format!("{output}-{number}"),
+    }
 }
 
 fn main() {

@@ -73,6 +73,10 @@ impl Game {
         let visibility = self.weather.visibility();
         renderer.fog_start = (distance * FOG_START_SHARE + height * FOG_START_PER_HEIGHT) * visibility;
         renderer.fog_end = (distance + height * FOG_END_PER_HEIGHT).min(distance.max(HIGH_VIEW_DISTANCE)) * visibility;
+        // the regions in sight (a screenshot waits for all of them)
+        let fog_end = renderer.fog_end;
+        self.world.stream(&self.renderer, eye_point, fog_end, self.complete_world);
+        let renderer = &mut self.renderer;
 
         // Near clip plane as far out as the free space below the camera allows. The ground is
         // made of layers a few centimetres apart, which a near plane at 0.8 m can only keep
@@ -158,12 +162,12 @@ impl Game {
     fn draw_opaque(&self, overlay: Option<usize>) {
         let renderer = &self.renderer;
         let camera = Vec2::new(renderer.camera_position.x, renderer.camera_position.z);
-        for ground in &self.world.ground {
+        for ground in self.world.streaming.ground() {
             if renderer.is_visible(ground.min, ground.max) {
                 renderer.draw(ground, Mat4::IDENTITY, [1.0; 3]);
             }
         }
-        for chunk in &self.world.chunks {
+        for chunk in self.world.streaming.opaque() {
             if renderer.is_visible(chunk.min, chunk.max) {
                 renderer.draw(chunk, Mat4::IDENTITY, [1.0; 3]);
             }
@@ -192,7 +196,7 @@ impl Game {
         let renderer = &self.renderer;
         renderer.begin_water();
         renderer.draw_sea(&self.waves, self.world.sea.as_ref());
-        for water in &self.world.water {
+        for water in self.world.streaming.water() {
             if renderer.is_visible(water.min, water.max) {
                 renderer.draw_lakes(water, &self.waves);
             }
@@ -204,13 +208,13 @@ impl Game {
     fn draw_glow(&self, overlay: Option<usize>) {
         let renderer = &self.renderer;
         let camera = Vec2::new(renderer.camera_position.x, renderer.camera_position.z);
-        for chunk in &self.world.glow {
+        for chunk in self.world.streaming.glow() {
             if renderer.is_visible(chunk.min, chunk.max) {
                 renderer.draw(chunk, Mat4::IDENTITY, [1.0; 3]);
             }
         }
         renderer.begin_occluded_glow();
-        for chunk in &self.world.occluded_glow {
+        for chunk in self.world.streaming.occluded_glow() {
             if renderer.is_visible(chunk.min, chunk.max) {
                 renderer.draw(chunk, Mat4::IDENTITY, [1.0; 3]);
             }
