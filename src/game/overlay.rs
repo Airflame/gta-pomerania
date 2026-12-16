@@ -42,21 +42,21 @@ const STREET_SPACING: f32 = 46.0;
 /// The speedometer: the number ending this far left of the unit, the unit; the vehicle's name
 /// above them, the flight line above that and the warning above it (heights above the
 /// baseline, sizes).
-const SPEED_SIZE: f32 = 68.0;
-const SPEED_RIGHT: f32 = 70.0;
-const UNIT_LEFT: f32 = 58.0;
-const UNIT_SIZE: f32 = 24.0;
-const VEHICLE_NAME: (f32, f32) = (68.0, 18.0);
-const FLIGHT_LINE: (f32, f32) = (96.0, 22.0);
-const WARNING: (f32, f32) = (128.0, 26.0);
-const ON_FOOT_HINT_SIZE: f32 = 20.0;
+pub(super) const SPEED_SIZE: f32 = 68.0;
+pub(super) const SPEED_RIGHT: f32 = 70.0;
+pub(super) const UNIT_LEFT: f32 = 58.0;
+pub(super) const UNIT_SIZE: f32 = 24.0;
+pub(super) const VEHICLE_NAME: (f32, f32) = (68.0, 18.0);
+pub(super) const FLIGHT_LINE: (f32, f32) = (96.0, 22.0);
+pub(super) const WARNING: (f32, f32) = (128.0, 26.0);
+pub(super) const ON_FOOT_HINT_SIZE: f32 = 20.0;
 /// Warnings blink at this rate (1/s), on for this share of the time.
-const BLINK_RATE: f64 = 3.0;
-const BLINK_ON: f64 = 0.6;
+pub(super) const BLINK_RATE: f64 = 3.0;
+pub(super) const BLINK_ON: f64 = 0.6;
 /// A stall is warned of below this share above the stall speed.
 const STALL_WARNING: f32 = 1.1;
 /// m/s -> km/h
-const KMH_PER_MS: f32 = 3.6;
+pub(super) const KMH_PER_MS: f32 = 3.6;
 /// The radio station tuned to, at the top in the middle: its name (baseline, size) and the song
 /// under it (baseline, size).
 const RADIO_STATION: (f32, f32) = (64.0, 36.0);
@@ -72,8 +72,8 @@ const ATTRIBUTION_SIZE: f32 = 14.0;
 const ATTRIBUTION_COLOR: Color = Color::from_rgba(220, 200, 240, 170);
 
 /// The help: headings and lines of the controls.
-const HELP_HEADINGS: [&str; 4] = ["CONTROLS", "ON FOOT", "FLYING", "FLYING SAUCER"];
-const HELP: [&str; 30] = [
+const HELP_HEADINGS: [&str; 5] = ["CONTROLS", "ON FOOT", "TRAINS", "FLYING", "FLYING SAUCER"];
+const HELP: [&str; 34] = [
     "CONTROLS",
     "W / S, arrows   accelerate / brake, reverse",
     "A / D           steer",
@@ -95,6 +95,10 @@ const HELP: [&str; 30] = [
     "K / L           change the weather / the season (also in Settings)",
     "1-0             teleport: Rynek, Dworzec PKP, Amfiteatr, Politechnika,",
     "                Góra Chełmska, Teatr, Os. Unii Eur., Katedra, Jamno, Mielno",
+    "TRAINS",
+    "F               board a train standing at the platform / get off",
+    "E               on board: take over the driving / hand it back",
+    "W / S           driving: power / brake (stop at the platforms yourself)",
     "FLYING",
     "W / S           throttle up / down (S also brakes on the ground)",
     "A / D           bank and turn (steer on the ground)",
@@ -125,12 +129,13 @@ impl Game {
     pub(super) fn draw_overlay(&mut self) {
         let (position, heading) = self.player_pose();
         let player = Pose { position, heading };
-        let others: Vec<(Vec2, Color)> = self
+        let mut others: Vec<(Vec2, Color)> = self
             .vehicles
             .iter()
             .filter(|vehicle| !vehicle.is_player)
             .map(|vehicle| (vehicle.position, if vehicle.traffic.is_some() { TRAFFIC_DOT } else { PARKED_DOT }))
             .collect();
+        others.extend(self.train_dots());
 
         if self.show_map {
             self.hud.full_map(&self.renderer, &self.world, player, (self.map_zoom, self.map_pan), &others);
@@ -209,7 +214,11 @@ impl Game {
     /// Speedometer and vehicle name (with altitude and throttle when flying), right-aligned.
     fn draw_speed(&mut self, right: f32, baseline: f32) {
         let Some(index) = self.player_index() else {
-            self.hud.neon_right("on foot - press F near a car to get in", right, baseline, ON_FOOT_HINT_SIZE, LAVENDER);
+            if self.riding.is_some() {
+                self.draw_train_panel(right, baseline);
+            } else if !self.draw_departures(right, baseline) {
+                self.hud.neon_right("on foot - press F near a car to get in", right, baseline, ON_FOOT_HINT_SIZE, LAVENDER);
+            }
             return;
         };
         let vehicle = &self.vehicles[index];

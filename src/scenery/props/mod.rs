@@ -8,6 +8,8 @@ mod monuments;
 mod street;
 mod water;
 
+pub(crate) use street::bus_shelter;
+
 use crate::geometry;
 use crate::osm::{tag, Area, MapData};
 use crate::render::MeshBuilder;

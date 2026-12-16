@@ -3,7 +3,7 @@
 //! rivers). `build` is the global
 //! pass at startup, which works out everything but the meshes; the meshes are built a region at
 //! a time as the camera comes near (`streaming`). `testing` builds a small world without the GPU
-//! for unit tests.
+//! for unit tests. `railway` works out the tracks, stations and train services.
 
 mod areas;
 mod chunks;
@@ -14,6 +14,7 @@ mod map2d;
 mod places;
 mod polyline;
 mod queries;
+pub mod railway;
 mod ribbons;
 mod road_graph;
 mod roads;
@@ -32,19 +33,20 @@ use crate::osm::MapData;
 use crate::parallel;
 use crate::render::{to_3d, GpuMesh, MeshBuilder, Renderer, MATERIAL_WATER};
 use crate::water::SEA_LEVEL;
-use crate::scenery::{landmarks, mielno, props};
+use crate::scenery::{landmarks, mielno, props, stations};
 use crate::terrain;
 use areas::Site;
 use chunks::{region_at, region_bounds, Keep, RegionKey};
 use lines::{Density, LinesContext, LinesPart, StreetNames};
 use macroquad::math::Vec2;
 use map2d::build_labels;
+use railway::Railway;
 use streaming::{RegionSource, Streaming};
 use style::{map_area_color, WATER_COLOR};
 
 pub use chunks::Chunks;
 pub use indoor::Interior;
-pub use lines::{Surface, SurfaceSegment};
+pub use lines::{Surface, SurfaceSegment, TUNNEL_LIGHT_COLOR};
 pub use map2d::{join_chains, Map2D, MapLine, StreetLabel};
 pub use places::{Place, PlaceKind};
 pub use polyline::{perp, point_at, polyline_length};
@@ -77,6 +79,8 @@ pub struct World {
     road_segment_grid: Grid,
     pub street_names: Vec<String>,
     pub road_graph: RoadGraph,
+    /// the tracks, stations and train services
+    pub railway: Railway,
     pub places: Vec<Place>,
     /// street labels sorted by priority (major roads and long stretches first)
     pub labels: Vec<StreetLabel>,
@@ -150,6 +154,8 @@ pub fn build(mut data: MapData, sea_triangles: &[[Vec2; 3]], renderer: &Renderer
     let hints = landmarks::Hints::find(&data);
 
     // ---- elevations of roads, railways and waterways (bridges, ramps)
+    // (before the elevation: station underpasses are built like the tunnels of roads)
+    railway::underpass::mark(&mut data);
     let elevation = elevation::solve(&data);
 
     // ---- linear features: roads, rails, waterways
@@ -159,7 +165,7 @@ pub fn build(mut data: MapData, sea_triangles: &[[Vec2; 3]], renderer: &Renderer
     let all_ways: Vec<u32> = (0..data.ways.len() as u32).collect();
     let context = LinesContext { data: &data, elevation: &elevation, density: &density, way_names: &way_names, junctions: &junctions };
     let (lines, _) = lines::linear_features(&context, &all_ways, keep);
-    let LinesPart { chunks: _, barriers, surfaces, surface_segments, road_segments, map_lines, named, road_count } = lines;
+    let LinesPart { chunks: _, mut barriers, surfaces, surface_segments, road_segments, map_lines, named, road_count } = lines;
     let labels = build_labels(named);
     let road_segment_grid = segment_grid(ROAD_SEGMENT_GRID_CELL, &road_segments, |segment| (segment.start, segment.end));
 
@@ -179,12 +185,16 @@ pub fn build(mut data: MapData, sea_triangles: &[[Vec2; 3]], renderer: &Renderer
         .iter()
         .map(|triangle| (*triangle, map_area_color(WATER_COLOR)))
         .chain(ground.into_iter().map(|(_, triangle, color)| (triangle, map_area_color(color))));
-    let map = Map2D { triangles: map_area_triangles.chain(areas.map.triangles).collect(), lines: map_lines, outlines: areas.map.outlines, borders };
+    let mut map = Map2D { triangles: map_area_triangles.chain(areas.map.triangles).collect(), lines: map_lines, outlines: areas.map.outlines, borders };
 
     // the walls of street furniture, walls, piers, Mielno's set pieces and beach
     let mut chunks = Chunks::new(keep);
     let mut prop_count = props::build(&mut chunks, &data, roads, &mut walls, &hints.park);
     prop_count += mielno::build(&mut chunks, &data, roads, &mut walls, &|point| site.in_building(point));
+    // the railway, and the walls of its stations
+    let railway = Railway::build(&data, &elevation, &site);
+    prop_count += stations::build(&mut chunks, &railway.scenery, &mut walls);
+    map.triangles.extend(stations::map_triangles(&railway.scenery));
     drop(site);
 
     // the Baltic Sea north of the coastline
@@ -202,6 +212,7 @@ pub fn build(mut data: MapData, sea_triangles: &[[Vec2; 3]], renderer: &Renderer
     let water_names = water_names::find(&data);
     let coarse = coarse_ground(renderer, bounds_min, bounds_max);
 
+    barriers.extend(railway.barriers());
     let barrier_grid = segment_grid(BARRIER_GRID_CELL, &barriers, |barrier| (barrier.start, barrier.end));
     let mut surface_grid = Grid::new(SURFACE_GRID_CELL);
     for (index, segment) in surface_segments.iter().enumerate() {
@@ -212,16 +223,30 @@ pub fn build(mut data: MapData, sea_triangles: &[[Vec2; 3]], renderer: &Renderer
     }
 
     let stats = format!(
-        "{} buildings, {} road ways, {} props, {} graph nodes, {} raised lines, {} ground blocks",
+        "{} buildings, {} road ways, {} props, {} graph nodes, {} raised lines, {} ground blocks, {} stations ({} platform ramps), {} train routes",
         building_count,
         road_count,
         prop_count,
         road_graph.nodes.len(),
         surfaces.len(),
-        coarse.len()
+        coarse.len(),
+        railway.scenery.stations.iter().filter(|station| station.served).count(),
+        railway.scenery.ramps.len(),
+        railway.routes.len()
     );
 
-    let source = RegionSource { data, elevation, density, hints, junctions, way_names, lifts, road_segments: road_segments.clone(), walls: walls.clone() };
+    let source = RegionSource {
+        data,
+        elevation,
+        density,
+        hints,
+        junctions,
+        way_names,
+        lifts,
+        road_segments: road_segments.clone(),
+        walls: walls.clone(),
+        railway: railway.scenery.clone(),
+    };
     World {
         streaming: Streaming::start(source, coarse),
         sea,
@@ -237,6 +262,7 @@ pub fn build(mut data: MapData, sea_triangles: &[[Vec2; 3]], renderer: &Renderer
         road_segment_grid,
         street_names: names.list,
         road_graph,
+        railway,
         places,
         labels,
         water_names,

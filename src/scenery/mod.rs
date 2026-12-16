@@ -1,6 +1,6 @@
 //! What stands in the world: generic buildings and street furniture, and the hand-modelled
 //! landmarks, campuses, the park, the Mielno resort and the shopping malls (which can be walked
-//! into).
+//! into), and the railway stations' platforms, buildings and level crossings (`stations`).
 
 pub mod buildings;
 pub mod campus;
@@ -11,3 +11,4 @@ pub mod mielno;
 pub mod park;
 pub mod props;
 pub mod shapes;
+pub mod stations;

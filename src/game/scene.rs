@@ -183,6 +183,7 @@ impl Game {
                 self.draw_vehicle(vehicle);
             }
         }
+        self.trains.draw_opaque(renderer, &self.world, camera, renderer.fog_end);
         // (not when looking through the player's eyes)
         if let Some(person) = self.on_foot.as_ref().filter(|_| self.camera.mode != CameraMode::Hood) {
             self.person_model.draw(renderer, &person.pose(self.camera.pitch), &PLAYER_LOOK);
@@ -220,6 +221,7 @@ impl Game {
             }
         }
         renderer.end_occluded_glow();
+        self.trains.draw_glow(renderer, &self.world, camera, renderer.fog_end);
         for (index, vehicle) in self.vehicles.iter().enumerate() {
             if vehicle.position.distance(camera) > renderer.fog_end {
                 continue;

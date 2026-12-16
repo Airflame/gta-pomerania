@@ -93,7 +93,7 @@ stay at ground level, the line above is raised over them and the passage under i
 | W / S or ↑ / ↓ | accelerate / brake, reverse |
 | A / D or ← / → | steer |
 | Space | handbrake (drift) |
-| F / Enter | get in / out of a car; you can take any car, including traffic |
+| F / Enter | get in / out of a car; you can take any car, including traffic; board a train standing at a platform, or get off |
 | V / C | camera mode: chase / far / bonnet / top-down (on foot: over the shoulder / far / first person / top-down) |
 | Mouse, wheel | look around the car (the camera swings back behind it when the mouse stands still), camera distance |
 | M | full map of the region (wheel: zoom, drag: pan): the city, towns and villages, and zoomed in the districts and street names; lakes and rivers; the borders of the powiats and gminas |
@@ -125,6 +125,22 @@ water rolls down onto the bed, and if the water rises over its wheels the engine
 | Shift | sprint |
 | Mouse | turn and look up and down (the sensitivity is in the settings) |
 | Middle mouse button (hold) | look around without turning; let go and the view swings back |
+
+### Trains
+
+Trains run on the real lines between the real stations. Walk onto a platform to see the next departures. In
+Koszalin the platforms stand high on the embankment: go down the stairs into the underpass and up to the other
+platform, as at the real station. Other high platforms have their mapped stairs, or stairs or a ramp at one end. When a
+train stands at the platform, press F to board it and ride along. Press F again at a stop to get off onto the
+platform. Press E to take over the driving: W powers, S brakes, and it is up to you to stop at the platforms. Press
+E again and the driver takes over. Cars wait at the level crossings while the barriers are down. Trains do not
+stop for anything on the track, so they push cars aside.
+
+| Key | Action |
+|---|---|
+| F | board a train standing at the platform / get off at a stop |
+| E | take over the driving / hand it back |
+| W / S | driving: power / brake |
 
 ### Flying
 
@@ -191,6 +207,8 @@ cargo run --release --manifest-path tools/loading_art/Cargo.toml
 * Bridge heights are worked out from OSM tags (`bridge`, `tunnel`, `layer`) and the network, not from surveyed
   clearances, so interchange ramps are approximate. Long tunnels are not modelled as cut-and-cover tubes under a hill;
   their road just stays on the ground.
+* Trains follow the real routes and stopping patterns, but not the real timetable: they run evenly spaced, as many
+  as the line has, and turn back at once at the end of the line on the map. Freight trains are left out.
 * There are no pedestrians, police or missions; this version is purely about driving and exploring.
 
 ## Code layout
@@ -208,12 +226,12 @@ Each module starts with a comment saying what is in it and how it is divided.
 | `src/water/` | the water's surface: the levels of the lakes and the sea, what is in the water at a point, and the sea's rolling `waves` |
 | `src/geometry.rs` | 2D geometry: triangulation (earcut), OBB, spatial hash grid, smoothstep and angle helpers |
 | `src/parallel.rs` | runs world-building work on all cores |
-| `src/world/` | builds the city from the map: road ribbons and markings (`roads`, `ribbons`, `lines`), bridges and tunnels (`elevation`, `structures`), land use (`areas`), trees, bushes, reeds and grass and where they grow (`vegetation`), street lamps, the road graph for the traffic, the skyline for aircraft, street names and districts (`places`, `queries`), the names of lakes and rivers on the map (`water_names`), buildings that can be walked into (`indoor`), the 2D map (`map2d`), the GPU chunks and the regions they are grouped in (`chunks`), and loading the regions around the camera on a worker thread (`streaming`) |
-| `src/scenery/` | what stands in the world: generic `buildings` (styles, roofs, details), street furniture, walls, piers and boats (`props`), the hand-modelled `landmarks`, the `campus` of Politechnika Koszalińska, the `park` with the Filharmonia, the `mielno` resort, the shopping `malls` Forum and Emka (outside and in); shared mesh `shapes` and `lettering` |
+| `src/world/` | builds the city from the map: road ribbons and markings (`roads`, `ribbons`, `lines`), bridges and tunnels (`elevation`, `structures`), land use (`areas`), trees, bushes, reeds and grass and where they grow (`vegetation`), street lamps, the road graph for the traffic, the skyline for aircraft, street names and districts (`places`, `queries`), the names of lakes and rivers on the map (`water_names`), buildings that can be walked into (`indoor`), the 2D map (`map2d`), the GPU chunks and the regions they are grouped in (`chunks`), loading the regions around the camera on a worker thread (`streaming`), and the `railway`: the track graph, the stations and platforms, the stairs, ramps and underpasses up to them, the level crossings and the services' routes |
+| `src/scenery/` | what stands in the world: generic `buildings` (styles, roofs, details), street furniture, walls, piers and boats (`props`), the hand-modelled `landmarks`, the `campus` of Politechnika Koszalińska, the `park` with the Filharmonia, the `mielno` resort, the shopping `malls` Forum and Emka (outside and in), railway `stations` (platforms, their stairs, ramps and underpasses, station buildings, level crossings); shared mesh `shapes` and `lettering` |
 | `src/environment/` | the sky and the climate: the day and night cycle (`daynight`), the calendar (`season`), and the `weather` (spells, lightning, its look on the sky and the light, rain and snow) |
 | `src/render/` | miniquad renderer: meshes, GPU chunks, frustum culling, shader uniforms, the precipitation pass, the `water` pass (lakes, rivers and the sea with its waves); GLSL shaders in `src/render/shaders/` (`nature.glsl`: the ground covers and foliage colours) |
-| `src/vehicle/` | vehicles: kinds, ground contact and collisions; `car` (driving, driving into the water, AI traffic, models) and `aircraft` (flight, tractor beam, models) |
-| `src/game/` | the game loop: camera, input (`controls`, the mouse `pointer`), walking, wading and swimming (`on_foot`), the jointed and animated `person`, the player's and parked vehicles, traffic around the player, teleports, drawing the scene and the HUD (`scene`, `overlay`) |
+| `src/vehicle/` | vehicles: kinds, ground contact and collisions; `car` (driving, driving into the water, AI traffic, models), `aircraft` (flight, tractor beam, models) and `train` (consists, running to the timetable on reserved track, models) |
+| `src/game/` | the game loop: camera, input (`controls`, the mouse `pointer`), walking, wading and swimming (`on_foot`), the jointed and animated `person`, the player's and parked vehicles, traffic around the player, the `trains` (riding and driving them, the level crossings, the departure boards), teleports, drawing the scene and the HUD (`scene`, `overlay`) |
 | `src/ui/` | the HUD (neon text, logo, fonts, text cache), the window `icon`, the minimap and full map (`map/`: borders, and the names of places, lakes, rivers and streets), the menus, the loading screen |
 | `tools/pbf2json` | separate tool: converts an `.osm.pbf` extract into the game's Overpass-style JSON |
 | `tools/dem` | separate tool: builds `assets/koszalin_dem.bin` from Terrain Tiles |
@@ -226,7 +244,8 @@ Debug flags for automated screenshots:
 `--at` uses the same numbers as the teleport keys (1–9, 0). `--pos 54.2628,16.0560` starts at the road nearest to a
 latitude and longitude. `--eye lat,lon,height --look lat,lon,height` fixes the camera anywhere, for close-ups;
 both heights are metres above the ground there. `--walk lat,lon` starts on foot there (`--walk lat,lon,6` on the
-floor 6 m up, e.g. a mall's upper storey), facing `--yaw`.
+floor 6 m up, e.g. a mall's upper storey), facing `--yaw`. `--train 3` starts aboard a train (the fourth of those
+on the map, counting round).
 `--time 12` or `--time 21:30` sets the starting time of day. `--season winter` and `--weather rain` hold a season or
 the weather (`auto` lets them change; both are also kept in `settings.json`), and `--date 07-15` starts the calendar on a
 given day. Screenshots use a fixed seed for the weather, so they come out the same each time. `--fly 120` starts in a plane flying 120 m up

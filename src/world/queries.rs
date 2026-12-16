@@ -17,7 +17,7 @@ const COLLISION_SLACK: f32 = 0.001;
 /// What stands on a raised surface counts as on it this far beyond its side, m...
 const SURFACE_SIDE_MARGIN: f32 = 0.6;
 /// ...and steps up onto it by at most this much (so the road under a bridge stays under it).
-const MAX_STEP_UP: f32 = 1.2;
+pub(super) const MAX_STEP_UP: f32 = 1.2;
 /// At most this many surfaces are looked at under one point.
 const MAX_SURFACES_UNDER: usize = 24;
 /// A surface carries on past a cap if it is at most this much narrower.
@@ -137,6 +137,9 @@ impl World {
             .iter()
             .filter(|hit| hit.cap_end.is_none_or(|cap_end| !carried_on(cap_end, hit.half_width, hit.distance)))
             .fold(ground, |highest, hit| highest.max(hit.height));
+        // a platform or a ramp up to one, where it is no higher than a step
+        let platform = self.railway.standing_height(point).filter(|top| *top <= y + MAX_STEP_UP);
+        let outdoors = platform.map_or(outdoors, |top| outdoors.max(top));
         self.interiors.iter().filter_map(|interior| interior.floor_height(point, y)).fold(outdoors, f32::max)
     }
 

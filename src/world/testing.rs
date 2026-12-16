@@ -2,6 +2,7 @@
 //! height 0 (no elevation model is loaded in tests), building walls given as segments and a road
 //! graph made by hand.
 
+use super::railway::Railway;
 use super::road_graph::{Edge, Node, RoadGraph};
 use super::streaming::Streaming;
 use super::{segment_grid, Map2D, Skyline, WaterNames, World, BARRIER_GRID_CELL, SURFACE_GRID_CELL, WALL_GRID_CELL, ROAD_SEGMENT_GRID_CELL};
@@ -29,6 +30,7 @@ impl World {
             road_segment_grid: Grid::new(ROAD_SEGMENT_GRID_CELL),
             street_names: Vec::new(),
             road_graph: RoadGraph::from_nodes(nodes),
+            railway: Railway::default(),
             places: Vec::new(),
             labels: Vec::new(),
             water_names: WaterNames::default(),

@@ -120,7 +120,7 @@ const STOP_SIGN_COLOR: [u8; 3] = [250, 210, 60];
 
 /// A bus shelter at `position` along `direction`, its back wall towards `out` (away from the
 /// road); `variant` (0..1) picks its colours.
-pub(super) fn bus_shelter(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, position: Vec2, direction: Vec2, out: Vec2, variant: f32) {
+pub(crate) fn bus_shelter(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, position: Vec2, direction: Vec2, out: Vec2, variant: f32) {
     let half_length = SHELTER_HALF_LENGTH;
     let back = position + out * (SHELTER_DEPTH * 0.5);
     let front = position - out * (SHELTER_DEPTH * 0.5);

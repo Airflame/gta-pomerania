@@ -224,7 +224,8 @@ const KERB_COLOR: [u8; 3] = [206, 198, 210];
 /// Neon trim on the parapets of major road bridges, and their edge lines (gold in Mielno).
 const NEON_TRIM_COLOR: [u8; 3] = [255, 70, 180];
 const RESORT_TRIM_COLOR: [u8; 3] = [255, 196, 70];
-const TUNNEL_LIGHT_COLOR: [u8; 3] = [120, 230, 255];
+/// The strips of light along tunnels (and station underpasses).
+pub const TUNNEL_LIGHT_COLOR: [u8; 3] = [120, 230, 255];
 /// Lamps: on major roads at least this wide, on both sides of those at least the next wide.
 const MIN_LIT_MAJOR_HALF_WIDTH: f32 = 3.0;
 const MIN_TWO_SIDED_LAMPS_HALF_WIDTH: f32 = 5.0;

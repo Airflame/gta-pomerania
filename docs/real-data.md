@@ -120,6 +120,26 @@
 * **Traffic** drives on the real street graph. It respects one-way streets and roundabouts and keeps
   to the right-hand side (Polish traffic). It brakes for cars ahead and slows down for turns.
   A hard crash knocks a car out of traffic.
+* **Trains** (see `src/world/railway/`) run on the real tracks between the real stations and halts
+  (`railway=station` / `halt`), on the routes of the services that call there:
+  * Polregio line 202 Słupsk – Koszalin – Białogard – Szczecin and PKP Intercity on the same line,
+  * line 402 Koszalin – Kołobrzeg, line 427 Koszalin – Mielno Koszalińskie,
+  * line 404 Kołobrzeg – Białogard – Szczecinek (a diesel unit),
+  * and the narrow-gauge Koszalińska Kolej Wąskotorowa from Koszalin Wąskotorowy to Rosnowo.
+
+  Line 202 is single track west of Koszalin, so trains in opposite directions pass each other on the loops at the
+  stations, as the real ones do. Each train reserves the track ahead of it, and only one train may hold a stretch
+  of track at a time. Trains keep to the tracks' `maxspeed` and slow down for curves. They stop at the
+  real platforms (`railway=platform`), or at a made-up one beside the track where none is mapped, and they vanish
+  where their line leaves the map and come back later. Stations get name boards, lamps and shelters on their
+  platforms, and a brick station building where none is mapped. The mapped steps onto platforms become
+  stairs: down a stairwell in the platform into the station's underpass (a footway tunnel the steps lead to, built
+  only where the tracks over it already stand high, as in Koszalin, because the world raises what passes over a
+  tunnel and cannot sink the tunnel below the ground), or down beside the platform. A platform's top follows the
+  tracks on both its sides, smoothed. Platforms high up on an embankment with no stairs mapped get stairs or a ramp
+  at one end, wherever there is room clear of the tracks. The level crossings are on the real nodes
+  where a road meets a track, with St Andrew's crosses, lights that flash and barriers that come down as a
+  train approaches.
 * **HUD**: the current street name (real OSM names) and district/osiedle (for example Śródmieście,
   Osiedle Na Skarpie, Rokosowo, or Jamno, which has been part of Koszalin since 2010), or the village or town
   outside the city (Mielno, Unieście, Łazy), a minimap and a full city map. On the full map, street names follow

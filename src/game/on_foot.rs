@@ -113,8 +113,15 @@ fn wading_share(depth: f32) -> f32 {
 }
 
 impl Game {
-    /// Gets into the nearest vehicle, or out of the player's.
+    /// Gets into the nearest vehicle (or a train standing at a platform), or out of the player's.
     pub(super) fn get_in_or_out(&mut self) {
+        if self.riding.is_some() {
+            self.leave_train();
+            return;
+        }
+        if self.board_train() {
+            return;
+        }
         if let Some(person) = self.on_foot.take() {
             let nearest = self
                 .vehicles

@@ -1,5 +1,6 @@
 //! Road, railway and waterway classification from OSM tags, and road segment lookups.
 
+use super::railway::underpass::UNDERPASS_TAG;
 use super::style::parse_number;
 use crate::geometry::{self, Grid};
 use crate::osm::Tags;
@@ -112,6 +113,13 @@ pub struct RailStyle {
 const STANDARD_GAUGE: f32 = 1.435;
 const NARROW_GAUGE: f32 = 1.0;
 
+impl RailStyle {
+    /// Narrower than the standard gauge (the Koszalin narrow-gauge line).
+    pub fn narrow(self) -> bool {
+        self.gauge < STANDARD_GAUGE
+    }
+}
+
 /// Railways that are drawn; None in tunnels.
 pub fn rail_style(tags: &Tags) -> Option<RailStyle> {
     let (gauge, has_rails) = match tags.get("railway")?.as_str() {
@@ -135,9 +143,13 @@ pub fn waterway_half_width(tags: &Tags) -> Option<f32> {
     (!tags.contains_key("tunnel") && !tags.contains_key("culvert")).then_some(half_width)
 }
 
-/// Is this a road in a tunnel that is left out of the world (only streets are drawn in tunnels)?
+/// Is this a road in a tunnel that is left out of the world (only streets and station underpasses,
+/// see `railway::underpass`, are drawn in tunnels)?
 pub fn hidden_tunnel(tags: &Tags, kind: RoadKind) -> bool {
-    matches!(tags.get("tunnel").map(|value| value.as_str()), Some("yes" | "building_passage")) && kind != RoadKind::Major && kind != RoadKind::Minor
+    matches!(tags.get("tunnel").map(|value| value.as_str()), Some("yes" | "building_passage"))
+        && kind != RoadKind::Major
+        && kind != RoadKind::Minor
+        && !tags.contains_key(UNDERPASS_TAG)
 }
 
 /// Is the road one-way (or a roundabout)?

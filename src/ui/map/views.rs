@@ -1,5 +1,6 @@
 //! The two views of the map: the minimap round the player, with the borders, and the full-screen
-//! map, with the borders and the names of the places, lakes, rivers and streets.
+//! map, with the borders, the railway stations and the names of the places, lakes, rivers and
+//! streets.
 
 use super::borders::draw_borders;
 use super::labels::{draw_texts, Occupied};
@@ -21,6 +22,16 @@ const DOT_MARGIN: f32 = 3.0;
 const MINIMAP_ARROW_SIZE: f32 = 9.0;
 const NORTH_MARK_OFFSET: Vec2 = Vec2::new(-5.0, 18.0);
 const NORTH_MARK_SIZE: f32 = 18.0;
+
+/// Stations on the full-screen map: a square marker this far from its middle to its sides, its
+/// colours and edge width; the name this far right of it, at this size and colour.
+const STATION_MARKER: f32 = 4.0;
+const STATION_MARKER_FILL: Color = Color::from_rgba(240, 244, 255, 255);
+const STATION_MARKER_EDGE: Color = Color::from_rgba(40, 90, 220, 255);
+const STATION_MARKER_EDGE_WIDTH: f32 = 2.0;
+const STATION_NAME_GAP: f32 = 8.0;
+const STATION_NAME_SIZE: f32 = 15.0;
+const STATION_NAME_COLOR: Color = Color::from_rgba(150, 200, 255, 255);
 
 /// The full-screen map: its background and the player's arrow.
 const FULL_MAP_BACKGROUND: Color = Color::from_rgba(8, 4, 20, 235);
@@ -97,6 +108,7 @@ impl Hud {
             places.boxes.push(caption);
         }
         self.place_names(world, &view, true, &mut places, &mut occupied);
+        let stations = self.station_names(world, &view, &mut occupied);
         let lakes = self.lake_names(world, &view, &mut occupied, &mut places.boxes);
         self.place_names(world, &view, false, &mut places, &mut occupied);
         let player_on_screen = view.to_screen(player);
@@ -127,6 +139,13 @@ impl Hud {
         for place in &places.names {
             self.neon_in(place.face, &place.text, place.start.x, place.start.y, place.size, place.color);
         }
+        for (marker, name, start) in &stations {
+            draw_rectangle(marker.x - STATION_MARKER, marker.y - STATION_MARKER, STATION_MARKER * 2.0, STATION_MARKER * 2.0, STATION_MARKER_FILL);
+            draw_rectangle_lines(marker.x - STATION_MARKER, marker.y - STATION_MARKER, STATION_MARKER * 2.0, STATION_MARKER * 2.0, STATION_MARKER_EDGE_WIDTH, STATION_MARKER_EDGE);
+            if let Some(start) = start {
+                self.neon(name, start.x, start.y, STATION_NAME_SIZE, STATION_NAME_COLOR);
+            }
+        }
         for (position, color) in others {
             let at = view.to_screen(*position);
             draw_circle(at.x, at.y, DOT_RADIUS, *color);
@@ -136,6 +155,35 @@ impl Hud {
         let title_width = self.measure_title(TITLE, TITLE_SIZE);
         self.neon(HELP, HELP_GAP + title_width, HELP_Y, HELP_SIZE, CYAN);
         self.text(ATTRIBUTION, ATTRIBUTION_X, screen_height() - ATTRIBUTION_ABOVE_BOTTOM, ATTRIBUTION_SIZE, ATTRIBUTION_COLOR);
+    }
+
+    /// The stations with trains calling: their markers on screen, names and where each name
+    /// starts (none where it would cover another name).
+    fn station_names(&self, world: &World, view: &View, occupied: &mut Occupied) -> Vec<(Vec2, String, Option<Vec2>)> {
+        let area = view.area;
+        world
+            .railway
+            .scenery
+            .stations
+            .iter()
+            .filter(|station| station.served)
+            .filter_map(|station| {
+                let marker = view.to_screen(station.position);
+                if !area.contains(marker) {
+                    return None;
+                }
+                let width = self.measure(&station.name, STATION_NAME_SIZE);
+                let start = marker + vec2(STATION_NAME_GAP, STATION_NAME_SIZE * 0.35);
+                let middle = start.y - STATION_NAME_SIZE * 0.35;
+                let (from, to) = (vec2(start.x, middle), vec2(start.x + width, middle));
+                let free = !occupied.collides(from, to, STATION_NAME_SIZE);
+                if free {
+                    occupied.reserve(from, to, STATION_NAME_SIZE);
+                }
+                occupied.reserve(marker, marker, STATION_MARKER * 2.0);
+                Some((marker, station.name.clone(), free.then_some(start)))
+            })
+            .collect()
     }
 
     /// The boxes on screen of the full-screen map's title line and its attribution, which the

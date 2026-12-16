@@ -105,7 +105,7 @@ impl Game {
         }
         // in a vehicle: , and . tune the radio back and on
         let radio_step = is_key_pressed(KeyCode::Period) as i32 - is_key_pressed(KeyCode::Comma) as i32;
-        if radio_step != 0 && self.player_index().is_some() {
+        if radio_step != 0 && (self.player_index().is_some() || self.riding.is_some()) {
             self.tune_radio(radio_step);
         }
     }

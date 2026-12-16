@@ -133,6 +133,19 @@ pub fn closest_point_on_segment(point: Vec2, start: Vec2, end: Vec2) -> (Vec2, f
     (start + segment * along, along)
 }
 
+/// Where segments `first_start`-`first_end` and `second_start`-`second_end` cross: the fractions
+/// along each.
+pub fn segment_intersection(first_start: Vec2, first_end: Vec2, second_start: Vec2, second_end: Vec2) -> Option<(f32, f32)> {
+    let (first, second) = (first_end - first_start, second_end - second_start);
+    let denominator = first.perp_dot(second);
+    if denominator.abs() < 1e-9 {
+        return None;
+    }
+    let first_fraction = (second_start - first_start).perp_dot(second) / denominator;
+    let second_fraction = (second_start - first_start).perp_dot(first) / denominator;
+    ((0.0..=1.0).contains(&first_fraction) && (0.0..=1.0).contains(&second_fraction)).then_some((first_fraction, second_fraction))
+}
+
 /// Triangulates a polygon with holes; returns triangles as point triples.
 pub fn triangulate(outer: &[Vec2], holes: &[Vec<Vec2>]) -> Vec<[Vec2; 3]> {
     let mut coordinates: Vec<f64> = Vec::new();

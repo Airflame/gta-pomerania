@@ -96,7 +96,7 @@ fn relation_wanted(tags: &Tags) -> bool {
 fn node_wanted(tags: &Tags) -> bool {
     is(tags, "natural", &["tree"])
         || has(tags, "place")
-        || is(tags, "railway", &["station"])
+        || is(tags, "railway", &["station", "halt"])
         || is(tags, "man_made", &["tower", "mast", "lighthouse"])
         || is(tags, "highway", &["traffic_signals", "bus_stop"])
         || is(tags, "amenity", &["bench", "fountain", "shelter"])

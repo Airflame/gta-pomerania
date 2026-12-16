@@ -1,11 +1,13 @@
 //! Vehicles: what all of them share (kinds, position, ground contact, collisions with the world).
 //! What only cars have (driving, traffic, their models) is in `car`, what only aircraft have
-//! (flight, the tractor beam, their models) in `aircraft`.
+//! (flight, the tractor beam, their models) in `aircraft`. Trains, which run on their own along
+//! the railway's routes, are in `train`.
 
 pub mod aircraft;
 pub mod car;
 #[cfg(test)]
 mod tests;
+pub mod train;
 
 use crate::render::{GpuMesh, Renderer};
 use crate::world::World;

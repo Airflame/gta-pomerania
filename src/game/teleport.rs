@@ -1,5 +1,6 @@
 //! Teleports: to the landmarks on the number keys (1-9, 0), or to any point on the roads.
 
+use super::on_foot::OnFoot;
 use super::Game;
 use crate::osm;
 use crate::world::Edge;
@@ -54,6 +55,11 @@ impl Game {
         let y = self.world.surface_height(position, node.y);
         // clear traffic near the destination
         self.vehicles.retain(|vehicle| vehicle.is_player || vehicle.position.distance(node_position) > CLEARED_RADIUS);
+        // off a train, on foot
+        if let Some(index) = self.riding.take() {
+            self.trains.trains.trains[index].rider = None;
+            self.on_foot = Some(OnFoot::new(position, y, heading));
+        }
         if let Some(person) = self.on_foot.as_mut() {
             person.position = position;
             person.y = y;

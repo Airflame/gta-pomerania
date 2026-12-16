@@ -167,3 +167,20 @@ pub fn sign_band(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, start: Vec2, en
     oriented_box(mesh, (start + end) * 0.5 + normal * BAND_OFFSET, direction, half_width, BAND_HALF_THICKNESS, y - half_height, y + half_height, band, None);
     lettering(mesh, glow, start + normal * BAND_LETTER_OFFSET, end + normal * BAND_LETTER_OFFSET, y, letter_height, text, color);
 }
+
+/// A free-standing board centred on `centre` along unit `direction`, `half_length` long either
+/// way, with the same letters on both faces (a station's name board).
+#[allow(clippy::too_many_arguments)]
+pub fn two_sided_sign(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, centre: Vec2, direction: Vec2, half_length: f32, y: f32, letter_height: f32, text: &str, color: [u8; 3], band: [u8; 3]) {
+    let (start, end) = (centre - direction * half_length, centre + direction * half_length);
+    let columns = text_columns(text);
+    let pixel = pixel_size(columns, letter_height, half_length * 2.0);
+    let half_height = pixel * BAND_HALF_HEIGHT_PIXELS;
+    oriented_box(mesh, centre, direction, half_length, BAND_HALF_THICKNESS, y - half_height, y + half_height, band, None);
+    // the letters stand off each face as far as on a band off a wall
+    let face_offset = BAND_LETTER_OFFSET - BAND_OFFSET;
+    for (from, to) in [(start, end), (end, start)] {
+        let normal = out_normal(from, to);
+        lettering(mesh, glow, from + normal * face_offset, to + normal * face_offset, y, letter_height, text, color);
+    }
+}

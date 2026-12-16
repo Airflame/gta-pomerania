@@ -8,6 +8,7 @@
 //! - `vehicles`: the physics of the player's and the parked vehicles, collisions between them,
 //!   the tractor beam, spawning
 //! - `traffic`: AI traffic around the player
+//! - `trains`: the trains and the level crossings; boarding, riding and driving a train
 //! - `teleport`: the landmarks to jump to
 //! - `camera`: the chase, far, hood and top cameras (kept above the ground and the waves)
 //! - `scene`: drawing the 3D world
@@ -22,6 +23,7 @@ mod pointer;
 mod scene;
 mod teleport;
 mod traffic;
+mod trains;
 mod vehicles;
 
 pub use camera::CameraMode;
@@ -47,6 +49,7 @@ use macroquad::prelude::*;
 use on_foot::OnFoot;
 use person::PersonModel;
 use pointer::Pointer;
+use trains::TrainSystem;
 
 /// Things further apart in height than this are on different levels (a bridge and the road
 /// under it), m.
@@ -95,6 +98,10 @@ pub struct Game {
     vehicles: Vec<Vehicle>,
     /// the player, when not in a vehicle
     on_foot: Option<OnFoot>,
+    /// the trains and the level crossings
+    trains: TrainSystem,
+    /// the train the player rides (when neither on foot nor in a vehicle)
+    riding: Option<usize>,
     camera: Camera,
     show_map: bool,
     map_zoom: f32,
@@ -143,6 +150,7 @@ impl Game {
         let glow_models = VehicleKind::ALL.iter().map(|kind| vehicle::build_glow(*kind, &renderer)).collect();
         let person_model = PersonModel::new(&renderer);
         let aircraft = aircraft::Meshes::new(&renderer);
+        let trains = TrainSystem::new(&world.railway, &renderer);
 
         // the year starts today (or on --date) and runs, unless a season is held; the game starts
         // a little before sunset. The weather is random, except in screenshots.
@@ -173,6 +181,8 @@ impl Game {
             aircraft,
             vehicles: Vec::new(),
             on_foot: None,
+            trains,
+            riding: None,
             camera: Camera::new(args.camera.unwrap_or(CameraMode::Chase), args.pitch, args.zoom),
             show_map: args.map,
             map_zoom: args.map_zoom,
@@ -244,6 +254,9 @@ impl Game {
                 }
             }
         }
+        if let Some(number) = args.train {
+            self.ride_train(number);
+        }
         self.show_message("Welcome to Koszalin! Press H for controls.");
         match args.menu {
             Some(StartMenu::Cars) => self.menu.open_spawn(Fleet::Cars),
@@ -286,7 +299,7 @@ impl Game {
             }
             // the radio plays in a vehicle while the game goes on (the slow first frames do not
             // take its banner off at once)
-            let listening = !self.menu.open && self.player_index().is_some();
+            let listening = !self.menu.open && (self.player_index().is_some() || self.riding.is_some());
             self.radio.update(listening, self.settings.radio_volume, frame_time.min(MAX_TIME_STEP));
             if let Some(message) = self.radio.take_message() {
                 self.show_message(message);
@@ -336,6 +349,7 @@ impl Game {
         let arrows = controls::Arrows::read();
         self.walk(arrows, dt);
         self.move_vehicles(arrows, dt);
+        self.update_trains(dt);
         self.run_tractor_beam(dt);
         self.drive_traffic(dt);
         self.collide_vehicles();
@@ -362,6 +376,9 @@ impl Game {
         if let Some(person) = &self.on_foot {
             return person.y;
         }
+        if let Some(car) = self.ridden_car() {
+            return car.y;
+        }
         self.player_index().map(|index| self.vehicles[index].y).unwrap_or(0.0)
     }
 
@@ -369,6 +386,9 @@ impl Game {
     fn player_pose(&self) -> (Vec2, f32) {
         if let Some(person) = &self.on_foot {
             return (person.position, person.heading);
+        }
+        if let Some(car) = self.ridden_car() {
+            return (car.position, car.heading);
         }
         match self.player_index() {
             Some(index) => (self.vehicles[index].position, self.vehicles[index].heading),

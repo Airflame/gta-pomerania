@@ -17,7 +17,7 @@
   relation[boundary=administrative][admin_level~"^(6|7)$"];
   node[natural=tree];
   node[place];
-  node[railway=station];
+  node[railway~"^(station|halt)$"];
   node[man_made~"^(tower|mast|lighthouse)$"];
   node[highway~"^(traffic_signals|bus_stop)$"];
   node[amenity~"^(bench|fountain|shelter)$"];

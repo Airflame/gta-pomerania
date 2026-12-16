@@ -42,6 +42,8 @@ impl Game {
     pub(super) fn drive_traffic(&mut self, dt: f32) {
         let others: Vec<(Vec2, Vec2, bool, f32)> = self.vehicles.iter().map(|vehicle| (vehicle.position, forward(vehicle.heading), vehicle.altitude() < AIRBORNE, vehicle.y)).collect();
         let person = self.on_foot.as_ref().map(|person| (person.position, person.y));
+        // trains, and the level crossings closed for them
+        let obstacles = self.train_obstacles();
         // slower in the rain, the snow and the fog
         let caution = self.weather.caution();
         for index in 0..self.vehicles.len() {
@@ -80,6 +82,9 @@ impl Game {
             }
             if let Some((position, y)) = person {
                 check(position, y, None);
+            }
+            for (position, y) in &obstacles {
+                check(*position, *y, None);
             }
             self.vehicles[index].follow_traffic(dt, &self.world, blocked, caution);
         }

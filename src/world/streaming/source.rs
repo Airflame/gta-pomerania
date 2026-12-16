@@ -6,12 +6,13 @@
 use super::BuiltRegion;
 use crate::geometry::Grid;
 use crate::osm::MapData;
-use crate::scenery::{landmarks, mielno, props};
+use crate::scenery::{landmarks, mielno, props, stations};
 use crate::terrain;
 use crate::world::areas::{self, Site};
 use crate::world::chunks::{region_bounds, Chunks, Keep, RegionKey};
 use crate::world::elevation::Elevation;
 use crate::world::lines::{self, Density, LinesContext};
+use crate::world::railway::RailwayScenery;
 use crate::world::roads::{road_style, RoadKind, RoadSegment, Roads};
 use crate::world::skyline::SkylinePatch;
 use crate::world::{segment_grid, vegetation, ROAD_SEGMENT_GRID_CELL, WALL_GRID_CELL};
@@ -41,6 +42,8 @@ pub(in crate::world) struct RegionSource {
     pub(in crate::world) road_segments: Vec<RoadSegment>,
     /// the collision walls, which the skyline keeps
     pub(in crate::world) walls: Vec<(Vec2, Vec2)>,
+    /// the stations' platforms, buildings and level crossings
+    pub(in crate::world) railway: RailwayScenery,
 }
 
 /// The ways, areas and points of the map indexed by their bounds.
@@ -125,6 +128,7 @@ impl RegionSource {
         let mut walls = Vec::new();
         props::build(&mut chunks, &nearby, site.roads, &mut walls, &self.hints.park);
         resort_road_palms(&mut chunks, &nearby, site);
+        stations::build(&mut chunks, &self.railway, &mut walls);
         // the resort's beach follows the whole coastline: it is built from all the data
         if mielno::may_reach(low, high) {
             mielno::build(&mut chunks, &self.data, site.roads, &mut walls, &|point| site.in_building(point));

@@ -98,6 +98,10 @@ const HOOD_LOOK_DOWN: f32 = -0.05;
 /// middle of the body.
 const HOOD_FORWARD_SHARE: f32 = 0.1;
 const HOOD_HEIGHT_VEHICLE: f32 = 1.35;
+/// In a train the camera follows its floor, this high above the rails, m; the hood camera is
+/// this share of the car's length forward of its middle (in the cab of a leading car).
+const TRAIN_FLOOR: f32 = 1.25;
+const TRAIN_HOOD_FORWARD_SHARE: f32 = 0.42;
 const EYE_HEIGHT: f32 = 1.68;
 const EYE_FORWARD: f32 = 0.12;
 /// The top camera is this high above the player and this far behind (times the zoom).
@@ -127,8 +131,11 @@ impl Game {
     pub(super) fn update_camera(&mut self, dt: f32) -> (Vec3, Vec3, Vec3) {
         // a swimmer lies forward in the water, the eyes turned with the body about the hips
         let body_pitch = self.on_foot.as_ref().map_or(0.0, |person| person.gait.body_pitch());
+        let ridden = self.ridden_car();
         let (position, heading, length, speed) = if let Some(person) = &self.on_foot {
             (person.position, person.heading, PERSON_LENGTH, 0.0)
+        } else if let (Some(car), Some(index)) = (ridden, self.riding) {
+            (car.position, car.heading, car.kind.spec().length, self.trains.trains.trains[index].speed)
         } else if let Some(index) = self.player_index() {
             let vehicle = &self.vehicles[index];
             (vehicle.position, vehicle.heading, vehicle.kind.spec().length, vehicle.speed())
@@ -158,7 +165,7 @@ impl Game {
         let look = Vec3::new(yaw.cos() * pitch.cos(), -pitch.sin(), yaw.sin() * pitch.cos());
         let level_ahead = Vec3::new(yaw.cos(), 0.0, yaw.sin());
         // (on foot, from the soles: the layers over the ground lift them)
-        let sole_lift = self.on_foot.as_ref().map_or(0.0, |person| person.sole_lift);
+        let sole_lift = self.on_foot.as_ref().map_or(0.0, |person| person.sole_lift) + if ridden.is_some() { TRAIN_FLOOR } else { 0.0 };
         let followed = Vec3::new(position.x, player_height + sole_lift, position.y);
         // a flying aircraft drags the eye along before smoothing (so it does not trail far behind)
         if aircraft.is_some() {
@@ -207,7 +214,9 @@ impl Game {
                     let eye = followed + heading_ahead * eye_forward + Vec3::Y * eye_height;
                     (eye, eye + look * HOOD_LOOK_DISTANCE)
                 } else {
-                    let eye = followed + heading_ahead * (length * HOOD_FORWARD_SHARE) + Vec3::Y * HOOD_HEIGHT_VEHICLE;
+                    // (in a train: at the front of the car, in its cab when driving)
+                    let forward_share = if ridden.is_some() { TRAIN_HOOD_FORWARD_SHARE } else { HOOD_FORWARD_SHARE };
+                    let eye = followed + heading_ahead * (length * forward_share) + Vec3::Y * HOOD_HEIGHT_VEHICLE;
                     (eye, eye + Vec3::new(yaw.cos(), HOOD_LOOK_DOWN, yaw.sin()) * HOOD_LOOK_DISTANCE)
                 }
             }
@@ -251,7 +260,7 @@ impl Game {
         if distance > MIN_WALL_CHECK_DISTANCE {
             let probe = target_point + away / distance * (distance + WALL_CLEARANCE);
             // (and out of the walls inside buildings, at the height looked from)
-            let hit = self.world.raycast_at(target_point, probe, target.y);
+            let hit = self.world.raycast_at(target_point, probe, target.y).min(self.train_raycast(target_point, probe, eye.y));
             if hit < 1.0 {
                 let clear = ((distance + WALL_CLEARANCE) * hit - WALL_CLEARANCE).max(MIN_DISTANCE);
                 let point = target_point + away / distance * clear;

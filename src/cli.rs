@@ -65,6 +65,8 @@ pub struct Args {
     pub weather: Option<Option<WeatherKind>>,
     pub season: Option<Option<Season>>,
     pub date: Option<(u32, u32)>,
+    /// start aboard a train (`--train N`: the Nth on the map, counting from 0)
+    pub train: Option<usize>,
 }
 
 /// "lat, lon" or "lat, lon, height" -> the point (the height defaults to `default_height`).
@@ -121,6 +123,7 @@ pub fn parse_args() -> Args {
         weather: None,
         season: None,
         date: None,
+        train: None,
     };
     let words: Vec<String> = std::env::args().collect();
     let mut index = 1;
@@ -136,6 +139,7 @@ pub fn parse_args() -> Args {
             // same numbering as the keys: 1-9, then 0 for the tenth place
             "--at" => args.landmark = next.as_deref().and_then(|text| text.parse::<usize>().ok()).map(|key| if key == 0 { 9 } else { key - 1 }),
             "--yaw" => args.yaw = degrees(),
+            "--train" => args.train = next.as_deref().and_then(|text| text.parse().ok()),
             "--pitch" => args.pitch = degrees(),
             "--loading" => {
                 args.loading = true;
