@@ -25,7 +25,7 @@ hills, and bridges, viaducts and underpasses are lifted or sunk to match.
   <tr>
     <td width="33%"><a href="docs/screenshots/night.jpg"><img src="docs/screenshots/night.jpg" alt="A summer night by the railway station"></a></td>
     <td width="33%"><a href="docs/screenshots/saucer.jpg"><img src="docs/screenshots/saucer.jpg" alt="A flying saucer with its tractor beam over the city"></a></td>
-    <td width="33%"><a href="docs/screenshots/map.jpg"><img src="docs/screenshots/map.jpg" alt="The full-screen map of Koszalin"></a></td>
+    <td width="33%"><a href="docs/screenshots/map.jpg"><img src="docs/screenshots/map.jpg" alt="The full-screen map of powiat koszaliński"></a></td>
   </tr>
 </table>
 
