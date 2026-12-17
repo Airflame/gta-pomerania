@@ -25,6 +25,12 @@ impl Occupied {
         self.segments.push((start, end, size));
     }
 
+    /// Reserves a box of text (a caption): the line along its middle.
+    pub(super) fn reserve_box(&mut self, text: Rect) {
+        let middle = text.y + text.h * 0.5;
+        self.reserve(vec2(text.x, middle), vec2(text.x + text.w, middle), text.h);
+    }
+
     /// Whether text of `size` along `start`-`end` comes too near what is already there.
     pub(super) fn collides(&self, start: Vec2, end: Vec2, size: f32) -> bool {
         self.segments.iter().any(|(other_start, other_end, other_size)| {

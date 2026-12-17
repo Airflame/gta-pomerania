@@ -77,9 +77,9 @@ pub(super) fn draw_borders(borders: &[BorderLine], view: &View) {
     }
 }
 
-/// The border on screen, without the points that would add less than `MIN_STEP_PIXELS` (the last
-/// point is always kept).
-fn screen_path(points: &[Vec2], view: &View) -> Vec<Vec2> {
+/// A line of the world on screen, without the points that would add less than
+/// `MIN_STEP_PIXELS` (the last point is always kept).
+pub(super) fn screen_path(points: &[Vec2], view: &View) -> Vec<Vec2> {
     let mut path: Vec<Vec2> = Vec::new();
     for (index, point) in points.iter().enumerate() {
         let point = view.to_screen(*point);
@@ -119,7 +119,7 @@ fn dashes(path: &[Vec2], dash: f32, gap: f32) -> Vec<(Vec2, Vec2)> {
 }
 
 /// The part of the segment inside `area` (Liang–Barsky), if any.
-fn clip(start: Vec2, end: Vec2, area: Rect) -> Option<(Vec2, Vec2)> {
+pub(super) fn clip(start: Vec2, end: Vec2, area: Rect) -> Option<(Vec2, Vec2)> {
     let delta = end - start;
     let (mut enter, mut leave) = (0.0f32, 1.0f32);
     // each side: how far the segment moves towards outside it, and how far inside it starts

@@ -1,9 +1,11 @@
 //! The map of the region: drawn once into a texture for the zoomed-out views and kept as meshes
 //! for crisp zoomed-in ones, in square tiles of which only those on screen are drawn. The HUD
 //! shows it as the minimap and as the full-screen map, with the borders of the powiats and gminas
-//! and the names of places, lakes, rivers and streets over it.
+//! and the names of places, lakes, rivers and streets over it. The railway has a full-screen map
+//! of its own.
 //!
 //! - `views`: the minimap and the full-screen map
+//! - `railway`: the railway map: the lines, the stations and the trains
 //! - `borders`: the dashed borders of the powiats and gminas
 //! - `places`: the names of the city, the towns, the villages and the districts
 //! - `water`: the names of the lakes and rivers
@@ -14,6 +16,7 @@
 mod borders;
 mod labels;
 mod places;
+mod railway;
 mod streets;
 mod views;
 mod water;
@@ -22,6 +25,7 @@ use crate::render::{to_3d, GpuMesh, MeshBuilder, Renderer, MATERIAL_GLOW};
 use crate::world::{MapLine, World};
 use borders::{border_lines, BorderLine};
 use macroquad::prelude::*;
+pub use railway::TrainMarker;
 use std::collections::HashMap;
 
 /// Size of the map texture, pixels.

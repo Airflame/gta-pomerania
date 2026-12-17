@@ -29,8 +29,10 @@ pub struct Args {
     pub loading: bool,
     /// start at this landmark (`--at`, numbered like the keys: 1-9, then 0 for the tenth)
     pub landmark: Option<usize>,
-    /// start with the full-screen map open, at this zoom
+    /// start with the full-screen map open (`--map`, or `--map railway` for the railway map), at
+    /// this zoom
     pub map: bool,
+    pub railway_map: bool,
     pub map_zoom: f32,
     /// start with a menu open (`--menu`, or `--menu settings` on its settings page,
     /// `--menu cars` / `--menu aircraft` for a spawn menu)
@@ -104,6 +106,7 @@ pub fn parse_args() -> Args {
         loading: false,
         landmark: None,
         map: false,
+        railway_map: false,
         map_zoom: 1.0,
         menu: None,
         camera: None,
@@ -147,7 +150,8 @@ pub fn parse_args() -> Args {
             }
             "--map" => {
                 args.map = true;
-                took_value = false;
+                args.railway_map = next.as_deref() == Some("railway");
+                took_value = args.railway_map;
             }
             "--menu" => {
                 let page = match next.as_deref() {

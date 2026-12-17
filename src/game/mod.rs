@@ -104,6 +104,8 @@ pub struct Game {
     riding: Option<usize>,
     camera: Camera,
     show_map: bool,
+    /// the full-screen map shows the railway instead of the region
+    railway_map: bool,
     map_zoom: f32,
     /// how far the full-screen map is moved from the player, m
     map_pan: Vec2,
@@ -185,6 +187,7 @@ impl Game {
             riding: None,
             camera: Camera::new(args.camera.unwrap_or(CameraMode::Chase), args.pitch, args.zoom),
             show_map: args.map,
+            railway_map: args.railway_map,
             map_zoom: args.map_zoom,
             map_pan: Vec2::ZERO,
             show_help: false,

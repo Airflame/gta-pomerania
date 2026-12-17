@@ -97,6 +97,7 @@ stay at ground level, the line above is raised over them and the passage under i
 | V / C | camera mode: chase / far / bonnet / top-down (on foot: over the shoulder / far / first person / top-down) |
 | Mouse, wheel | look around the car (the camera swings back behind it when the mouse stands still), camera distance |
 | M | full map of the region (wheel: zoom, drag: pan): the city, towns and villages, and zoomed in the districts and street names; lakes and rivers; the borders of the powiats and gminas |
+| R (on the map) | railway map: only the railway lines, the stations and the trains on their way |
 | Esc | pause menu: resume, settings (render distance, mouse sensitivity, season, weather; saved to `settings.json`), quit |
 | N | spawn a car in front of you |
 | J | spawn a plane in front of you |
@@ -134,7 +135,8 @@ platform, as at the real station. Other high platforms have their mapped stairs,
 train stands at the platform, press F to board it and ride along. Press F again at a stop to get off onto the
 platform. Press E to take over the driving: W powers, S brakes, and it is up to you to stop at the platforms. Press
 E again and the driver takes over. Cars wait at the level crossings while the barriers are down. Trains do not
-stop for anything on the track, so they push cars aside.
+stop for anything on the track, so they push cars aside. The railway map (M, then R) shows the lines in their colours,
+the stations, and where every train is and where it goes.
 
 | Key | Action |
 |---|---|
@@ -232,7 +234,7 @@ Each module starts with a comment saying what is in it and how it is divided.
 | `src/render/` | miniquad renderer: meshes, GPU chunks, frustum culling, shader uniforms, the precipitation pass, the `water` pass (lakes, rivers and the sea with its waves); GLSL shaders in `src/render/shaders/` (`nature.glsl`: the ground covers and foliage colours) |
 | `src/vehicle/` | vehicles: kinds, ground contact and collisions; `car` (driving, driving into the water, AI traffic, models), `aircraft` (flight, tractor beam, models) and `train` (consists, running to the timetable on reserved track, models) |
 | `src/game/` | the game loop: camera, input (`controls`, the mouse `pointer`), walking, wading and swimming (`on_foot`), the jointed and animated `person`, the player's and parked vehicles, traffic around the player, the `trains` (riding and driving them, the level crossings, the departure boards), teleports, drawing the scene and the HUD (`scene`, `overlay`) |
-| `src/ui/` | the HUD (neon text, logo, fonts, text cache), the window `icon`, the minimap and full map (`map/`: borders, and the names of places, lakes, rivers and streets), the menus, the loading screen |
+| `src/ui/` | the HUD (neon text, logo, fonts, text cache), the window `icon`, the minimap and full map (`map/`: borders, the names of places, lakes, rivers and streets, and the `railway` map), the menus, the loading screen |
 | `tools/pbf2json` | separate tool: converts an `.osm.pbf` extract into the game's Overpass-style JSON |
 | `tools/dem` | separate tool: builds `assets/koszalin_dem.bin` from Terrain Tiles |
 | `tools/loading_art` | separate tool: builds the loading screen collage `assets/loading.png` from photos on Wikimedia Commons |
@@ -240,7 +242,7 @@ Each module starts with a comment saying what is in it and how it is divided.
 
 Debug flags for automated screenshots:
 `--screenshot out.png --frames 120 --at 3 --cam far --yaw 90 --zoom 4 --pitch 20 --throttle 1 --steer 0.3 --map --map-zoom 4`
-(`--menu` or `--menu settings` opens the pause menu; `--loading` takes the screenshot of the loading screen).
+(`--map railway` opens the railway map; `--menu` or `--menu settings` opens the pause menu; `--loading` takes the screenshot of the loading screen).
 `--at` uses the same numbers as the teleport keys (1–9, 0). `--pos 54.2628,16.0560` starts at the road nearest to a
 latitude and longitude. `--eye lat,lon,height --look lat,lon,height` fixes the camera anywhere, for close-ups;
 both heights are metres above the ground there. `--walk lat,lon` starts on foot there (`--walk lat,lon,6` on the

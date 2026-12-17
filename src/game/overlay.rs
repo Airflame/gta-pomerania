@@ -1,5 +1,6 @@
 //! Drawing over the scene: the HUD while playing (minimap, logo, clock, weather, location,
-//! speedometer, radio station, messages, help), or the full-screen map; and the menu over either.
+//! speedometer, radio station, messages, help), or the full-screen map or railway map; and the menu
+//! over any of them.
 
 use super::{Game, INDOOR_PROBE};
 use crate::environment::daynight;
@@ -86,7 +87,7 @@ const HELP: [&str; 34] = [
     "W / S, A / D    walk forward / back, step left / right",
     "Mouse           turn and look   (hold middle button: look around)",
     "Shift           sprint (in deep water: swim faster)",
-    "M               map of Koszalin",
+    "M               map of Koszalin (R on it: railway map and back)",
     "Esc             pause menu (settings, quit)",
     "N               spawn a car: hatchback, sedan, estate, van or city bus",
     "J               spawn an aircraft: prop plane, jet or flying saucer",
@@ -135,11 +136,14 @@ impl Game {
             .filter(|vehicle| !vehicle.is_player)
             .map(|vehicle| (vehicle.position, if vehicle.traffic.is_some() { TRAFFIC_DOT } else { PARKED_DOT }))
             .collect();
-        others.extend(self.train_dots());
 
-        if self.show_map {
+        if self.show_map && self.railway_map {
+            let trains = self.train_markers();
+            self.hud.railway_map(&self.world, player, (self.map_zoom, self.map_pan), &trains);
+        } else if self.show_map {
             self.hud.full_map(&self.renderer, &self.world, player, (self.map_zoom, self.map_pan), &others);
         } else {
+            others.extend(self.train_dots());
             self.draw_play_hud(player, &others);
         }
         self.menu.draw(&mut self.hud, &self.settings);

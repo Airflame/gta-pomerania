@@ -67,11 +67,16 @@ const ORBIT_RETURN_RATE: f32 = 1.5;
 const ORBIT_RETURN_DELAY: f32 = 1.5;
 
 impl Game {
-    /// Map, help, camera mode, getting in and out, weather, season, teleports.
+    /// Map (and R on it: the railway map), help, camera mode, getting in and out, weather,
+    /// season, teleports.
     pub(super) fn handle_toggles(&mut self) {
         if is_key_pressed(KeyCode::M) {
             self.show_map = !self.show_map;
+            self.railway_map = false;
             self.map_pan = Vec2::ZERO;
+        }
+        if self.show_map && is_key_pressed(KeyCode::R) {
+            self.railway_map = !self.railway_map;
         }
         if is_key_pressed(KeyCode::H) || is_key_pressed(KeyCode::F1) {
             self.show_help = !self.show_help;
@@ -185,9 +190,11 @@ impl Game {
         self.in_mall = mall.map(|(name, _)| name);
     }
 
-    /// R: back to the road, N: the car menu, J: the aircraft menu.
+    /// R: back to the road (not on the map, where it shows the railway), N: the car menu, J: the
+    /// aircraft menu.
     pub(super) fn handle_spawn_keys(&mut self) {
-        if is_key_pressed(KeyCode::R)
+        if !self.show_map
+            && is_key_pressed(KeyCode::R)
             && let Some(index) = self.player_index()
             && self.reset_to_road(index)
         {

@@ -1,14 +1,15 @@
 //! The trains on the HUD: the panel when riding one (speed, the train and where it goes, the next
-//! stop), the departures at a platform, and the trains as dots on the maps.
+//! stop), the departures at a platform, and the trains on the minimap and the railway map.
 
 use super::super::overlay::{BLINK_ON, BLINK_RATE, FLIGHT_LINE, KMH_PER_MS, ON_FOOT_HINT_SIZE, SPEED_RIGHT, SPEED_SIZE, UNIT_LEFT, UNIT_SIZE, VEHICLE_NAME, WARNING};
 use super::Game;
+use crate::ui::map::{Pose, TrainMarker};
 use crate::ui::neon::{CYAN, LAVENDER, PINK, SUNSET};
 use crate::vehicle::train::{Train, TrainState};
 use crate::world::railway::{Railway, END_MARGIN};
 use macroquad::prelude::*;
 
-/// Trains on the maps.
+/// Trains on the minimap.
 const TRAIN_DOT: Color = Color::from_rgba(255, 214, 60, 255);
 /// The departures of a station are shown within this distance of its platforms, m: the next
 /// this many trains, as lines this far apart (pixels) at this size.
@@ -129,7 +130,7 @@ impl Game {
         true
     }
 
-    /// The trains on the maps: a dot per car of the trains near the player, one for the others.
+    /// The trains on the minimap: a dot per car of the trains near the player, one for the others.
     pub(in crate::game) fn train_dots(&self) -> Vec<(Vec2, Color)> {
         let railway = &self.world.railway;
         let mut dots = Vec::new();
@@ -143,5 +144,16 @@ impl Game {
             }
         }
         dots
+    }
+
+    /// The trains on the railway map, each at its middle.
+    pub(in crate::game) fn train_markers(&self) -> Vec<TrainMarker> {
+        let trains = self.trains.trains.trains.iter().filter(|train| train.visible());
+        trains
+            .map(|train| {
+                let middle = self.world.railway.routes[train.route].path.at(train.front - train.length * 0.5);
+                TrainMarker { pose: Pose { position: middle.point, heading: middle.direction.to_angle() }, route: train.route }
+            })
+            .collect()
     }
 }
