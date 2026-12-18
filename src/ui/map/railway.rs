@@ -25,11 +25,12 @@ struct LineStyle {
     lane: f32,
 }
 
-const LINE_STYLES: [LineStyle; 5] = [
+const LINE_STYLES: [LineStyle; 6] = [
     LineStyle { line: "202", color: Color::from_rgba(70, 160, 255, 255), lane: 0.0 },
     LineStyle { line: "402", color: Color::from_rgba(80, 225, 130, 255), lane: 0.5 },
     LineStyle { line: "427", color: Color::from_rgba(255, 140, 50, 255), lane: -0.5 },
     LineStyle { line: "404", color: Color::from_rgba(255, 80, 165, 255), lane: 0.0 },
+    LineStyle { line: "418", color: Color::from_rgba(255, 215, 60, 255), lane: 0.5 },
     LineStyle { line: "", color: Color::from_rgba(185, 145, 255, 255), lane: 0.0 },
 ];
 /// For a line that has no style of its own.
@@ -222,42 +223,76 @@ impl Hud {
     }
 }
 
-/// The first service of each line and everyone who runs trains on it.
-fn lines(railway: &Railway) -> Vec<(&'static ServiceSpec, Vec<&'static str>)> {
-    let mut lines: Vec<(&'static ServiceSpec, Vec<&'static str>)> = Vec::new();
-    for service in &railway.services {
+/// A railway line on the map.
+struct Line {
+    /// its services that run between termini of their own, by the index of the first service
+    /// (`Railway::services`) that does; the other services run over the same stretch
+    stretches: Vec<usize>,
+    /// everyone who runs trains on it, each once
+    operators: Vec<&'static str>,
+}
+
+/// The lines, in the order of their first services.
+fn lines(railway: &Railway) -> Vec<(&'static str, Line)> {
+    let mut lines: Vec<(&'static str, Line)> = Vec::new();
+    for (index, service) in railway.services.iter().enumerate() {
         let spec = service.spec;
-        match lines.iter_mut().find(|(first, _)| first.line == spec.line) {
-            Some((_, operators)) => operators.push(spec.operator),
-            None => lines.push((spec, vec![spec.operator])),
+        let line = match lines.iter().position(|(number, _)| *number == spec.line) {
+            Some(position) => &mut lines[position].1,
+            None => {
+                lines.push((spec.line, Line { stretches: Vec::new(), operators: Vec::new() }));
+                &mut lines.last_mut().expect("a line was just added").1
+            }
+        };
+        let termini = |spec: &ServiceSpec| (spec.from.name(), spec.to.name());
+        if !line.stretches.iter().any(|stretch| termini(railway.services[*stretch].spec) == termini(spec)) {
+            line.stretches.push(index);
+        }
+        if !line.operators.contains(&spec.operator) {
+            line.operators.push(spec.operator);
         }
     }
     lines
 }
 
-/// The lines, where they go and who runs them.
+/// The stations a service runs between and through, in order.
+fn stations_of(spec: &ServiceSpec) -> Vec<&'static str> {
+    let mut stations = vec![spec.from.name()];
+    stations.extend(spec.via);
+    stations.push(spec.to.name());
+    stations
+}
+
+/// The lines, where they go and who runs them. A stretch that carries on from where the one
+/// before it ends continues its list of stations; one that does not starts a list of its own.
 fn legend_entries(railway: &Railway) -> Vec<LegendEntry> {
     lines(railway)
         .into_iter()
-        .map(|(spec, operators)| {
-            let mut stations = vec![spec.from.name()];
-            stations.extend(spec.via);
-            stations.push(spec.to.name());
-            let number = if spec.line.is_empty() { String::new() } else { format!("{}   ", spec.line) };
-            LegendEntry { text: format!("{number}{}   ({})", stations.join(" - "), operators.join(", ")), color: line_style(spec.line).color }
+        .map(|(number, line)| {
+            let mut routes: Vec<Vec<&'static str>> = Vec::new();
+            for stretch in &line.stretches {
+                let stations = stations_of(railway.services[*stretch].spec);
+                match routes.last_mut() {
+                    Some(route) if route.last() == stations.first() => route.extend(&stations[1..]),
+                    _ => routes.push(stations),
+                }
+            }
+            let routes: Vec<String> = routes.iter().map(|stations| stations.join(" - ")).collect();
+            let label = if number.is_empty() { String::new() } else { format!("{number}   ") };
+            LegendEntry { text: format!("{label}{}   ({})", routes.join(",  "), line.operators.join(", ")), color: line_style(number).color }
         })
         .collect()
 }
 
-/// Draws the lines that cross the view: first all the glows, then the lines over them. Each is
-/// drawn along the way out of its first service (the way back runs on the same track or beside
-/// it).
+/// Draws the lines that cross the view: first all the glows, then the lines over them. Each
+/// stretch of a line is drawn along the way out of its first service (the way back runs on the
+/// same track or beside it).
 fn draw_lines(railway: &Railway, view: &View) {
     let mut paths: Vec<(Vec<Vec2>, &LineStyle)> = Vec::new();
-    for service in &railway.services {
-        let style = line_style(service.spec.line);
-        if !paths.iter().any(|(_, drawn)| drawn.line == style.line) {
-            paths.push((screen_path(&railway.routes[service.routes[0]].path.points, view), style));
+    for (number, line) in lines(railway) {
+        let style = line_style(number);
+        for stretch in line.stretches {
+            paths.push((screen_path(&railway.routes[railway.services[stretch].routes[0]].path.points, view), style));
         }
     }
     for (path, style) in &paths {

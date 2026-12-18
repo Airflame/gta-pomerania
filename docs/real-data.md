@@ -122,9 +122,12 @@
   A hard crash knocks a car out of traffic.
 * **Trains** (see `src/world/railway/`) run on the real tracks between the real stations and halts
   (`railway=station` / `halt`), on the routes of the services that call there:
-  * Polregio line 202 Słupsk – Koszalin – Białogard – Szczecin and PKP Intercity on the same line,
-  * line 402 Koszalin – Kołobrzeg, line 427 Koszalin – Mielno Koszalińskie,
-  * line 404 Kołobrzeg – Białogard – Szczecinek (a diesel unit),
+  * Polregio line 202 Słupsk – Sławno – Koszalin – Białogard – Szczecin and PKP Intercity on the same line,
+  * line 402 Koszalin – Ustronie Morskie – Kołobrzeg, and on from Kołobrzeg through Trzebiatów towards Szczecin,
+  * line 427 Koszalin – Mielno Koszalińskie,
+  * line 404 Kołobrzeg – Karlino – Białogard – Szczecinek (a diesel unit), and PKP Intercity's trains to
+    Kołobrzeg on the same line,
+  * line 418 Darłowo – Sławno, running on to Słupsk (a diesel unit),
   * and the narrow-gauge Koszalińska Kolej Wąskotorowa from Koszalin Wąskotorowy to Rosnowo.
 
   Line 202 is single track west of Koszalin, so trains in opposite directions pass each other on the loops at the

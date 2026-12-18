@@ -1,10 +1,12 @@
 # GTA Pomerania
 
-An open-world driving game set in **Koszalin, Poland**, the coast around **Jezioro Jamno** and the whole of
-**powiat koszaliński** around them (Mielno, Sianów, Polanów, Bobolice, Będzino, Biesiekierz, Manowo, Świeszyno) 
-including some towns from powiat białogardzki (Białogard, Karlino, Tychowo), written in Rust. It is loosely inspired by 
-GTA Vice City aesthetically. You drive around a faithful 3D model of the region (3334 km²: a rectangle roughly 67 km 
-east to west by 50 km north to south), take any car or aircraft you like and explore.
+An open-world driving game written in Rust set in **Koszalin, Poland**, the coast around **Jezioro Jamno** and the whole of
+**powiat koszaliński** around them (Mielno, Sianów, Polanów, Bobolice, Będzino, Biesiekierz, Manowo, Świeszyno),
+with its neighbours on the coast: **powiat kołobrzeski** to the west (Kołobrzeg, Ustronie Morskie, Dygowo, Gościno,
+Rymań, Siemyśl) and **powiat sławieński** to the north-east (Darłowo, Sławno, Postomino, Malechowo), plus some towns
+from powiat białogardzki (Białogard, Karlino, Tychowo). It is loosely inspired by GTA Vice City
+aesthetically. You drive around a faithful 3D model of the region (7790 km²: a rectangle roughly 99 km east to west
+by 78 km north to south), take any car or aircraft you like and explore.
 
 The whole city is built from real **OpenStreetMap** data, so the streets, building
 footprints, parks, forests, lakes, railway lines and district names all match the real places. The ground
@@ -35,9 +37,9 @@ hills, and bridges, viaducts and underpasses are lifted or sunk to match.
 cargo run --release
 ```
 
-The map data (about 115 MB) is already included, split into parts of at most 45 MB so that each stays under
-GitHub's file size limit: `assets/koszalin.json`, `assets/koszalin-2.json`, `assets/koszalin-3.json`. The game
-reads them one after another. The most reliable way to refresh it
+The map data (about 205 MB) is already included, split into parts of at most 45 MB so that each stays under
+GitHub's file size limit: `assets/koszalin.json`, then `assets/koszalin-2.json` to `assets/koszalin-5.json`. The
+game reads them one after another. The most reliable way to refresh it
 with the latest OSM data is the Geofabrik extract of the Zachodniopomorskie voivodeship (about 100 MB). The
 script downloads it, verifies its checksum and converts it with the small Rust tool in `tools/pbf2json`, which is
 built on first use. On Windows with the GNU toolchain it falls back to the MSVC toolchain.
@@ -49,8 +51,8 @@ built on first use. On Windows with the GNU toolchain it falls back to the MSVC 
 
 Pass `--no-download` (`-NoDownload` in PowerShell) to convert an extract you have already downloaded.
 
-The bounding box (53.885–54.335 N, 15.791–16.813 E: powiat koszaliński, with Koszalin in its middle, and the
-Baltic coast) and the feature selection are in `scripts/query.overpassql`. The converter reads both from that
+The bounding box (53.870–54.575 N, 15.345–16.870 E: the powiats koszaliński, kołobrzeski and sławieński, and the
+Baltic coast in front of them) and the feature selection are in `scripts/query.overpassql`. The converter reads both from that
 file, and splits its output into parts when it is larger than 45 MB.
 The same data can also be queried from the Overpass API when its public servers aren't overloaded:
 
@@ -69,7 +71,7 @@ python scripts/fetch_tiles.py 3     # 3×3 tiles, merged into assets/koszalin.js
 These two write the whole map into one file (and remove the parts of a split one), which is fine to play
 with but too large to commit to GitHub.
 
-The elevation model (`assets/koszalin_dem.bin`, about 16 MB) is included too. The `tools/dem` tool rebuilds it from
+The elevation model (`assets/koszalin_dem.bin`, about 36 MB) is included too. The `tools/dem` tool rebuilds it from
 the public [Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) on AWS (Terrarium PNGs, z13 averaged to a
 grid of about 22 m). It reads the bounding box from `scripts/query.overpassql`, adds a 3 km margin and caches the
 tiles in `target/dem-tiles`; `--preview relief.png` also writes a shaded relief picture. If the file is missing,

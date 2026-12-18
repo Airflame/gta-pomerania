@@ -39,23 +39,23 @@ pub struct ServiceSpec {
 }
 
 /// The off-map ends of the lines (where their tracks leave the map).
-const TOWARDS_SLUPSK: Terminus = Terminus::OffMap { towards: "Słupsk", latitude: 54.34406, longitude: 16.5261 };
-const TOWARDS_SZCZECIN: Terminus = Terminus::OffMap { towards: "Szczecin Główny", latitude: 53.81545, longitude: 15.83196 };
-const TOWARDS_KOLOBRZEG_BY_402: Terminus = Terminus::OffMap { towards: "Kołobrzeg", latitude: 54.20137, longitude: 15.75419 };
-const TOWARDS_KOLOBRZEG_BY_404: Terminus = Terminus::OffMap { towards: "Kołobrzeg", latitude: 54.16157, longitude: 15.63172 };
-const TOWARDS_SZCZECINEK: Terminus = Terminus::OffMap { towards: "Szczecinek", latitude: 53.87767, longitude: 16.32094 };
+const TOWARDS_SLUPSK: Terminus = Terminus::OffMap { towards: "Słupsk", latitude: 54.42861, longitude: 16.90842 };
+const TOWARDS_SZCZECIN_BY_202: Terminus = Terminus::OffMap { towards: "Szczecin Główny", latitude: 53.81545, longitude: 15.83196 };
+const TOWARDS_SZCZECIN_BY_402: Terminus = Terminus::OffMap { towards: "Szczecin Główny", latitude: 54.08749, longitude: 15.33416 };
+const TOWARDS_SZCZECINEK: Terminus = Terminus::OffMap { towards: "Szczecinek", latitude: 53.85265, longitude: 16.36962 };
 
-/// The services: Polregio's regional trains on lines 202 (Słupsk – Koszalin – Białogard –
-/// Szczecin), 402 (Koszalin – Kołobrzeg), 427 (Koszalin – Mielno, reopened in 2024) and 404
-/// (Kołobrzeg – Białogard – Szczecinek), PKP Intercity's fast trains on line 202, and the
-/// Koszalin narrow-gauge railway's tourist train to Rosnowo.
-pub const SERVICES: [ServiceSpec; 6] = [
+/// The services: Polregio's regional trains on lines 202 (Słupsk – Sławno – Koszalin – Białogard
+/// – Szczecin), 402 (Koszalin – Kołobrzeg, and on from Kołobrzeg through Trzebiatów to Szczecin),
+/// 427 (Koszalin – Mielno, reopened in 2024), 404 (Kołobrzeg – Białogard – Szczecinek) and 418
+/// (Darłowo – Sławno, running on to Słupsk), PKP Intercity's fast trains on line 202 and to
+/// Kołobrzeg over line 404, and the Koszalin narrow-gauge railway's tourist train to Rosnowo.
+pub const SERVICES: [ServiceSpec; 9] = [
     ServiceSpec {
         operator: "Polregio",
         line: "202",
         from: TOWARDS_SLUPSK,
-        via: &["Koszalin", "Białogard"],
-        to: TOWARDS_SZCZECIN,
+        via: &["Sławno", "Koszalin", "Białogard"],
+        to: TOWARDS_SZCZECIN_BY_202,
         consist: Consist::Electric(3),
         stops: None,
         trains: 6,
@@ -64,10 +64,10 @@ pub const SERVICES: [ServiceSpec; 6] = [
         operator: "PKP Intercity",
         line: "202",
         from: TOWARDS_SLUPSK,
-        via: &["Koszalin", "Białogard"],
-        to: TOWARDS_SZCZECIN,
+        via: &["Sławno", "Koszalin", "Białogard"],
+        to: TOWARDS_SZCZECIN_BY_202,
         consist: Consist::Intercity,
-        stops: Some(&["Koszalin", "Białogard"]),
+        stops: Some(&["Sławno", "Koszalin", "Białogard"]),
         trains: 2,
     },
     ServiceSpec {
@@ -75,7 +75,17 @@ pub const SERVICES: [ServiceSpec; 6] = [
         line: "402",
         from: Terminus::Station("Koszalin"),
         via: &["Mścice", "Będzino"],
-        to: TOWARDS_KOLOBRZEG_BY_402,
+        to: Terminus::Station("Kołobrzeg"),
+        consist: Consist::Electric(2),
+        stops: None,
+        trains: 3,
+    },
+    ServiceSpec {
+        operator: "Polregio",
+        line: "402",
+        from: Terminus::Station("Kołobrzeg"),
+        via: &["Karcino"],
+        to: TOWARDS_SZCZECIN_BY_402,
         consist: Consist::Electric(2),
         stops: None,
         trains: 2,
@@ -93,12 +103,32 @@ pub const SERVICES: [ServiceSpec; 6] = [
     ServiceSpec {
         operator: "Polregio",
         line: "404",
-        from: TOWARDS_KOLOBRZEG_BY_404,
-        via: &["Karlino", "Białogard"],
+        from: Terminus::Station("Kołobrzeg"),
+        via: &["Dygowo", "Karlino", "Białogard"],
         to: TOWARDS_SZCZECINEK,
         consist: Consist::Diesel,
         stops: None,
         trains: 2,
+    },
+    ServiceSpec {
+        operator: "PKP Intercity",
+        line: "404",
+        from: Terminus::Station("Kołobrzeg"),
+        via: &["Dygowo", "Karlino", "Białogard"],
+        to: TOWARDS_SZCZECINEK,
+        consist: Consist::Intercity,
+        stops: Some(&["Kołobrzeg", "Białogard"]),
+        trains: 1,
+    },
+    ServiceSpec {
+        operator: "Polregio",
+        line: "418",
+        from: Terminus::Station("Darłowo"),
+        via: &["Sławno"],
+        to: TOWARDS_SLUPSK,
+        consist: Consist::Diesel,
+        stops: None,
+        trains: 1,
     },
     ServiceSpec {
         operator: "Koszalińska Kolej Wąskotorowa",

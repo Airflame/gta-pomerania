@@ -1,7 +1,8 @@
 # GTA Pomerania
 
 An open-world driving game in Rust (macroquad 0.4 / raw miniquad GL), set around Koszalin, Jezioro Jamno and Mielno.
-The world covers the whole of powiat koszaliński. It is built from real OpenStreetMap data (`assets/koszalin.json`,
+The world covers the whole of powiat koszaliński, with powiat kołobrzeski (Kołobrzeg) and powiat
+sławieński (Darłowo, Sławno) on either side of it. It is built from real OpenStreetMap data (`assets/koszalin.json`,
 split by `pbf2json` into `koszalin-2.json`, `koszalin-3.json`, ... to stay under GitHub's file size limit) draped
 over a real elevation model (`assets/koszalin_dem.bin`). At startup a global pass works out everything but the
 meshes (collision, road graph, 2D map); the meshes are built a region (1.28 km) at a time around the camera on a

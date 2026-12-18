@@ -1,4 +1,4 @@
-[out:json][timeout:900][maxsize:2147483648][bbox:53.885,15.791,54.335,16.813];
+[out:json][timeout:900][maxsize:2147483648][bbox:53.870,15.345,54.575,16.870];
 (
   way[highway];
   way[building];
