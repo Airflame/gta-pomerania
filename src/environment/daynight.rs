@@ -185,7 +185,9 @@ pub fn sky(hours: f32, declination: f32) -> (Vec3, Environment) {
     let key_direction = (key_light(sun) * (1.0 - night) + key_light(moon) * night).normalize_or(Vec3::Y);
     let key_light = [key_direction.x, key_direction.y, key_direction.z, 1.0 - MOONLIGHT_SHADING_LOSS * night];
     let light_levels = [city_lights, stars, daylight, moon_visibility];
-    (sun, to_environment(&palette, light_levels, [moon.x, moon.y, moon.z, night], key_light))
+    // the shadows fade out while the key light swings from the sun over to the moon, and back
+    let shadows = (1.0 - 2.0 * night).abs();
+    (sun, to_environment(&palette, light_levels, [moon.x, moon.y, moon.z, night], key_light, shadows))
 }
 
 /// Light direction for face shading: the body's azimuth, raised to at least
@@ -201,10 +203,11 @@ pub fn dusk_environment() -> Environment {
     // city lights and stars on, no daylight, no moon
     let light_levels = [1.0, 1.0, 0.0, 0.0];
     let moon_below_horizon = [0.0, -1.0, 0.0, 0.0];
-    to_environment(&DUSK, light_levels, moon_below_horizon, BAKED_KEY_LIGHT)
+    to_environment(&DUSK, light_levels, moon_below_horizon, BAKED_KEY_LIGHT, 0.0)
 }
 
-fn to_environment(palette: &Palette, light_levels: [f32; 4], moon: [f32; 4], key_light: [f32; 4]) -> Environment {
+/// The environment of a palette; `shadows`: how strongly the key light casts shadows (0..1).
+fn to_environment(palette: &Palette, light_levels: [f32; 4], moon: [f32; 4], key_light: [f32; 4], shadows: f32) -> Environment {
     let with_w = |rgb: [f32; 3], w: f32| [rgb[0], rgb[1], rgb[2], w];
     Environment {
         sky_horizon: with_w(palette.horizon, 0.0),
@@ -227,6 +230,7 @@ fn to_environment(palette: &Palette, light_levels: [f32; 4], moon: [f32; 4], key
         rapeseed: [1.0, 1.0, 1.0, 0.0],
         maize: [1.0, 1.0, 1.0, 0.0],
         wildflowers: [0.0; 4],
+        shadows: [shadows, 0.0, 0.0, 0.0],
     }
 }
 

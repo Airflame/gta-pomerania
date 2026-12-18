@@ -21,8 +21,10 @@ uniform highp vec4 surface;
 const float MATERIAL_WATER = 32.0;
 const float MATERIAL_WET = 64.0;
 const float MATERIAL_ADDITIVE = 96.0;
+const float MATERIAL_POOL = 112.0;
 const float MATERIAL_GLOW = 128.0;
 const float MATERIAL_LEAF = 160.0;
+const float MATERIAL_POOL_TINT = 176.0;
 const float MATERIAL_ADDITIVE_TINT = 192.0;
 const float MATERIAL_ADDITIVE_INDOOR = 208.0;
 const float MATERIAL_INDOOR = 224.0;
@@ -31,6 +33,9 @@ const float MATERIAL_TOLERANCE = 8.0;
 // Interiors: a soft lilac-pink grade, and a pastel haze that thickens with the distance (between
 // these, up to this share).
 const vec3 INDOOR_GRADE = vec3(1.02, 0.97, 1.04);
+// Indoors the ceiling lights near the camera make up this share of the light (the rest is
+// even: the light of all the others).
+const float INDOOR_LAMPLIGHT = 0.2;
 const vec3 INDOOR_HAZE = vec3(1.0, 0.80, 0.93);
 const float INDOOR_HAZE_START = 12.0;
 const float INDOOR_HAZE_END = 150.0;
@@ -66,6 +71,13 @@ const float CAUSTICS_SIZE = 2.4;
 const vec3 BAKED_LIGHT = vec3(-0.7822, 0.5215, -0.3410);
 const float BAKED_AMBIENT = 0.52;
 const float BAKED_DIFFUSE = 0.55;
+// The lamps light a face as if it were this much brighter than its colour: a little sheen, so
+// that their colours show on dark asphalt too.
+const float LIGHT_SHEEN = 0.1;
+// A puddle glints with the lamps this many times more than the street round it.
+const float PUDDLE_GLINT = 2.5;
+// In a shadow of the key light the ambient light is weaker by up to this share.
+const float SHADOW_AMBIENT_LOSS = 0.3;
 
 bool is_material(float material, float code) {
     return abs(material - code) < MATERIAL_TOLERANCE;
@@ -103,7 +115,9 @@ void main() {
     bool self_lit = is_material(material, MATERIAL_GLOW);
     bool indoor = is_material(material, MATERIAL_INDOOR);
     bool additive_indoor = is_material(material, MATERIAL_ADDITIVE_INDOOR);
-    bool additive = is_material(material, MATERIAL_ADDITIVE) || is_material(material, MATERIAL_ADDITIVE_TINT) || additive_indoor;
+    bool pool = is_material(material, MATERIAL_POOL) || is_material(material, MATERIAL_POOL_TINT);
+    bool tinted_light = is_material(material, MATERIAL_ADDITIVE_TINT) || is_material(material, MATERIAL_POOL_TINT);
+    bool additive = is_material(material, MATERIAL_ADDITIVE) || tinted_light || additive_indoor || pool;
     bool is_leaf = is_material(material, MATERIAL_LEAF);
     bool is_road = is_material(material, MATERIAL_WET);
     bool is_water = is_material(material, MATERIAL_WATER);
@@ -116,9 +130,14 @@ void main() {
     if (additive) {
         // lamps and headlights switch off by day; underglow (tinted) stays, dimmer
         // (indoor lights stay on)
-        float lights_on = is_material(material, MATERIAL_ADDITIVE_TINT) ? mix(0.35, 1.0, city_lights) : (additive_indoor ? 1.0 : city_lights);
+        float lights_on = tinted_light ? mix(0.35, 1.0, city_lights) : (additive_indoor ? 1.0 : city_lights);
         // fade light pools out early: at grazing angles far away they turn into streaks
-        gl_FragColor = vec4(v_color * lights_on * (1.0 - smoothstep(90.0, 380.0, view_distance)), 1.0);
+        float shown = 1.0 - smoothstep(90.0, 380.0, view_distance);
+#ifdef HAS_DERIVATIVES
+        // near the camera the lights themselves light the scene instead
+        if (pool) shown *= smoothstep(lights.z, lights.w, view_distance);
+#endif
+        gl_FragColor = vec4(v_color * lights_on * shown, 1.0);
         return;
     }
 
@@ -137,16 +156,23 @@ void main() {
     // the baked face shading of the mesh colour and the time of day's relight of it
     float baked = 1.0;
     float relit = 1.0;
+    // the share of the key light that reaches the point (0 in a shadow)
+    float key_lit = 1.0;
 #ifdef HAS_DERIVATIVES
     if (!self_lit && !indoor) {
         // Relight by the time of day. Mesh colours carry face shading baked for a fixed light
         // (`BAKED_LIGHT_DIRECTION` in mesh.rs, in model space); the baked factor is divided out
         // and the current key light applied. Horizontal surfaces keep their brightness (the grade
         // handles overall exposure).
+        // Faces turned to the key light lose its share where something stands in its way.
         vec3 model_normal = vec3(dot(model[0].xyz, normal), dot(model[1].xyz, normal), dot(model[2].xyz, normal));
         baked = BAKED_AMBIENT + BAKED_DIFFUSE * max(dot(model_normal, BAKED_LIGHT), 0.0);
         float diffuse = BAKED_DIFFUSE * key_light.w;
-        float current = (BAKED_AMBIENT + diffuse * max(dot(normal, key_light.xyz), 0.0)) / (BAKED_AMBIENT + diffuse * max(key_light.y, 0.0)) * (BAKED_AMBIENT + BAKED_DIFFUSE * BAKED_LIGHT.y);
+        float facing_key = max(dot(normal, key_light.xyz), 0.0);
+        key_lit = facing_key > 0.0 ? key_light_reaching(v_from_camera, normal, facing_key, view_distance) : 1.0;
+        // a shadow also keeps out the light the sunlit ground round it throws back
+        float ambient = BAKED_AMBIENT * (1.0 - SHADOW_AMBIENT_LOSS * key_light.w * (1.0 - key_lit));
+        float current = (ambient + diffuse * facing_key * key_lit) / (BAKED_AMBIENT + diffuse * max(key_light.y, 0.0)) * (BAKED_AMBIENT + BAKED_DIFFUSE * BAKED_LIGHT.y);
         relit = clamp(current / baked, 0.4, 1.8);
     }
 #endif
@@ -183,15 +209,26 @@ void main() {
     }
     if (submerged > 0.0) {
         // wet, and lit by the ripples' caustics where the sun reaches down
-        float sunlit = key_light.w * smoothstep(0.0, 0.15, sun_direction.y) * (1.0 - 0.8 * weather.x);
+        float sunlit = key_light.w * smoothstep(0.0, 0.15, sun_direction.y) * (1.0 - 0.8 * weather.x) * key_lit;
         float shallow = 1.0 - smoothstep(0.0, CAUSTICS_DEPTH, v_uv.x);
         color *= (1.0 - WET_BED_DARKENING * submerged) * (1.0 + CAUSTICS * caustics(ground_position, sun.w, pixel_footprint) * sunlit * shallow * submerged);
     }
 
+    // the lamps and the headlights near the camera, and their glint on the streets and the water
+    // (ungraded: they are lit in their own colours, on the colour of the surface without its baked
+    // shading)
+    vec3 glint = vec3(0.0);
+    vec3 lamplit = vec3(0.0);
+#ifdef HAS_DERIVATIVES
+    if (lights.x > 0.0 && !self_lit) {
+        float glossy = is_water ? GLINT_WET : (is_road ? mix(GLINT_DRY, GLINT_WET, weather.y) * (1.0 - snow_cover) : 0.0);
+        lamplit = (color / baked + LIGHT_SHEEN) * lights_reaching(v_from_camera, normal, view_direction, glossy, indoor ? 0.0 : light_levels.z, glint);
+    }
+#endif
     if (indoor) {
-        color *= INDOOR_GRADE;
+        color = color * INDOOR_GRADE * (1.0 - INDOOR_LAMPLIGHT) + lamplit;
     } else if (!self_lit) {
-        color = color_grade(color * relit);
+        color = color_grade(color * relit) + lamplit;
     }
     // share of windows with the lights on
     float lit_window_share = mix(0.15, 1.0, city_lights);
@@ -351,9 +388,12 @@ void main() {
             // dry streets keep some of the neon wet look, wet ones mirror the sky (not under snow)
             color = mix(color, reflection * 0.85, fresnel * mix(0.75, 0.45, daylight) * mix(0.6, 1.0, weather.y) * (1.0 - snow_cover));
             color = mix(color, reflection * 0.8, puddle * (0.3 + 0.5 * fresnel));
+            // a puddle mirrors the lamps rather than scattering their light
+            glint *= 1.0 + PUDDLE_GLINT * puddle;
         }
     }
 
+    color += glint;
     if (indoor) {
         color = mix(color, INDOOR_HAZE, INDOOR_HAZE_SHARE * smoothstep(INDOOR_HAZE_START, INDOOR_HAZE_END, view_distance));
     }

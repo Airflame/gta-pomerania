@@ -6,10 +6,10 @@ use super::layout::{Cell, Layout};
 use super::plan::{Color, EntranceKind};
 use super::{ceiling_of, floor_of, Collisions, CELL, PARAPET, ROOF};
 use crate::geometry::{self, hash01};
-use crate::render::{shade, to_3d, Facade, MeshBuilder, MATERIAL_ADDITIVE};
+use crate::render::{shade, to_3d, Facade, Light, MeshBuilder, MATERIAL_ADDITIVE, MATERIAL_POOL};
 use crate::scenery::buildings::{out_normal, PATTERN_FLOOR_HEIGHT};
 use crate::scenery::lettering::lettering;
-use crate::scenery::shapes::{glow_beam, oriented_box, oriented_box_walls, STANDARD_FLOOR_HEIGHT};
+use crate::scenery::shapes::{glow_beam, neon_beam, oriented_box, oriented_box_walls, STANDARD_FLOOR_HEIGHT};
 use crate::terrain;
 use crate::world::indoor::Ramp;
 use crate::world::NEON_COLORS;
@@ -70,6 +70,12 @@ const CANOPY_STRIP_DROP: f32 = 0.03;
 /// far above the ground, m.
 const CANOPY_POOL_DEPTH_SHARE: f32 = 0.6;
 const CANOPY_POOL_LIFT: f32 = 0.05;
+/// The canopy's light: from this far under its strip (m), its colour times this bright,
+/// reaching this far (m) in a cone of this half angle (radians).
+const CANOPY_LIGHT_BELOW: f32 = 0.1;
+const CANOPY_LIGHT_BRIGHTNESS: f32 = 3.0;
+const CANOPY_LIGHT_RANGE: f32 = 12.0;
+const CANOPY_LIGHT_CONE: f32 = 1.25;
 /// Signs over the side and unit entrances span this share of the main entrance's.
 const SMALL_SIGN_SHARE: f32 = 0.4;
 /// The letters over an entrance stand this far above its canopy, m, along at most this much wall.
@@ -96,6 +102,13 @@ const BOLLARD_COLOR: Color = [92, 96, 110];
 /// Each bollard has a neon band this far under its top, standing this far out of it, m.
 const BOLLARD_BAND_DROP: f32 = 0.12;
 const BOLLARD_BAND_OVERHANG: f32 = 0.01;
+/// The band's light: from this far out in front of the bollard (m), aimed out and this much down
+/// per metre out, this bright, reaching this far (m) in a cone of this half angle (radians).
+const BOLLARD_LIGHT_OUT: f32 = 0.15;
+const BOLLARD_LIGHT_DIP: f32 = 1.2;
+const BOLLARD_LIGHT_BRIGHTNESS: f32 = 1.0;
+const BOLLARD_LIGHT_RANGE: f32 = 3.5;
+const BOLLARD_LIGHT_CONE: f32 = 1.1;
 
 /// The roofs: their membrane, the plant standing on this share of the upper roof's cells (boxes
 /// up to this big, m), and the skylights' mullions (this thick, m).
@@ -251,7 +264,7 @@ pub(super) fn build(layout: &Layout, outside: &mut MeshBuilder, outside_glow: &m
         }
         // the parapet's neon
         let trim = Vec3::new(normal.x, 0.0, normal.y) * TRIM_OFFSET + Vec3::Y * (top - TRIM_BELOW_TOP);
-        glow_beam(outside, to_3d(piece.start, 0.0) + trim, to_3d(piece.end, 0.0) + trim, TRIM_HALF_WIDTH, layout.plan.look.trim);
+        neon_beam(outside, to_3d(piece.start, 0.0) + trim, to_3d(piece.end, 0.0) + trim, TRIM_HALF_WIDTH, layout.plan.look.trim, false);
         if piece.door.is_none() && !piece.glass {
             oriented_box(outside, piece.start + normal * PILASTER_DEPTH * 0.5, (piece.end - piece.start).normalize_or_zero(), PILASTER_HALF_WIDTH, PILASTER_DEPTH * 0.5, bottom.0, top + PILASTER_ABOVE, layout.plan.look.band, None);
         }
@@ -341,9 +354,10 @@ fn entrance(layout: &Layout, outside: &mut MeshBuilder, outside_glow: &mut MeshB
     let strip_y = canopy_height - CANOPY_STRIP_DROP;
     glow_beam(outside, to_3d(strip - along * canopy_half_width, strip_y), to_3d(strip + along * canopy_half_width, strip_y), CANOPY_STRIP_HALF_WIDTH, CANOPY_LIGHT);
     let edge_glow = centre + normal * canopy_depth;
-    glow_beam(outside, to_3d(edge_glow - along * canopy_half_width, canopy_height + CANOPY_THICKNESS * 0.5), to_3d(edge_glow + along * canopy_half_width, canopy_height + CANOPY_THICKNESS * 0.5), CANOPY_STRIP_HALF_WIDTH, look.trim);
+    neon_beam(outside, to_3d(edge_glow - along * canopy_half_width, canopy_height + CANOPY_THICKNESS * 0.5), to_3d(edge_glow + along * canopy_half_width, canopy_height + CANOPY_THICKNESS * 0.5), CANOPY_STRIP_HALF_WIDTH, look.trim, false);
     let pool = centre + normal * (canopy_depth * 0.5);
-    outside_glow.glow_fan(to_3d(pool, ground(pool).max(0.0) + CANOPY_POOL_LIFT), Vec3::new(along.x, 0.0, along.y) * CANOPY_POOL_RADIUS, Vec3::new(normal.x, 0.0, normal.y) * (canopy_depth * CANOPY_POOL_DEPTH_SHARE), CANOPY_POOL, MATERIAL_ADDITIVE);
+    outside_glow.glow_fan(to_3d(pool, ground(pool).max(0.0) + CANOPY_POOL_LIFT), Vec3::new(along.x, 0.0, along.y) * CANOPY_POOL_RADIUS, Vec3::new(normal.x, 0.0, normal.y) * (canopy_depth * CANOPY_POOL_DEPTH_SHARE), CANOPY_POOL, MATERIAL_POOL);
+    outside_glow.light(Light::downward(to_3d(strip, strip_y - CANOPY_LIGHT_BELOW), CANOPY_LIGHT, CANOPY_LIGHT_BRIGHTNESS, CANOPY_LIGHT_RANGE, CANOPY_LIGHT_CONE));
     // the name over it
     let sign_y = canopy_height + CANOPY_THICKNESS + SIGN_ABOVE_CANOPY + letter_height * 0.5;
     let span = half_width.max(SIGN_SPAN * 0.5 * if doorway.kind == EntranceKind::Main { 1.0 } else { SMALL_SIGN_SHARE }).min(doorway.room);
@@ -379,6 +393,10 @@ fn entrance(layout: &Layout, outside: &mut MeshBuilder, outside_glow: &mut MeshB
         let band = to_3d(point, foot + BOLLARD_HEIGHT - BOLLARD_BAND_DROP);
         let half = Vec3::new(along.x, 0.0, along.y) * BOLLARD_HALF_SIZE;
         glow_beam(outside, band - half, band + half, BOLLARD_HALF_SIZE + BOLLARD_BAND_OVERHANG, look.trim);
+        // the band's light on the paving before the bollard
+        let out = Vec3::new(normal.x, 0.0, normal.y);
+        let lamp = band + out * (BOLLARD_HALF_SIZE + BOLLARD_LIGHT_OUT);
+        outside.light(Light::aimed(lamp, out + Vec3::NEG_Y * BOLLARD_LIGHT_DIP, look.trim, BOLLARD_LIGHT_BRIGHTNESS, BOLLARD_LIGHT_RANGE, BOLLARD_LIGHT_CONE).nearby());
         oriented_box_walls(walls, point, along, BOLLARD_HALF_SIZE, BOLLARD_HALF_SIZE);
     }
 }

@@ -1,6 +1,6 @@
 //! Władysław Hasior's "Płomienne ptaki" (Flaming Birds), 1982.
 
-use crate::render::{shade, to_3d, MeshBuilder, MATERIAL_ADDITIVE};
+use crate::render::{shade, to_3d, Light, MeshBuilder, MATERIAL_POOL};
 use crate::world::perp;
 use macroquad::math::{Vec2, Vec3};
 use std::f32::consts::TAU;
@@ -44,6 +44,12 @@ const TAIL_FIN_DOWN: f32 = 0.1;
 const UPLIGHT_HEIGHT: f32 = 0.2;
 const UPLIGHT_RADIUS: f32 = 2.0;
 const UPLIGHT_COLOR: [u8; 3] = [10, 50, 70];
+/// The uplight itself stands this far in front of the cart (m) and shines at the bird in its
+/// hue times this bright, reaching this far (m) in a cone of this half angle (radians).
+const UPLIGHT_OUT: f32 = 1.6;
+const UPLIGHT_BRIGHTNESS: f32 = 2.0;
+const UPLIGHT_RANGE: f32 = 7.0;
+const UPLIGHT_CONE: f32 = 0.7;
 
 /// Władysław Hasior's "Płomienne ptaki" (Flaming Birds): a row of blue birds on red two-wheeled
 /// carts on top of the embankment south of the main building, unveiled in 1982 with the
@@ -86,6 +92,8 @@ pub fn hasior_birds(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, centre: Vec2
             mesh.triangle(wing_root - forward_3d * WING_ROOT_BACK, wing_root + forward_3d * WING_ROOT_FORWARD, tip, shade(BIRD_BLUE, Vec3::Y));
         }
         mesh.triangle(tail, tail - forward_3d * TAIL_FIN_BACK + Vec3::Y * TAIL_FIN_UP, tail - forward_3d * TAIL_FIN_LOWER_BACK - Vec3::Y * TAIL_FIN_DOWN, BIRD_BLUE);
-        glow.glow_fan(to_3d(position, UPLIGHT_HEIGHT), axle * UPLIGHT_RADIUS, forward_3d * UPLIGHT_RADIUS, UPLIGHT_COLOR, MATERIAL_ADDITIVE);
+        glow.glow_fan(to_3d(position, UPLIGHT_HEIGHT), axle * UPLIGHT_RADIUS, forward_3d * UPLIGHT_RADIUS, UPLIGHT_COLOR, MATERIAL_POOL);
+        let lamp = to_3d(position, UPLIGHT_HEIGHT) + forward_3d * UPLIGHT_OUT;
+        glow.light(Light::aimed(lamp, wing_root - lamp, UPLIGHT_COLOR, UPLIGHT_BRIGHTNESS, UPLIGHT_RANGE, UPLIGHT_CONE));
     }
 }

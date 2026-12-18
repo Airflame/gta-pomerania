@@ -3,7 +3,8 @@
 
 use super::parts::{hash_at, led_strip, potted_palm, sign_text};
 use super::{in_resort, AQUA, GOLD, GOLD_LIGHT, MARBLE, PINK, SIGN_COLORS, STEEL};
-use crate::render::{to_3d, MeshBuilder, MATERIAL_ADDITIVE, MATERIAL_GLOW};
+use crate::render::{to_3d, Light, MeshBuilder, MATERIAL_ADDITIVE, MATERIAL_GLOW, MATERIAL_POOL};
+use crate::terrain::height;
 use crate::scenery::shapes::{oriented_box, oriented_box_walls};
 use crate::world::{palm, palm_trunk, perp, pick, point_at, polyline_length, scale_color, Chunks};
 use macroquad::math::{Vec2, Vec3};
@@ -39,6 +40,11 @@ const POOL_HALF_LENGTH: f32 = 8.0;
 const POOL_WIDTH_SHARE: f32 = 0.95;
 const POOL_WIDTH_MARGIN: f32 = 0.8;
 const POOL_MAX_HALF_WIDTH: f32 = 7.0;
+/// The light of the globe on the road's side: this bright (times its colour), reaching this far
+/// (m), in a cone of this half angle (radians).
+const LIGHT_BRIGHTNESS: f32 = 4.0;
+const LIGHT_RANGE: f32 = 24.0;
+const LIGHT_CONE: f32 = 1.2;
 
 /// A gold double-globe street lamp at `foot`, its crossbar towards `head`, with a gold-pink pool
 /// of light on the road (centre `road`, direction `direction`, `outwards` towards the lamp's side,
@@ -58,6 +64,8 @@ pub fn lamp(chunks: &mut Chunks, foot: Vec2, head: Vec2, road: Vec2, direction: 
         }
         mesh.frustum(foot, SPIRE_RADIUS, 0.0, pole_top, pole_top + SPIRE_HEIGHT, 6, 0.0, GOLD, None);
     }
+    let road_side_globe = foot + (head - foot).normalize_or_zero() * LAMP_ARM_REACH;
+    chunks.light(Light::downward(to_3d(road_side_globe, height(foot) + pole_top + GLOBE_ABOVE_TOP), GLOBE_LIGHT, LIGHT_BRIGHTNESS, LIGHT_RANGE, LIGHT_CONE));
     let glow = chunks.glow_on_ground(foot);
     for axis in [Vec3::X, Vec3::Z] {
         glow.glow_fan(to_3d(foot, pole_top + LAMP_GLOW_ABOVE_TOP), axis * LAMP_GLOW_HALF_WIDTH, Vec3::Y * LAMP_GLOW_HALF_HEIGHT, LAMP_GLOW, MATERIAL_ADDITIVE);
@@ -68,7 +76,7 @@ pub fn lamp(chunks: &mut Chunks, foot: Vec2, head: Vec2, road: Vec2, direction: 
         Vec3::new(direction.x, 0.0, direction.y) * POOL_HALF_LENGTH,
         Vec3::new(outwards.x, 0.0, outwards.y) * (half_width * POOL_WIDTH_SHARE + POOL_WIDTH_MARGIN).min(POOL_MAX_HALF_WIDTH),
         ROAD_LIGHT,
-        MATERIAL_ADDITIVE,
+        MATERIAL_POOL,
     );
 }
 
@@ -96,6 +104,16 @@ const LED_BAND_HALF_HEIGHT: f32 = 0.05;
 const UPLIGHT_BELOW_TOP: f32 = 0.4;
 const UPLIGHT_RADIUS: f32 = 3.5;
 const UPLIGHT_BRIGHTNESS: f32 = 0.18;
+/// The uplight itself: on the ground this far east of the trunk, this high (m), aimed at the
+/// glow under the crown, in its colour times this bright, reaching this far past the crown (m) in
+/// a cone of this half angle (radians).
+const UPLIGHT_OUT: f32 = 1.2;
+const UPLIGHT_HEIGHT: f32 = 0.15;
+const UPLIGHT_LIGHT_BRIGHTNESS: f32 = 22.0;
+const UPLIGHT_PAST_CROWN: f32 = 4.0;
+const UPLIGHT_CONE: f32 = 0.4;
+/// The uplight falls off this gently (see `Light::falloff`): it is aimed at the crown, far up.
+const UPLIGHT_FALLOFF: f32 = 1.5;
 
 /// A palm with LED bands wrapped round the trunk and a coloured uplight.
 fn led_palm(chunks: &mut Chunks, point: Vec2) {
@@ -116,8 +134,13 @@ fn led_palm(chunks: &mut Chunks, point: Vec2) {
         Vec3::X * UPLIGHT_RADIUS,
         Vec3::Z * UPLIGHT_RADIUS,
         scale_color(colors.0, UPLIGHT_BRIGHTNESS),
-        MATERIAL_ADDITIVE,
+        MATERIAL_POOL,
     );
+    let lamp = to_3d(point + Vec2::X * UPLIGHT_OUT, UPLIGHT_HEIGHT);
+    let crown = top - Vec3::Y * UPLIGHT_BELOW_TOP;
+    let range = lamp.distance(crown) + UPLIGHT_PAST_CROWN;
+    let uplight = Light::aimed(lamp, crown - lamp, colors.0, UPLIGHT_LIGHT_BRIGHTNESS, range, UPLIGHT_CONE);
+    chunks.glow_on_ground(point).light(Light { falloff: UPLIGHT_FALLOFF, ..uplight });
 }
 
 /// Palms stand in pairs every few metres, from a little way in to a little before the end, this
@@ -254,6 +277,8 @@ pub(super) fn billboards(chunks: &mut Chunks, points: &[Vec2], clear: &dyn Fn(Ve
 const ARCH_SIGNS: [&str; 3] = ["WITAMY W MIELNIE", "MIĘDZY DWOMA WODAMI", "WITAMY W UNIEŚCIU"];
 const ARCH_BEAM: [u8; 3] = [36, 30, 52];
 const ARCH_GLOW: [u8; 3] = [80, 60, 20];
+/// The floodlight on each pillar: in its hue times this bright.
+const PILLAR_LIGHT_BRIGHTNESS: f32 = 2.0;
 
 /// A gold welcome arch over a road at `centre` along `direction`: two pillars with palms on top
 /// and a sign across, `sign` choosing its text.
@@ -295,7 +320,10 @@ pub(super) fn arch(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, walls: &mut V
         oriented_box(mesh, pillar, direction, BASE_HALF_WIDTH, BASE_HALF_WIDTH, PILLAR_HEIGHT, CAP_TOP, MARBLE, None);
         potted_palm(mesh, pillar, CAP_TOP, PALM_HEIGHT, PALM_SEED + side * PALM_SEED_STEP);
         oriented_box_walls(walls, pillar, direction, BASE_HALF_WIDTH, BASE_HALF_WIDTH);
-        glow.glow_fan(to_3d(pillar, PILLAR_GLOW_HEIGHT), Vec3::new(across.x, 0.0, across.y) * PILLAR_GLOW_HALF_WIDTH, Vec3::Y * PILLAR_GLOW_HALF_HEIGHT, ARCH_GLOW, MATERIAL_ADDITIVE);
+        let lit = to_3d(pillar, PILLAR_GLOW_HEIGHT);
+        glow.glow_fan(lit, Vec3::new(across.x, 0.0, across.y) * PILLAR_GLOW_HALF_WIDTH, Vec3::Y * PILLAR_GLOW_HALF_HEIGHT, ARCH_GLOW, MATERIAL_POOL);
+        let out = Vec3::new(direction.x, 0.0, direction.y);
+        glow.light(Light::floodlight(lit, out, PILLAR_GLOW_HALF_WIDTH, PILLAR_GLOW_HALF_HEIGHT, 0.0, ARCH_GLOW, PILLAR_LIGHT_BRIGHTNESS));
     }
     oriented_box(mesh, centre, across, SPAN, BEAM_HALF_DEPTH, BEAM_BOTTOM, BEAM_TOP, ARCH_BEAM, None);
     let (start, end) = (centre - across * SPAN, centre + across * SPAN);

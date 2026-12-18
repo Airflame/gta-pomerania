@@ -2,7 +2,7 @@
 
 use crate::geometry;
 use crate::osm::Area;
-use crate::render::{shade, to_3d, MeshBuilder, MATERIAL_ADDITIVE};
+use crate::render::{shade, to_3d, Light, MeshBuilder, MATERIAL_ADDITIVE, MATERIAL_POOL};
 use crate::scenery::buildings::out_normal;
 use crate::scenery::mielno;
 use crate::world::{perp, Chunks};
@@ -142,6 +142,7 @@ fn boat(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, point: Vec2, angle: f32,
             mesh.triangle(to_3d(mast, DECK_HEIGHT + JIB_FOOT), to_3d(mast, MAST_TOP - JIB_BELOW_TOP), to_3d(bow, DECK_HEIGHT + JIB_TACK_HEIGHT), sail_color);
             mesh.glow_box(to_3d(mast, MAST_TOP) - Vec3::splat(MAST_LIGHT_HALF_SIZE), to_3d(mast, MAST_TOP) + Vec3::splat(MAST_LIGHT_HALF_SIZE), MAST_LIGHT_COLOR);
             glow.glow_fan(to_3d(mast, MAST_TOP), Vec3::X * MAST_HALO_RADIUS, Vec3::Y * MAST_HALO_RADIUS, MAST_HALO_COLOR, MATERIAL_ADDITIVE);
+            glow.light(Light::beacon(to_3d(mast, MAST_TOP + MAST_LIGHT_HALF_SIZE * 2.0), MAST_LIGHT_COLOR));
         }
         BoatKind::Motorboat => {
             let cabin = point - ahead * CABIN_BEHIND;
@@ -161,8 +162,18 @@ fn boat(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, point: Vec2, angle: f32,
         Vec3::new(ahead.x, 0.0, ahead.y) * REFLECTION_HALF_LENGTH,
         Vec3::new(side.x, 0.0, side.y) * REFLECTION_HALF_WIDTH,
         REFLECTION_COLOR,
-        MATERIAL_ADDITIVE,
+        MATERIAL_POOL,
     );
+    /// Each navigation light shines out to its side and down by this much (per unit out), in
+    /// its colour times this bright, reaching this far (m) in a cone of this half angle
+    /// (radians).
+    const NAVIGATION_DIP: f32 = 0.5;
+    const NAVIGATION_BRIGHTNESS: f32 = 1.5;
+    const NAVIGATION_RANGE: f32 = 6.0;
+    const NAVIGATION_CONE: f32 = 1.2;
+    let (port_side, starboard_side) = (Vec3::new(-side.x, -NAVIGATION_DIP, -side.y), Vec3::new(side.x, -NAVIGATION_DIP, side.y));
+    glow.light(Light::aimed(port, port_side, PORT_LIGHT_COLOR, NAVIGATION_BRIGHTNESS, NAVIGATION_RANGE, NAVIGATION_CONE));
+    glow.light(Light::aimed(starboard, starboard_side, STARBOARD_LIGHT_COLOR, NAVIGATION_BRIGHTNESS, NAVIGATION_RANGE, NAVIGATION_CONE));
 }
 
 /// Beaches smaller than this get no umbrellas (m²); larger ones one per this many m², at most

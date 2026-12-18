@@ -3,19 +3,31 @@
 //! procedural lit windows and shop neon, reflective wet asphalt, the ground under the water wet and
 //! lit by caustics,
 //! plus an additive pass for light pools, halos, headlight beams and underglow.
+//! The key light (the sun by day, the moon by night) casts shadows from cascaded shadow maps
+//! (`shadows`); the lamps, neon, signs, lit windows, headlights and other lights in sight (up to
+//! 7168, out to the fog's end) light the scene per pixel, in colour, and cast shadows of their
+//! own (`lights`); only past that many do the furthest keep their baked pools of light. Their data
+//! goes to the shader in a float texture (`light_data`), and each tile of the screen lists the
+//! lights that reach into it (`light_tiles`), so a pixel goes through only those.
 //! The weather and the seasons (see `weather` and `season`) add a cloud layer and lightning to the
 //! sky, snow, puddles, rain ripples, lake ice and the colours of the year to the scene, and a pass
 //! of falling rain and snow around the camera. Lakes, rivers and the sea are drawn in a pass of
 //! their own (`water`), blended over their beds, the sea moved by its waves.
 
+mod light_data;
+mod light_tiles;
+mod lights;
 mod mesh;
 mod precipitation;
 mod shaders;
+mod shadows;
 mod uniforms;
 mod water;
 
+pub use lights::{Light, ANY_DISTANCE, LAMP_FALLOFF, MAX_LIGHT_MAPS_PER_FRAME};
 pub use mesh::*;
 pub use precipitation::{Precipitation, MAX_PRECIPITATION_PARTICLES};
+pub use shadows::{ChangedArea, Mover, SUN_CASCADE_COUNT, SUN_SHADOW_DISTANCE};
 pub use shaders::{SPRITE_FRAGMENT, SPRITE_VERTEX};
 pub use uniforms::*;
 
@@ -93,7 +105,26 @@ pub struct Renderer {
     pub lightning: [f32; 4],
     /// what the weather may do to the surfaces drawn next
     surface: Cell<SurfaceKind>,
+    /// the shadow pass and its depth maps
+    shadows: shadows::ShadowMaps,
+    /// the key light's cascades this frame, if it casts shadows
+    sun_shadows: Option<shadows::SunShadows>,
+    /// what the scene shader gets of the shadows this frame
+    scene_shadows: shadows::SceneShadows,
+    /// while a shadow map is drawn: what `draw` draws into it
+    casting: Cell<Option<shadows::Casting>>,
+    /// the lights lighting the scene this frame
+    chosen_lights: Vec<lights::ChosenLight>,
+    /// what the scene shader gets of them with every draw
+    scene_lights: lights::SceneLights,
+    /// and the lights themselves, once a frame
+    light_data: light_data::LightData,
+    /// which of them may light which part of the screen
+    light_tiles: light_tiles::LightTiles,
 }
+
+/// The textures the scene shader samples, in the order of `Renderer::scene_images`.
+const SCENE_IMAGES: [&str; 4] = ["sun_shadow_map", "light_shadow_map", "light_tiles", "light_data"];
 
 /// The size of the window in physical pixels.
 fn framebuffer_size() -> (i32, i32) {
@@ -137,8 +168,8 @@ impl Renderer {
             VertexAttribute::new("in_color", VertexFormat::Byte4),
             VertexAttribute::new("in_uv", VertexFormat::Float2),
         ];
-        let scene_shader = shader_with_optional_derivatives(context, "scene", shaders::SCENE_VERTEX, shaders::scene_fragment, uniforms::scene_layout, &[]);
-        let map_shader = shader_with_optional_derivatives(context, "map", shaders::MAP_VERTEX, shaders::scene_fragment, uniforms::scene_layout, &[]);
+        let scene_shader = shader_with_optional_derivatives(context, "scene", shaders::SCENE_VERTEX, shaders::scene_fragment, uniforms::scene_layout, &SCENE_IMAGES);
+        let map_shader = shader_with_optional_derivatives(context, "map", shaders::MAP_VERTEX, shaders::scene_fragment, uniforms::scene_layout, &SCENE_IMAGES);
         let sky_shader = shader_with_optional_derivatives(context, "sky", shaders::SKY_VERTEX, shaders::sky_fragment, uniforms::sky_layout, &[]);
         let precipitation_shader = context
             .new_shader(
@@ -167,6 +198,9 @@ impl Renderer {
         let (particle_vertices, particle_indices) = precipitation::particle_quads();
         let precipitation_particles = immutable_bindings(context, &particle_vertices, &particle_indices);
         let water = water::WaterPass::new(context, &attributes);
+        let shadows = shadows::ShadowMaps::new(context, &attributes);
+        let light_tiles = light_tiles::LightTiles::new(context);
+        let light_data = light_data::LightData::new();
         Renderer {
             scene_pipeline,
             flat_pipeline,
@@ -191,6 +225,14 @@ impl Renderer {
             clouds: [0.0; 4],
             lightning: [0.0; 4],
             surface: Cell::new(SurfaceKind::World),
+            shadows,
+            sun_shadows: None,
+            scene_shadows: shadows::SceneShadows::none(),
+            casting: Cell::new(None),
+            chosen_lights: Vec::new(),
+            scene_lights: lights::SceneLights::none(),
+            light_data,
+            light_tiles,
         }
     }
 
@@ -288,6 +330,12 @@ impl Renderer {
         context.apply_pipeline(&self.scene_pipeline);
     }
 
+    /// The textures for the scene shader's bindings (see `SCENE_IMAGES`).
+    fn scene_images(&self) -> [TextureId; 4] {
+        let [sun_atlas, light_atlas] = self.shadows.images();
+        [sun_atlas, light_atlas, self.light_tiles.texture(), self.light_data.texture()]
+    }
+
     fn sun_uniform(&self) -> [f32; 4] {
         self.sun_direction.normalize().extend(self.time).to_array()
     }
@@ -361,7 +409,7 @@ impl Renderer {
     pub fn draw_flat(&self, mesh: &GpuMesh, mvp: Mat4, widen: f32) {
         let gl = unsafe { get_internal_gl() };
         let context = gl.quad_context;
-        context.apply_bindings(&mesh.bindings);
+        context.apply_bindings_from_slice(&mesh.bindings.vertex_buffers, mesh.bindings.index_buffer, &self.scene_images());
         let scene_uniforms = uniforms::SceneUniforms {
             mvp,
             model: Mat4::IDENTITY,
@@ -371,6 +419,8 @@ impl Renderer {
             sun: MAP_SUN,
             surface: [0.0; 4],
             origin: [0.0, 0.0, 0.0, widen],
+            shadows: shadows::SceneShadows::none(),
+            lights: lights::SceneLights::none(),
             environment: self.map_environment,
         };
         context.apply_uniforms(UniformsSource::table(&scene_uniforms));
@@ -392,9 +442,13 @@ impl Renderer {
     }
 
     pub fn draw(&self, mesh: &GpuMesh, model: Mat4, tint: [f32; 3]) {
+        if let Some(casting) = self.casting.get() {
+            self.draw_caster(casting, &mesh.bindings, mesh.index_count, model);
+            return;
+        }
         let gl = unsafe { get_internal_gl() };
         let context = gl.quad_context;
-        context.apply_bindings(&mesh.bindings);
+        context.apply_bindings_from_slice(&mesh.bindings.vertex_buffers, mesh.bindings.index_buffer, &self.scene_images());
         let surface = self.surface.get();
         let flag = |kind: SurfaceKind| (surface == kind) as i32 as f32;
         let scene_uniforms = uniforms::SceneUniforms {
@@ -406,6 +460,8 @@ impl Renderer {
             sun: self.sun_uniform(),
             surface: [self.ground_under_camera, 0.0, flag(SurfaceKind::Vehicle), 0.0],
             origin: self.camera_position.extend(0.0).to_array(),
+            shadows: self.scene_shadows,
+            lights: self.scene_lights,
             environment: self.environment,
         };
         context.apply_uniforms(UniformsSource::table(&scene_uniforms));

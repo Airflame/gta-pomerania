@@ -1,7 +1,7 @@
 //! Fountains, memorials and lattice telecom masts.
 
 use super::{METAL, STONE};
-use crate::render::{to_3d, MeshBuilder, MATERIAL_ADDITIVE, MATERIAL_WATER, PLAIN_UV};
+use crate::render::{to_3d, Light, MeshBuilder, MATERIAL_ADDITIVE, MATERIAL_POOL, MATERIAL_WATER, PLAIN_UV};
 use crate::world::divide_color;
 use macroquad::math::{Vec2, Vec3};
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
@@ -49,6 +49,13 @@ pub(super) fn fountain(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, point: Ve
         glow.glow_fan(to_3d(point, JET_HEIGHT), sideways, Vec3::Y * JET_HALF_HEIGHT, divide_color(*color, JET_DIVISOR), MATERIAL_ADDITIVE);
     }
     glow.glow_fan(to_3d(point, WATER_GLOW_HEIGHT), Vec3::X * water_radius, Vec3::Z * water_radius, WATER_GLOW_COLOR, MATERIAL_ADDITIVE);
+    /// The lit water's light, shining up from halfway out: its colour times this bright,
+    /// reaching this far (m) in a cone of this half angle (radians).
+    const WATER_LIGHT_BRIGHTNESS: f32 = 2.0;
+    const WATER_LIGHT_RANGE: f32 = 8.0;
+    const WATER_LIGHT_CONE: f32 = 1.2;
+    let lit_water = to_3d(point + Vec2::X * (water_radius * 0.5), WATER_GLOW_HEIGHT);
+    glow.light(Light::aimed(lit_water, Vec3::Y, WATER_GLOW_COLOR, WATER_LIGHT_BRIGHTNESS, WATER_LIGHT_RANGE, WATER_LIGHT_CONE));
 }
 
 const PLINTH_HALF_WIDTH: f32 = 1.0;
@@ -100,9 +107,13 @@ pub(super) fn memorial(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, point: Ve
             mesh.frustum(point, STATUE_HEAD_RADIUS, STATUE_HEAD_RADIUS, STATUE_SHOULDERS, STATUE_TOP, STATUE_SIDES, 0.0, BRONZE, None);
         }
     }
+    /// The floodlight on the memorial (from the south): in its hue times this bright.
+    const MEMORIAL_LIGHT_BRIGHTNESS: f32 = 2.0;
     for axis in [Vec3::X, Vec3::Z] {
-        glow.glow_fan(to_3d(point, MEMORIAL_GLOW_HEIGHT), axis * MEMORIAL_GLOW_HALF_WIDTH, Vec3::Y * MEMORIAL_GLOW_HALF_HEIGHT, MEMORIAL_GLOW_COLOR, MATERIAL_ADDITIVE);
+        glow.glow_fan(to_3d(point, MEMORIAL_GLOW_HEIGHT), axis * MEMORIAL_GLOW_HALF_WIDTH, Vec3::Y * MEMORIAL_GLOW_HALF_HEIGHT, MEMORIAL_GLOW_COLOR, MATERIAL_POOL);
     }
+    let lit = to_3d(point, MEMORIAL_GLOW_HEIGHT);
+    glow.light(Light::floodlight(lit, Vec3::Z, MEMORIAL_GLOW_HALF_WIDTH, MEMORIAL_GLOW_HALF_HEIGHT, 0.0, MEMORIAL_GLOW_COLOR, MEMORIAL_LIGHT_BRIGHTNESS));
 }
 
 /// The lattice's half width at the foot is this share of the mast's height, within limits; at
@@ -186,6 +197,7 @@ pub(super) fn lattice_mast(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, centr
             let angle = corner_angle(index);
             let light = to_3d(centre + Vec2::new(angle.cos(), angle.sin()) * radius, y);
             mesh.glow_box(light - Vec3::splat(AVIATION_LIGHT_HALF_SIZE), light + Vec3::splat(AVIATION_LIGHT_HALF_SIZE), AVIATION_LIGHT_COLOR);
+            glow.light(Light::beacon(light + Vec3::Y * (AVIATION_LIGHT_HALF_SIZE * 2.0), AVIATION_LIGHT_COLOR));
         }
         for axis in [Vec3::X, Vec3::Z] {
             glow.glow_fan(to_3d(centre, y), axis * (radius + AVIATION_HALO_REACH), Vec3::Y * AVIATION_HALO_REACH, AVIATION_HALO_COLOR, MATERIAL_ADDITIVE);

@@ -115,6 +115,10 @@ impl Game {
         let fog_end = renderer.fog_end;
         let split = (near * fog_end * fog_end).cbrt();
         let ranges: &[(f32, f32)] = if split > near * MIN_SPLIT_SHARE && split < fog_end * MAX_SPLIT_SHARE { &[(split, far), (near, split)] } else { &[(near, far)] };
+        // the shadow maps, and the lights near the camera (picked by what is in view)
+        self.renderer.set_camera(eye, target, up, field_of_view, aspect, near, far);
+        self.draw_sun_shadows(eye, target, field_of_view, aspect);
+        self.draw_light_shadows();
         for (index, &(range_near, range_far)) in ranges.iter().enumerate() {
             let last = index + 1 == ranges.len();
             // opaque geometry of the far part from a little before the split, so that no crack
@@ -242,7 +246,7 @@ impl Game {
     }
 
     /// Body (and propeller) of a vehicle, in the opaque pass.
-    fn draw_vehicle(&self, vehicle: &Vehicle) {
+    pub(super) fn draw_vehicle(&self, vehicle: &Vehicle) {
         let renderer = &self.renderer;
         renderer.draw(&self.models[vehicle.kind.index()], vehicle.body_transform(), vehicle.color);
         self.aircraft.draw_parts(renderer, vehicle);

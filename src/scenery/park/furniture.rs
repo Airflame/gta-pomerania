@@ -1,7 +1,8 @@
 //! Park furniture: lanterns along lit paths, gazebos and picnic shelters.
 
 use crate::osm::{tag, Tags};
-use crate::render::{shade, to_3d, MeshBuilder, MATERIAL_ADDITIVE, MATERIAL_TINT};
+use crate::render::{shade, to_3d, Light, MeshBuilder, MATERIAL_ADDITIVE, MATERIAL_POOL, MATERIAL_TINT};
+use crate::terrain::height;
 use crate::scenery::shapes::{flat_disc, from_angle, oriented_box};
 use crate::world::{perp, point_at, polyline_length, road_style, Chunks, RoadKind, RoadStyle};
 use macroquad::math::{Vec2, Vec3};
@@ -35,6 +36,12 @@ const LANTERN_GLOW: [u8; 3] = [110, 90, 60];
 const LIGHT_POOL_HEIGHT: f32 = 0.36;
 const LIGHT_POOL_RADIUS: f32 = 5.5;
 const LIGHT_POOL: [u8; 3] = [70, 56, 34];
+/// The lantern's light: from the middle of its lamp (m above the ground), its colour times this
+/// bright, reaching this far (m) in a cone of this half angle (radians).
+const LANTERN_LIGHT_HEIGHT: f32 = 3.55;
+const LANTERN_BRIGHTNESS: f32 = 3.0;
+const LANTERN_RANGE: f32 = 14.0;
+const LANTERN_CONE: f32 = 1.35;
 
 /// Park lanterns along a lit path: a dark post with a lantern of warm light, alternating sides.
 pub fn path_lanterns(chunks: &mut Chunks, points: &[Vec2], half_width: f32) -> usize {
@@ -49,11 +56,12 @@ pub fn path_lanterns(chunks: &mut Chunks, points: &[Vec2], half_width: f32) -> u
         let side = if count % 2 == 0 { 1.0 } else { -1.0 };
         let base = point + perp(direction) * side * (half_width + LANTERN_SETBACK);
         lantern(chunks.on_ground(base), base);
+        chunks.light(Light::downward(to_3d(base, height(base) + LANTERN_LIGHT_HEIGHT), LANTERN_LIGHT, LANTERN_BRIGHTNESS, LANTERN_RANGE, LANTERN_CONE));
         let glow = chunks.glow_on_ground(base);
         for axis in [Vec3::X, Vec3::Z] {
             glow.glow_fan(to_3d(base, LANTERN_GLOW_HEIGHT), axis * LANTERN_GLOW_RADIUS, Vec3::Y * LANTERN_GLOW_RADIUS, LANTERN_GLOW, MATERIAL_ADDITIVE);
         }
-        glow.glow_fan(to_3d(base, LIGHT_POOL_HEIGHT), Vec3::X * LIGHT_POOL_RADIUS, Vec3::Z * LIGHT_POOL_RADIUS, LIGHT_POOL, MATERIAL_ADDITIVE);
+        glow.glow_fan(to_3d(base, LIGHT_POOL_HEIGHT), Vec3::X * LIGHT_POOL_RADIUS, Vec3::Z * LIGHT_POOL_RADIUS, LIGHT_POOL, MATERIAL_POOL);
         distance += LANTERN_SPACING;
         count += 1;
     }

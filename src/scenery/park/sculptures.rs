@@ -2,7 +2,7 @@
 
 use super::GRANITE;
 use crate::osm::{tag, Tags};
-use crate::render::{shade, to_3d, MeshBuilder, MATERIAL_ADDITIVE};
+use crate::render::{shade, to_3d, Light, MeshBuilder, MATERIAL_POOL};
 use crate::scenery::shapes::{from_angle, oriented_box};
 use crate::world::perp;
 use macroquad::math::{Vec2, Vec3};
@@ -21,6 +21,8 @@ const FLOODLIGHT_HALF_WIDTH: f32 = 1.8;
 const FLOODLIGHT_CENTRE_SHARE: f32 = 0.6;
 const FLOODLIGHT_REACH_SHARE: f32 = 0.7;
 const FLOODLIGHT: [u8; 3] = [44, 36, 56];
+/// The floodlight itself (south of the sculpture): in its hue times this bright.
+const FLOODLIGHT_BRIGHTNESS: f32 = 2.0;
 
 /// The floodlight of a sculpture of `height` at `point`.
 fn floodlight(glow: &mut MeshBuilder, point: Vec2, height: f32) {
@@ -30,9 +32,11 @@ fn floodlight(glow: &mut MeshBuilder, point: Vec2, height: f32) {
             axis * FLOODLIGHT_HALF_WIDTH,
             Vec3::Y * (height * FLOODLIGHT_REACH_SHARE),
             FLOODLIGHT,
-            MATERIAL_ADDITIVE,
+            MATERIAL_POOL,
         );
     }
+    let lit = to_3d(point, height * FLOODLIGHT_CENTRE_SHARE);
+    glow.light(Light::floodlight(lit, Vec3::Z, FLOODLIGHT_HALF_WIDTH, height * FLOODLIGHT_REACH_SHARE, 0.0, FLOODLIGHT, FLOODLIGHT_BRIGHTNESS));
 }
 
 /// Heights lit by the floodlights of the mermaid, the organ and a carved stone, and how far

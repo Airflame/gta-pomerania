@@ -1,6 +1,7 @@
 //! Building meshes on the CPU: the vertex format, the material codes, baked face shading and the
 //! `MeshBuilder` with its shape primitives.
 
+use super::lights::Light;
 use crate::terrain;
 use macroquad::prelude::{Vec2, Vec3};
 use std::f32::consts::{PI, TAU};
@@ -135,6 +136,11 @@ pub const MATERIAL_WATER: u8 = 32;
 pub const MATERIAL_ADDITIVE: u8 = 96;
 /// additive light multiplied by the per-draw tint
 pub const MATERIAL_ADDITIVE_TINT: u8 = 192;
+/// a pool of additive light that a light (see `render::lights`) throws: near the camera, where
+/// the light itself lights the scene, it fades out
+pub const MATERIAL_POOL: u8 = 112;
+/// as `MATERIAL_POOL`, multiplied by the per-draw tint
+pub const MATERIAL_POOL_TINT: u8 = 176;
 /// tree crowns: plain, but coloured by the season (uv.x: the crown's kind and seed, see `leaf_uv`)
 pub const MATERIAL_LEAF: u8 = 160;
 /// indoors: lit by its own lamps, not by the sun, the time of day or the weather, in a pastel haze
@@ -231,6 +237,8 @@ pub struct MeshBuilder {
     pub max: Vec3,
     /// placement of vertices added from now on
     pub placement: Placement,
+    /// the lights that come with the mesh (lamps whose glow it draws), placed like its vertices
+    pub lights: Vec<Light>,
 }
 
 impl Default for MeshBuilder {
@@ -248,6 +256,7 @@ impl MeshBuilder {
             min: Vec3::splat(f32::MAX),
             max: Vec3::splat(f32::MIN),
             placement: Placement::Local,
+            lights: Vec::new(),
         }
     }
 
@@ -261,6 +270,13 @@ impl MeshBuilder {
         self.indices.clear();
         self.min = Vec3::splat(f32::MAX);
         self.max = Vec3::splat(f32::MIN);
+        self.lights.clear();
+    }
+
+    /// Adds a light that lights the scene near the camera, its position placed like a vertex
+    /// (see `render::lights`).
+    pub fn light(&mut self, light: Light) {
+        self.lights.push(Light { position: self.placement.apply(light.position), ..light });
     }
 
     /// The index the next vertex added will get.
@@ -375,10 +391,14 @@ impl MeshBuilder {
         self.indices.extend(other.indices.iter().map(|index| index + first));
         self.min = self.min.min(other.min);
         self.max = self.max.max(other.max);
+        self.lights.extend_from_slice(&other.lights);
     }
 
     /// Appends another mesh (placed by this mesh's `placement`).
     pub fn append(&mut self, other: &MeshBuilder) {
+        for light in &other.lights {
+            self.light(*light);
+        }
         if other.indices.is_empty() {
             return;
         }

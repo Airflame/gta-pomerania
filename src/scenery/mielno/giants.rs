@@ -1,6 +1,6 @@
 //! Fibreglass giants of the seaside: ice-cream cones, beer mugs and flamingos.
 
-use crate::render::{to_3d, MeshBuilder, MATERIAL_ADDITIVE};
+use crate::render::{to_3d, Light, MeshBuilder, MATERIAL_POOL};
 use crate::scenery::shapes::oriented_box;
 use crate::world::perp;
 use macroquad::math::{Vec2, Vec3};
@@ -43,7 +43,11 @@ pub(super) fn ice_cream(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, point: V
         mesh.frustum(point, radius * SCOOP_BULGE, radius * SCOOP_TOP_SHARE, bottom + SCOOP_WAIST * scale, bottom + SCOOP_TOP * scale, SIDES, SCOOP_TURN, *color, None);
     }
     mesh.frustum(point, CHERRY_RADIUS * scale, 0.0, y + CHERRY_BOTTOM * scale, y + CHERRY_TOP * scale, 6, 0.0, CHERRY, None);
-    glow.glow_fan(to_3d(point, y + GLOW_CENTRE * scale), Vec3::X * (GLOW_HALF_WIDTH * scale), Vec3::Y * (GLOW_HALF_HEIGHT * scale), ICE_CREAM_GLOW, MATERIAL_ADDITIVE);
+    /// The floodlight on the cone (from the south): in its hue times this bright.
+    const ICE_CREAM_LIGHT_BRIGHTNESS: f32 = 2.0;
+    let lit = to_3d(point, y + GLOW_CENTRE * scale);
+    glow.glow_fan(lit, Vec3::X * (GLOW_HALF_WIDTH * scale), Vec3::Y * (GLOW_HALF_HEIGHT * scale), ICE_CREAM_GLOW, MATERIAL_POOL);
+    glow.light(Light::floodlight(lit, Vec3::Z, GLOW_HALF_WIDTH * scale, GLOW_HALF_HEIGHT * scale, y, ICE_CREAM_GLOW, ICE_CREAM_LIGHT_BRIGHTNESS));
 }
 
 const BEER: [u8; 3] = [250, 196, 40];

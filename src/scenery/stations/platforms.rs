@@ -2,7 +2,7 @@
 //! yellow safety line along the track side, lamps, a shelter and the station's name boards.
 
 use crate::geometry::{self, min_area_rectangle};
-use crate::render::{shade, to_3d, MeshBuilder, MATERIAL_ADDITIVE};
+use crate::render::{shade, to_3d, Light, MeshBuilder, MATERIAL_ADDITIVE};
 use crate::scenery::buildings::out_normal;
 use crate::scenery::lettering::two_sided_sign;
 use crate::scenery::props::bus_shelter;
@@ -165,4 +165,10 @@ fn lamp_post(chunks: &mut Chunks, foot: Vec2, top: f32) {
     for axis in [Vec3::X, Vec3::Z] {
         glow.glow_fan(centre, axis * LAMP_GLOW_RADIUS, Vec3::Y * LAMP_GLOW_RADIUS, LAMP_GLOW_COLOR, MATERIAL_ADDITIVE);
     }
+    /// The lamp's light on the platform: its colour times this bright, reaching this far (m) in
+    /// a cone of this half angle (radians), from just under its head.
+    const LAMP_BRIGHTNESS: f32 = 3.0;
+    const LAMP_RANGE: f32 = 16.0;
+    const LAMP_CONE: f32 = 1.2;
+    glow.light(Light::downward(centre - Vec3::Y * (LAMP_HEAD_HALF_SIZE * 2.0), LAMP_LIGHT, LAMP_BRIGHTNESS, LAMP_RANGE, LAMP_CONE));
 }

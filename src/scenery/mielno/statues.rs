@@ -3,7 +3,7 @@
 
 use super::parts::{hash_at, led_strip};
 use super::{AQUA, GOLD, GOLD_LIGHT, MARBLE, PINK};
-use crate::render::{shade, to_3d, MeshBuilder, MATERIAL_ADDITIVE};
+use crate::render::{shade, to_3d, Light, MeshBuilder, MATERIAL_ADDITIVE, MATERIAL_POOL};
 use crate::scenery::lettering::{glyph, text_columns, GLYPH_ROWS};
 use crate::scenery::shapes::{from_angle, oriented_box, oriented_box_walls};
 use crate::world::perp;
@@ -74,7 +74,12 @@ pub(super) fn big_letters(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, walls:
         first_column += rows[0].len() as f32 + 1.0;
     }
     let along = Vec3::new(direction.x, 0.0, direction.y);
-    glow.glow_fan(to_3d(centre + facing * LETTERS_GLOW_OUT, LETTERS_GLOW_HEIGHT), along * (half_length + LETTERS_GLOW_EXTRA_WIDTH), Vec3::Y * LETTERS_GLOW_REACH, LETTERS_GLOW, MATERIAL_ADDITIVE);
+    /// The floodlight on the letters: in its hue times this bright.
+    const LETTERS_LIGHT_BRIGHTNESS: f32 = 2.0;
+    let lit = to_3d(centre + facing * LETTERS_GLOW_OUT, LETTERS_GLOW_HEIGHT);
+    glow.glow_fan(lit, along * (half_length + LETTERS_GLOW_EXTRA_WIDTH), Vec3::Y * LETTERS_GLOW_REACH, LETTERS_GLOW, MATERIAL_POOL);
+    let facing_3d = Vec3::new(facing.x, 0.0, facing.y);
+    glow.light(Light::floodlight(lit, facing_3d, half_length + LETTERS_GLOW_EXTRA_WIDTH, LETTERS_GLOW_REACH, 0.0, LETTERS_GLOW, LETTERS_LIGHT_BRIGHTNESS));
     glow.glow_fan(
         to_3d(centre + facing * LETTERS_GROUND_GLOW_OUT, GROUND_GLOW_HEIGHT),
         along * (half_length + LETTERS_GLOW_EXTRA_WIDTH),
@@ -108,10 +113,14 @@ fn pedestal(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, point: Vec2, radius:
     let first_vertex = mesh.vertices.len();
     mesh.frustum(point, radius * PEDESTAL_RING_SHARE, radius * PEDESTAL_RING_SHARE, PEDESTAL_RING_BOTTOM, PEDESTAL_RING_TOP, PEDESTAL_SIDES, 0.0, PINK, None);
     mesh.mark_self_lit(first_vertex, PINK);
+    /// The floodlight on the statue (from the south): in its hue times this bright.
+    const STATUE_LIGHT_BRIGHTNESS: f32 = 2.0;
     for axis in [Vec3::X, Vec3::Z] {
-        glow.glow_fan(to_3d(point, height + STATUE_GLOW_ABOVE), axis * (radius + STATUE_GLOW_EXTRA_RADIUS), Vec3::Y * STATUE_GLOW_REACH, STATUE_GLOW, MATERIAL_ADDITIVE);
+        glow.glow_fan(to_3d(point, height + STATUE_GLOW_ABOVE), axis * (radius + STATUE_GLOW_EXTRA_RADIUS), Vec3::Y * STATUE_GLOW_REACH, STATUE_GLOW, MATERIAL_POOL);
     }
-    glow.glow_fan(to_3d(point, FOOT_GLOW_HEIGHT), Vec3::X * (radius + FOOT_GLOW_EXTRA_RADIUS), Vec3::Z * (radius + FOOT_GLOW_EXTRA_RADIUS), FOOT_GLOW, MATERIAL_ADDITIVE);
+    glow.glow_fan(to_3d(point, FOOT_GLOW_HEIGHT), Vec3::X * (radius + FOOT_GLOW_EXTRA_RADIUS), Vec3::Z * (radius + FOOT_GLOW_EXTRA_RADIUS), FOOT_GLOW, MATERIAL_POOL);
+    let lit = to_3d(point, height + STATUE_GLOW_ABOVE);
+    glow.light(Light::floodlight(lit, Vec3::Z, radius + STATUE_GLOW_EXTRA_RADIUS, STATUE_GLOW_REACH, 0.0, STATUE_GLOW, STATUE_LIGHT_BRIGHTNESS));
 }
 
 const MUZZLE: [u8; 3] = [236, 196, 100];
@@ -163,6 +172,15 @@ pub(super) fn walrus(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, point: Vec2
 
 const STAR: [u8; 3] = [255, 250, 200];
 const STAR_GLOW: [u8; 3] = [120, 100, 50];
+/// The star's light on the statue and round its pedestal, and the crown's on the statue: from
+/// just over each, shining down, this bright, reaching this far (m) in a cone of this half angle
+/// (radians).
+const STAR_LIGHT_BRIGHTNESS: f32 = 2.5;
+const STAR_LIGHT_RANGE: f32 = 10.0;
+const STAR_LIGHT_CONE: f32 = 1.3;
+const CROWN_LIGHT_BRIGHTNESS: f32 = 1.0;
+const CROWN_LIGHT_RANGE: f32 = 5.0;
+const CROWN_LIGHT_CONE: f32 = 1.2;
 
 /// The "Queen of the Promenade" as a gold statue holding up a glowing star, on a pedestal.
 pub(super) fn queen(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, point: Vec2, facing: Vec2) {
@@ -188,6 +206,7 @@ pub(super) fn queen(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, point: Vec2,
         let tip = point + from_angle(crown_point as f32 / CROWN_POINTS as f32 * TAU) * CROWN_RADIUS;
         mesh.glow_box(to_3d(tip, y + 3.6) - half_point, to_3d(tip, y + 3.9) + half_point, GOLD_LIGHT);
     }
+    glow.light(Light::aimed(to_3d(point, y + 4.0), Vec3::NEG_Y, GOLD_LIGHT, CROWN_LIGHT_BRIGHTNESS, CROWN_LIGHT_RANGE, CROWN_LIGHT_CONE).nearby());
     // one arm raised with a star, the other on the hip
     let side = perp(facing);
     let shoulder = to_3d(point + side * 0.32, y + 2.9);
@@ -195,6 +214,7 @@ pub(super) fn queen(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, point: Vec2,
     mesh.beam(shoulder, hand, ARM_HALF_WIDTH, GOLD);
     let star = hand + Vec3::Y * STAR_ABOVE_HAND;
     mesh.glow_box(star - Vec3::splat(STAR_HALF_SIZE), star + Vec3::splat(STAR_HALF_SIZE), STAR);
+    glow.light(Light::aimed(star + Vec3::Y * (STAR_HALF_SIZE * 2.0), Vec3::NEG_Y, STAR, STAR_LIGHT_BRIGHTNESS, STAR_LIGHT_RANGE, STAR_LIGHT_CONE).nearby());
     for axis in [Vec3::X, Vec3::Z] {
         glow.glow_fan(star, axis * STAR_GLOW_RADIUS, Vec3::Y * STAR_GLOW_RADIUS, STAR_GLOW, MATERIAL_ADDITIVE);
     }

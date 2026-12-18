@@ -2,7 +2,7 @@
 
 use super::parts::clock;
 use crate::geometry;
-use crate::render::{shade, to_3d, Facade, MeshBuilder, MATERIAL_ADDITIVE, MATERIAL_PLAIN};
+use crate::render::{shade, to_3d, Facade, Light, MeshBuilder, MATERIAL_ADDITIVE, MATERIAL_PLAIN, MATERIAL_POOL};
 use crate::scenery::buildings::{facade_walls, no_shops, out_normal};
 use crate::scenery::shapes::oriented_box;
 use crate::world::perp;
@@ -60,6 +60,8 @@ const FLOODLIGHT_OUT: f32 = 0.4;
 const FLOODLIGHT_HALF_WIDTH: f32 = 6.0;
 const FLOODLIGHT_HEIGHT_SHARE: f32 = 0.6;
 const FLOODLIGHT_COLOR: [u8; 3] = [30, 26, 40];
+/// The floodlight's light on the facade: in its hue times this bright.
+const FLOODLIGHT_BRIGHTNESS: f32 = 2.0;
 
 /// The town hall: a modernist block with a projecting staircase bay carrying a clock, topped by
 /// a small open pavilion (glorieta) and a flagpole.
@@ -136,13 +138,9 @@ pub(super) fn town_hall(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, outer: &
     mesh.quad_with_corner_colors([flag, flag + length, flag + length - stripe, flag - stripe], [FLAG_WHITE; 4], MATERIAL_PLAIN);
     mesh.quad_with_corner_colors([flag - stripe, flag + length - stripe, flag + length - two_stripes, flag - two_stripes], [FLAG_RED; 4], MATERIAL_PLAIN);
     // facade floodlight
-    glow.glow_fan(
-        to_3d(face + normal * FLOODLIGHT_OUT, height * 0.5),
-        along_3d * FLOODLIGHT_HALF_WIDTH,
-        Vec3::Y * (height * FLOODLIGHT_HEIGHT_SHARE),
-        FLOODLIGHT_COLOR,
-        MATERIAL_ADDITIVE,
-    );
+    let lit = to_3d(face + normal * FLOODLIGHT_OUT, height * 0.5);
+    glow.glow_fan(lit, along_3d * FLOODLIGHT_HALF_WIDTH, Vec3::Y * (height * FLOODLIGHT_HEIGHT_SHARE), FLOODLIGHT_COLOR, MATERIAL_POOL);
+    glow.light(Light::floodlight(lit, normal_3d, FLOODLIGHT_HALF_WIDTH, height * FLOODLIGHT_HEIGHT_SHARE, 0.0, FLOODLIGHT_COLOR, FLOODLIGHT_BRIGHTNESS));
 }
 
 const TOWER_STONE: [u8; 3] = [176, 132, 108];

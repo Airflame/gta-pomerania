@@ -3,7 +3,7 @@
 
 use super::cable_roof::{chain_at, farthest_pair, ring_distance, split_ring, CableRoof, CABLE, CONCRETE, STEEL};
 use crate::geometry;
-use crate::render::{shade, to_3d, Facade, MeshBuilder};
+use crate::render::{shade, to_3d, Facade, Light, MeshBuilder};
 use crate::scenery::buildings::out_normal;
 use crate::scenery::shapes::{oriented_box, oriented_box_walls};
 use crate::world::perp;
@@ -149,6 +149,12 @@ const STEP_LIGHT_ROW_INTERVAL: usize = 3;
 const STEP_LIGHT_INSET: f32 = 0.02;
 const STEP_LIGHT_HALF_SIZE: f32 = 0.07;
 const STEP_LIGHT_COLOR: [u8; 3] = [255, 214, 150];
+/// A step light's light on the steps below it: aimed down the aisle by this much down per metre
+/// along, this bright, reaching this far (m) in a cone of this half angle (radians).
+const STEP_LIGHT_DIP: f32 = 0.8;
+const STEP_LIGHT_BRIGHTNESS: f32 = 0.8;
+const STEP_LIGHT_RANGE: f32 = 3.5;
+const STEP_LIGHT_CONE: f32 = 1.1;
 /// The seats: from this far behind the row's front to the backrest, seat and backrest heights.
 const SEAT_FRONT: f32 = 0.22;
 const SEAT_BACK: f32 = 0.66;
@@ -279,6 +285,10 @@ fn seating_bowl(
                 if aisle && !walkway && front_kept && row % STEP_LIGHT_ROW_INTERVAL == 0 && y > previous_y + 0.05 {
                     let light = to_3d(at(inner - STEP_LIGHT_INSET, middle_angle), (y + previous_y) * 0.5);
                     mesh.glow_box(light - Vec3::splat(STEP_LIGHT_HALF_SIZE), light + Vec3::splat(STEP_LIGHT_HALF_SIZE), STEP_LIGHT_COLOR);
+                    // shining down the aisle, towards the stage
+                    let down_aisle = -direction(middle_angle);
+                    let aim = Vec3::new(down_aisle.x, -STEP_LIGHT_DIP, down_aisle.y);
+                    mesh.light(Light::aimed(light + aim.normalize() * STEP_LIGHT_HALF_SIZE * 2.0, aim, STEP_LIGHT_COLOR, STEP_LIGHT_BRIGHTNESS, STEP_LIGHT_RANGE, STEP_LIGHT_CONE).nearby());
                 }
                 continue;
             }
@@ -358,6 +368,12 @@ const LAMP_DROP: f32 = 0.35;
 const LAMP_SPREAD: f32 = 0.9;
 const LAMP_HALF_SIZE: f32 = 0.18;
 const LAMP_COLORS: [[u8; 3]; 3] = [[255, 60, 170], [60, 200, 255], [255, 210, 120]];
+/// A stage lamp's light: aimed down and this much towards the audience per metre down, this
+/// bright, reaching this far (m) in a cone of this half angle (radians).
+const LAMP_LEAN: f32 = 0.25;
+const LAMP_BRIGHTNESS: f32 = 5.0;
+const LAMP_RANGE: f32 = 16.0;
+const LAMP_CONE: f32 = 0.45;
 
 /// The stage roof: cables hung between three arched steel ribs springing from two foundation
 /// blocks, about 12 m over the stage, with the stage and the glazed backstage building under it.
@@ -457,6 +473,8 @@ pub(super) fn stage(mesh: &mut MeshBuilder, walls: &mut Vec<(Vec2, Vec2)>, outer
             let position = to_3d(point, y - LAMP_DROP) + across_3d * (stage_half_length * (lamp as f32 / middle_lamp - 1.0) * LAMP_SPREAD);
             let color = LAMP_COLORS[(lamp + bar) % LAMP_COLORS.len()];
             mesh.glow_box(position - Vec3::splat(LAMP_HALF_SIZE), position + Vec3::splat(LAMP_HALF_SIZE), color);
+            let aim = Vec3::new(toward_audience.x * LAMP_LEAN, -1.0, toward_audience.y * LAMP_LEAN);
+            mesh.light(Light::aimed(position + Vec3::NEG_Y * (LAMP_HALF_SIZE * 2.0), aim, color, LAMP_BRIGHTNESS, LAMP_RANGE, LAMP_CONE).nearby());
         }
     }
 }

@@ -5,7 +5,7 @@
 use super::chunks::{Chunks, Keep};
 use super::elevation::{Elevation, Profile, RAISED_OFFSET};
 use super::map2d::{label_rank, MapLine};
-use super::ribbons::{dashed, ribbon, Cuts, DashPattern};
+use super::ribbons::{dashed, line_lights, ribbon, Cuts, DashPattern};
 use super::roads::{hidden_tunnel, oneway, rail_style, road_style, waterway_half_width, RailStyle, RoadKind, RoadSegment, RoadStyle};
 use super::street_lamps::street_lamps;
 use super::structures::{self, Barrier, Deck};
@@ -312,8 +312,11 @@ fn road_feature(part: &mut LinesPart, context: &LinesContext, way_index: usize, 
     if kind == RoadKind::Major && half_width >= MIN_EDGE_LINES_HALF_WIDTH {
         let cuts = junction_cuts(context.data, context.junctions, way_index, 0);
         let edge_line = |offset: f32| DashPattern { offset, lift: lift + MARKING_LIFT, dash: EDGE_LINE_DASH, gap: EDGE_LINE_GAP, color: neon, material: MATERIAL_GLOW };
-        dashed(&mut part.chunks, points, profile, edge_line(half_width - EDGE_LINE_INSET), &cuts);
-        dashed(&mut part.chunks, points, profile, edge_line(-(half_width - EDGE_LINE_INSET)), &cuts);
+        for side in [1.0, -1.0] {
+            let offset = side * (half_width - EDGE_LINE_INSET);
+            dashed(&mut part.chunks, points, profile, edge_line(offset), &cuts);
+            line_lights(&mut part.chunks, points, profile, offset, lift + MARKING_LIFT, neon);
+        }
     }
     let name = context.way_names[way_index];
     if let Some(name) = name {

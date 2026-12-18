@@ -2,7 +2,7 @@
 
 use super::parts::{hash_at, sign_text};
 use super::{BULBS, DARK, LOUD, MARBLE, PINK, STALL_WORDS, STEEL, WARM, WHITE};
-use crate::render::{shade, to_3d, MeshBuilder, MATERIAL_ADDITIVE, MATERIAL_GLOW};
+use crate::render::{shade, to_3d, Light, MeshBuilder, MATERIAL_ADDITIVE, MATERIAL_GLOW, MATERIAL_POOL};
 use crate::scenery::shapes::{glow_beam, oriented_box, oriented_box_walls, Frame};
 use crate::world::{perp, pick, point_at, polyline_length, Chunks};
 use macroquad::math::{Vec2, Vec3};
@@ -29,6 +29,11 @@ const PAVING_GLOW: [u8; 3] = [44, 30, 30];
 const STRING_GLOW_BELOW: f32 = 0.4;
 const STRING_GLOW_HEIGHT: f32 = 1.0;
 const STRING_GLOW: [u8; 3] = [40, 26, 36];
+/// The strings' light on the paving, from under every other string: in its hue times this
+/// bright, reaching this far (m) in a cone of this half angle (radians).
+const STRING_LIGHT_BRIGHTNESS: f32 = 2.0;
+const STRING_LIGHT_RANGE: f32 = 12.0;
+const STRING_LIGHT_CONE: f32 = 1.3;
 
 /// Strings of coloured bulbs across the deptak (of `half_width`), sagging between two posts.
 /// `blocked` rejects post positions. Returns how many there are.
@@ -66,8 +71,9 @@ pub(super) fn string_lights(chunks: &mut Chunks, points: &[Vec2], half_width: f3
                 Vec3::new(direction.x, 0.0, direction.y) * PAVING_GLOW_LENGTH,
                 across_3d * (half_width + PAVING_GLOW_EXTRA_WIDTH),
                 PAVING_GLOW,
-                MATERIAL_ADDITIVE,
+                MATERIAL_POOL,
             );
+            glow.light(Light::aimed(to_3d(point, STRING_HEIGHT - STRING_GLOW_BELOW), Vec3::NEG_Y, STRING_GLOW, STRING_LIGHT_BRIGHTNESS, STRING_LIGHT_RANGE, STRING_LIGHT_CONE));
             glow.glow_fan(to_3d(point, STRING_HEIGHT - STRING_GLOW_BELOW), across_3d * (half_width + PAVING_GLOW_EXTRA_WIDTH), Vec3::Y * STRING_GLOW_HEIGHT, STRING_GLOW, MATERIAL_ADDITIVE);
         }
         placed += 1;
@@ -121,6 +127,12 @@ const AWNING_LIGHT: [u8; 3] = [250, 248, 240];
 const SIGN_BOX: [u8; 3] = [250, 250, 246];
 const STALL_LETTERS: [[u8; 3]; 4] = [[255, 40, 140], [20, 120, 220], [230, 40, 40], [120, 40, 200]];
 const STALL_GLOW: [u8; 3] = [70, 56, 40];
+/// The light out of the hatch: aimed down by this much (per unit out), in its hue times this
+/// bright, reaching this far (m) in a cone of this half angle (radians).
+const STALL_LIGHT_DIP: f32 = 0.6;
+const STALL_LIGHT_BRIGHTNESS: f32 = 2.0;
+const STALL_LIGHT_RANGE: f32 = 8.0;
+const STALL_LIGHT_CONE: f32 = 1.0;
 
 /// A seaside stall along `direction`, its front towards `front`: a coloured box with a lit
 /// serving hatch, a striped awning and a sign on the roof. `seed` (0..1) picks its colours.
@@ -184,8 +196,10 @@ fn stall(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, centre: Vec2, direction
         Vec3::new(direction.x, 0.0, direction.y) * GLOW_HALF_WIDTH,
         Vec3::new(front.x, 0.0, front.y) * GLOW_REACH,
         STALL_GLOW,
-        MATERIAL_ADDITIVE,
+        MATERIAL_POOL,
     );
+    let out = Vec3::new(front.x, -STALL_LIGHT_DIP, front.y);
+    glow.light(Light::aimed(to_3d(hatch + front * GLOW_OUT, GLOW_HEIGHT), out, STALL_GLOW, STALL_LIGHT_BRIGHTNESS, STALL_LIGHT_RANGE, STALL_LIGHT_CONE));
 }
 
 const WHEEL_WHITE: [u8; 3] = [236, 236, 244];
@@ -244,6 +258,13 @@ pub(super) fn ferris_wheel(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, walls
     const SQUARE_GLOW_HEIGHT: f32 = 0.45;
     const SQUARE_GLOW_EXTRA_LENGTH: f32 = 4.0;
     const SQUARE_GLOW_HALF_WIDTH: f32 = 8.0;
+    /// The wheel's light on the square: from this far under the hub (m), in the square's glow's
+    /// hue times this bright, reaching this far past the ground (m) in a cone of this half angle
+    /// (radians).
+    const WHEEL_LIGHT_BELOW_HUB: f32 = 0.8;
+    const WHEEL_LIGHT_BRIGHTNESS: f32 = 2.5;
+    const WHEEL_LIGHT_PAST_GROUND: f32 = 8.0;
+    const WHEEL_LIGHT_CONE: f32 = 1.3;
 
     let radius = (frame.half_length - END_CLEARANCE).clamp(MIN_RADIUS, MAX_RADIUS);
     let hub_height = radius + HUB_ABOVE_BOTTOM;
@@ -292,5 +313,7 @@ pub(super) fn ferris_wheel(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, walls
     sign_text(mesh, glow, booth + frame.across * BOOTH_SIGN_OFFSET, frame.across, BOOTH_SIGN_HALF_LENGTH, BOOTH_SIGN_HEIGHT, BOOTH_LETTER_HEIGHT, "LUNAPARK", BOOTH_LETTERS);
     oriented_box_walls(walls, booth, frame.axis, BOOTH_HALF_LENGTH, BOOTH_HALF_WIDTH);
     glow.glow_fan(hub, along * (radius + WHEEL_GLOW_EXTRA), Vec3::Y * (radius + WHEEL_GLOW_EXTRA), WHEEL_GLOW, MATERIAL_ADDITIVE);
-    glow.glow_fan(to_3d(frame.centre, SQUARE_GLOW_HEIGHT), along * (radius + SQUARE_GLOW_EXTRA_LENGTH), across * SQUARE_GLOW_HALF_WIDTH, SQUARE_GLOW, MATERIAL_ADDITIVE);
+    glow.glow_fan(to_3d(frame.centre, SQUARE_GLOW_HEIGHT), along * (radius + SQUARE_GLOW_EXTRA_LENGTH), across * SQUARE_GLOW_HALF_WIDTH, SQUARE_GLOW, MATERIAL_POOL);
+    let range = hub_height + WHEEL_LIGHT_PAST_GROUND;
+    glow.light(Light::aimed(hub - Vec3::Y * WHEEL_LIGHT_BELOW_HUB, Vec3::NEG_Y, SQUARE_GLOW, WHEEL_LIGHT_BRIGHTNESS, range, WHEEL_LIGHT_CONE));
 }

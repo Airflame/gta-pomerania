@@ -4,7 +4,7 @@
 use super::parts::{buttress_step, clock, cross, gable, turned, EAVES_DROP, ROOF_OVERHANG};
 use super::{GOLD, HELM, ROOF_TILE};
 use crate::geometry;
-use crate::render::{shade, to_3d, Facade, MeshBuilder, MATERIAL_ADDITIVE};
+use crate::render::{shade, to_3d, Facade, Light, MeshBuilder, MATERIAL_POOL};
 use crate::scenery::buildings::{facade_walls, no_shops};
 use crate::scenery::shapes::{oriented_box, upward_normal, Frame, STANDARD_FLOOR_HEIGHT};
 use macroquad::math::{Vec2, Vec3};
@@ -102,6 +102,8 @@ const FLOODLIGHT_HEIGHT: f32 = 14.0;
 const FLOODLIGHT_HALF_WIDTH: f32 = 9.0;
 const FLOODLIGHT_HALF_HEIGHT: f32 = 16.0;
 const FLOODLIGHT_COLOR: [u8; 3] = [60, 34, 20];
+/// The floodlights' light on the west front: in their hue times this bright.
+const FLOODLIGHT_BRIGHTNESS: f32 = 2.5;
 
 pub(super) fn cathedral(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, outer: &[Vec2]) {
     let frame = Frame::of(outer);
@@ -188,13 +190,10 @@ pub(super) fn cathedral(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, outer: &
 
     west_tower(mesh, glow, &frame, tower_x, tower_side);
     // warm floodlights on the west front and tower
-    glow.glow_fan(
-        to_3d(frame.point(-half_length - FLOODLIGHT_OUT, 0.0), FLOODLIGHT_HEIGHT),
-        Vec3::new(frame.across.x, 0.0, frame.across.y) * FLOODLIGHT_HALF_WIDTH,
-        Vec3::Y * FLOODLIGHT_HALF_HEIGHT,
-        FLOODLIGHT_COLOR,
-        MATERIAL_ADDITIVE,
-    );
+    let lit = to_3d(frame.point(-half_length - FLOODLIGHT_OUT, 0.0), FLOODLIGHT_HEIGHT);
+    glow.glow_fan(lit, Vec3::new(frame.across.x, 0.0, frame.across.y) * FLOODLIGHT_HALF_WIDTH, Vec3::Y * FLOODLIGHT_HALF_HEIGHT, FLOODLIGHT_COLOR, MATERIAL_POOL);
+    let west = -Vec3::new(frame.axis.x, 0.0, frame.axis.y);
+    glow.light(Light::floodlight(lit, west, FLOODLIGHT_HALF_WIDTH, FLOODLIGHT_HALF_HEIGHT, 0.0, FLOODLIGHT_COLOR, FLOODLIGHT_BRIGHTNESS));
 }
 
 /// The west tower: four storeys to 36 m, a tent roof, a hexagonal gallery, a lantern and an

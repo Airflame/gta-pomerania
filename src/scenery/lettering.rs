@@ -1,6 +1,6 @@
 //! Glowing pixel-font lettering for signs on walls.
 
-use crate::render::{to_3d, MeshBuilder, MATERIAL_ADDITIVE, MATERIAL_GLOW};
+use crate::render::{to_3d, Light, MeshBuilder, MATERIAL_ADDITIVE, MATERIAL_GLOW};
 use crate::scenery::buildings::out_normal;
 use crate::scenery::shapes::oriented_box;
 use crate::world::divide_color;
@@ -96,6 +96,15 @@ const HALO_DIVISOR: u8 = 5;
 const HALO_OFFSET: f32 = 0.3;
 const HALO_WIDTH_SHARE: f32 = 0.6;
 const HALO_HEIGHT_PIXELS: f32 = 6.0;
+/// The letters' light on the wall round them and before them: from this many letter heights out
+/// in front of them, aimed back and down by this much down per metre back, this bright, reaching
+/// this many times the text's width plus this far (m), in a cone of this half angle (radians).
+const SIGN_LIGHT_OUT: f32 = 1.0;
+const SIGN_LIGHT_DIP: f32 = 0.5;
+const SIGN_LIGHT_BRIGHTNESS: f32 = 2.0;
+const SIGN_LIGHT_WIDTHS: f32 = 0.8;
+const SIGN_LIGHT_RANGE: f32 = 6.0;
+const SIGN_LIGHT_CONE: f32 = 1.25;
 
 /// Glowing letters centred on the wall edge `start`-`end` (on its outward side), centred at
 /// height `y`. The letter height is reduced to fit the edge.
@@ -134,6 +143,11 @@ pub fn lettering(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, start: Vec2, en
             mesh.quad_with_corner_colors([centre - across - up, centre + across - up, centre + across + up, centre - across + up], [color; 4], MATERIAL_GLOW);
         }
     }
+    let height = pixel * GLYPH_ROWS;
+    let width = columns * pixel;
+    let lamp = to_3d(middle + normal * (height * SIGN_LIGHT_OUT), y);
+    let aim = Vec3::new(-normal.x, -SIGN_LIGHT_DIP, -normal.y);
+    glow.light(Light::aimed(lamp, aim, color, SIGN_LIGHT_BRIGHTNESS, width * SIGN_LIGHT_WIDTHS + SIGN_LIGHT_RANGE, SIGN_LIGHT_CONE).nearby());
     glow.glow_fan(
         to_3d(middle + normal * HALO_OFFSET, y),
         reading_3d * (columns * pixel * HALO_WIDTH_SHARE),

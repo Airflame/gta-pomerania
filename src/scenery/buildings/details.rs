@@ -3,7 +3,7 @@
 use super::style::{BuildingStyle, TENEMENT};
 use super::{out_normal, Footprint};
 use crate::geometry;
-use crate::render::{shade, to_3d, Facade, MeshBuilder, MATERIAL_ADDITIVE, MATERIAL_GLOW};
+use crate::render::{shade, to_3d, Facade, Light, MeshBuilder, MATERIAL_ADDITIVE, MATERIAL_GLOW};
 use crate::scenery::mielno;
 use crate::world::{pick, scale_color, NEON_COLORS};
 use macroquad::math::{Vec2, Vec3};
@@ -210,6 +210,15 @@ const TRIM_HALO_BELOW: f32 = 0.9;
 const VERTICAL_TRIM_OFFSET: f32 = 0.1;
 const VERTICAL_TRIM_WIDTH: f32 = 0.25;
 const VERTICAL_TRIM_FOOT: f32 = 0.5;
+/// The trim's light on the wall under it and what stands before it: a light at least every this
+/// far along a trim (m), this far out from the wall (m), aimed down and out by this much out per
+/// metre down, this bright, reaching this far (m) in a cone of this half angle (radians).
+const TRIM_LIGHT_SPACING: f32 = 12.0;
+const TRIM_LIGHT_OUT: f32 = 0.5;
+const TRIM_LIGHT_LEAN: f32 = 0.6;
+const TRIM_LIGHT_BRIGHTNESS: f32 = 2.0;
+const TRIM_LIGHT_RANGE: f32 = 9.0;
+const TRIM_LIGHT_CONE: f32 = 1.2;
 
 /// Neon trim along the top of the facade, with a soft additive halo.
 pub(super) fn neon_trim(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, footprint: &Footprint, style: &BuildingStyle, look: mielno::Look) {
@@ -240,6 +249,14 @@ pub(super) fn neon_trim(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, footprin
         let past_corner = along * TRIM_OFFSET;
         let (trim_start, trim_end) = (start + outwards - past_corner, end + outwards + past_corner);
         mesh.quad_with_corner_colors([to_3d(trim_start, bottom), to_3d(trim_end, bottom), to_3d(trim_end, top), to_3d(trim_start, top)], [color; 4], MATERIAL_GLOW);
+        let normal = out_normal(start, end);
+        let aim = Vec3::new(normal.x * TRIM_LIGHT_LEAN, -1.0, normal.y * TRIM_LIGHT_LEAN);
+        let pieces = (length / TRIM_LIGHT_SPACING).ceil().max(1.0) as usize;
+        for piece in 0..pieces {
+            let along_trim = start + (end - start) * ((piece as f32 + 0.5) / pieces as f32);
+            let position = to_3d(along_trim + normal * TRIM_LIGHT_OUT, (bottom + top) * 0.5);
+            glow.light(Light::aimed(position, aim, color, TRIM_LIGHT_BRIGHTNESS, TRIM_LIGHT_RANGE, TRIM_LIGHT_CONE).nearby());
+        }
         let (halo_start, halo_end) = (trim_start + outwards * 0.5, trim_end + outwards * 0.5);
         glow.quad_with_corner_colors(
             [to_3d(halo_start, top), to_3d(halo_end, top), to_3d(halo_end, top + TRIM_HALO_ABOVE), to_3d(halo_start, top + TRIM_HALO_ABOVE)],
@@ -260,6 +277,14 @@ pub(super) fn neon_trim(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, footprin
                 [color; 4],
                 MATERIAL_GLOW,
             );
+            // its light along it, shining out from the corner
+            let out = Vec3::new(normal.x - along.x, 0.0, normal.y - along.y);
+            let pieces = ((bottom - VERTICAL_TRIM_FOOT) / TRIM_LIGHT_SPACING).ceil().max(1.0) as usize;
+            for piece in 0..pieces {
+                let height = VERTICAL_TRIM_FOOT + (bottom - VERTICAL_TRIM_FOOT) * ((piece as f32 + 0.5) / pieces as f32);
+                let position = to_3d(edge_start + (normal - along) * TRIM_LIGHT_OUT, height);
+                glow.light(Light::aimed(position, out, color, TRIM_LIGHT_BRIGHTNESS, TRIM_LIGHT_RANGE, TRIM_LIGHT_CONE).nearby());
+            }
         }
     }
 }

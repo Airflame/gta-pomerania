@@ -3,7 +3,7 @@
 
 use super::parts::*;
 use crate::geometry;
-use crate::render::{shade, to_3d, Facade, MeshBuilder, MATERIAL_ADDITIVE, MATERIAL_GLOW};
+use crate::render::{shade, to_3d, Facade, Light, MeshBuilder, MATERIAL_GLOW, MATERIAL_POOL};
 use crate::scenery::buildings::{normalise, out_normal};
 use crate::scenery::lettering::{lettering, sign_band};
 use crate::scenery::shapes::{clip_half_plane, offset_ring, oriented_box, Frame};
@@ -50,6 +50,8 @@ const SLAB_FLOODLIGHT_HEIGHT_SHARE: f32 = 0.45;
 const SLAB_FLOODLIGHT_HALF_WIDTH: f32 = 14.0;
 const SLAB_FLOODLIGHT_HALF_HEIGHT_SHARE: f32 = 0.5;
 const SLAB_FLOODLIGHT_COLOR: [u8; 3] = [26, 22, 34];
+/// The floodlight's light on the slab: in its hue times this bright.
+const SLAB_FLOODLIGHT_BRIGHTNESS: f32 = 1.8;
 
 /// The main building. The OSM outline covers both slabs and the pavilion between them. Split it
 /// along the building's own wall grid where B meets the slabs: the walls between them stand
@@ -101,13 +103,11 @@ pub(super) fn main_building(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, oute
         }
         roof(mesh, &ring, &[], height, ROOF_GREY);
         parapet(mesh, &ring, height, SLAB_PARAPET_HEIGHT, if is_a { CREAM } else { PALE_YELLOW });
-        glow.glow_fan(
-            to_3d(roof_centre + front_direction * SLAB_FLOODLIGHT_OUT, height * SLAB_FLOODLIGHT_HEIGHT_SHARE),
-            Vec3::new(axis.x, 0.0, axis.y) * SLAB_FLOODLIGHT_HALF_WIDTH,
-            Vec3::Y * (height * SLAB_FLOODLIGHT_HALF_HEIGHT_SHARE),
-            SLAB_FLOODLIGHT_COLOR,
-            MATERIAL_ADDITIVE,
-        );
+        let lit = to_3d(roof_centre + front_direction * SLAB_FLOODLIGHT_OUT, height * SLAB_FLOODLIGHT_HEIGHT_SHARE);
+        let half_height = height * SLAB_FLOODLIGHT_HALF_HEIGHT_SHARE;
+        glow.glow_fan(lit, Vec3::new(axis.x, 0.0, axis.y) * SLAB_FLOODLIGHT_HALF_WIDTH, Vec3::Y * half_height, SLAB_FLOODLIGHT_COLOR, MATERIAL_POOL);
+        let out = Vec3::new(front_direction.x, 0.0, front_direction.y);
+        glow.light(Light::floodlight(lit, out, SLAB_FLOODLIGHT_HALF_WIDTH, half_height, 0.0, SLAB_FLOODLIGHT_COLOR, SLAB_FLOODLIGHT_BRIGHTNESS));
     }
 
     if let Some((ring, _, _)) = normalise(&pavilion_b, &[]) {
@@ -168,6 +168,17 @@ const FRONT_LIGHT_OUT: f32 = 0.5;
 const FRONT_LIGHT_HEIGHT: f32 = 4.0;
 const FRONT_LIGHT_HALF_HEIGHT: f32 = 3.5;
 const FRONT_LIGHT_COLOR: [u8; 3] = [40, 36, 30];
+/// The light out of a glazed lobby or foyer onto the ground in front: from this high and this far
+/// out (m), aimed down by this much (per unit out), in the pool's hue times this bright, reaching
+/// this far (m) in a cone of this half angle (radians).
+const LOBBY_LIGHT_HEIGHT: f32 = 3.5;
+const LOBBY_LIGHT_OUT: f32 = 0.5;
+const LOBBY_LIGHT_DIP: f32 = 0.8;
+const LOBBY_LIGHT_BRIGHTNESS: f32 = 2.0;
+const LOBBY_LIGHT_RANGE: f32 = 14.0;
+const LOBBY_LIGHT_CONE: f32 = 1.1;
+/// The floodlight on the stair tower: in its hue times this bright.
+const STAIR_TOWER_LIGHT_BRIGHTNESS: f32 = 2.0;
 
 /// B: the low dark-glass entrance pavilion with the lit sign and a glass canopy. `on_cut` tells
 /// the edges where it meets the slabs (no parapet there).
@@ -213,8 +224,9 @@ fn entrance_pavilion(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, ring: &[Vec
     }
     // warm light from the glazed lobby onto the plaza
     let (along_light, normal_3d) = (Vec3::new(along.x, 0.0, along.y) * (length * 0.5), Vec3::new(normal.x, 0.0, normal.y));
-    glow.glow_fan(to_3d(middle + normal * PLAZA_LIGHT_OUT, PLAZA_LIGHT_HEIGHT), along_light, normal_3d * PLAZA_LIGHT_DEPTH, PLAZA_LIGHT_COLOR, MATERIAL_ADDITIVE);
-    glow.glow_fan(to_3d(middle + normal * FRONT_LIGHT_OUT, FRONT_LIGHT_HEIGHT), along_light, Vec3::Y * FRONT_LIGHT_HALF_HEIGHT, FRONT_LIGHT_COLOR, MATERIAL_ADDITIVE);
+    glow.glow_fan(to_3d(middle + normal * PLAZA_LIGHT_OUT, PLAZA_LIGHT_HEIGHT), along_light, normal_3d * PLAZA_LIGHT_DEPTH, PLAZA_LIGHT_COLOR, MATERIAL_POOL);
+    glow.glow_fan(to_3d(middle + normal * FRONT_LIGHT_OUT, FRONT_LIGHT_HEIGHT), along_light, Vec3::Y * FRONT_LIGHT_HALF_HEIGHT, FRONT_LIGHT_COLOR, MATERIAL_POOL);
+    glow.light(lobby_light(middle, normal, PLAZA_LIGHT_COLOR));
 }
 
 /// Pavilions have this many floors (H and I one more) of this height.
@@ -297,13 +309,11 @@ pub(super) fn pavilion(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, outer: &[
     oriented_box(mesh, cladding, frame.axis, CLADDING_HALF_WIDTH, half_width + CLADDING_OUT, 0.0, height + CLADDING_ABOVE_ROOF, DARK_GREY, None);
     let tower = frame.point(half_length - STAIR_TOWER_FROM_END, -half_width - STAIR_TOWER_OUT);
     oriented_box(mesh, tower, frame.axis, STAIR_TOWER_HALF_LENGTH, STAIR_TOWER_HALF_DEPTH, 0.0, height + STAIR_TOWER_ABOVE_ROOF, STAIR_GLASS, Some(Facade::Glass));
-    glow.glow_fan(
-        to_3d(tower - frame.across * STAIR_TOWER_GLOW_OUT, height * 0.5),
-        Vec3::new(frame.axis.x, 0.0, frame.axis.y) * STAIR_TOWER_GLOW_HALF_WIDTH,
-        Vec3::Y * (height * STAIR_TOWER_GLOW_HEIGHT_SHARE),
-        STAIR_TOWER_GLOW_COLOR,
-        MATERIAL_ADDITIVE,
-    );
+    let lit = to_3d(tower - frame.across * STAIR_TOWER_GLOW_OUT, height * 0.5);
+    let half_height = height * STAIR_TOWER_GLOW_HEIGHT_SHARE;
+    glow.glow_fan(lit, Vec3::new(frame.axis.x, 0.0, frame.axis.y) * STAIR_TOWER_GLOW_HALF_WIDTH, Vec3::Y * half_height, STAIR_TOWER_GLOW_COLOR, MATERIAL_POOL);
+    let out = -Vec3::new(frame.across.x, 0.0, frame.across.y);
+    glow.light(Light::floodlight(lit, out, STAIR_TOWER_GLOW_HALF_WIDTH, half_height, 0.0, STAIR_TOWER_GLOW_COLOR, STAIR_TOWER_LIGHT_BRIGHTNESS));
     // steel frame with air-handling units on the roof
     let plant = frame.point(-half_length * PLANT_FRAME_ALONG_SHARE, half_width * PLANT_FRAME_ACROSS_SHARE);
     let across = perp(frame.axis);
@@ -471,6 +481,13 @@ pub(super) fn sports_hall(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, outer:
         Vec3::new(along.x, 0.0, along.y) * (foyer_start.distance(foyer_end) * 0.5),
         Vec3::new(normal.x, 0.0, normal.y) * FOYER_LIGHT_DEPTH,
         FOYER_LIGHT_COLOR,
-        MATERIAL_ADDITIVE,
+        MATERIAL_POOL,
     );
+    glow.light(lobby_light((foyer_start + foyer_end) * 0.5, normal, FOYER_LIGHT_COLOR));
+}
+
+/// The light out of glazing at `middle` (in plan) facing `normal`, in the hue of `color`.
+fn lobby_light(middle: Vec2, normal: Vec2, color: [u8; 3]) -> Light {
+    let out = Vec3::new(normal.x, -LOBBY_LIGHT_DIP, normal.y);
+    Light::aimed(to_3d(middle + normal * LOBBY_LIGHT_OUT, LOBBY_LIGHT_HEIGHT), out, color, LOBBY_LIGHT_BRIGHTNESS, LOBBY_LIGHT_RANGE, LOBBY_LIGHT_CONE)
 }

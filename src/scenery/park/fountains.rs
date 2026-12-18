@@ -4,7 +4,7 @@
 use super::{Park, GRANITE};
 use crate::geometry;
 use crate::osm::{tag, Area, Tags};
-use crate::render::{shade, to_3d, MeshBuilder, MATERIAL_ADDITIVE, MATERIAL_WATER};
+use crate::render::{shade, to_3d, Light, MeshBuilder, MATERIAL_ADDITIVE, MATERIAL_POOL, MATERIAL_WATER};
 use crate::scenery::buildings::{normalise, out_normal};
 use crate::scenery::shapes::{flat_disc, from_angle, glow_beam, offset_ring};
 use crate::world::{divide_color, Chunks};
@@ -70,6 +70,19 @@ const COLUMN_GLOW_HEIGHT_SHARE: f32 = 0.6;
 /// A vertical column of water from `bottom` to `top`, with spray falling from the top to radius
 /// `fall`, landing at height `landing`; lit by `led` at night.
 #[allow(clippy::too_many_arguments)]
+/// The light of a lit column, shining down on its spray and the water from this far over its top
+/// (m): in the LED's colour times this bright, reaching this far past the spray (m) in a cone
+/// of this half angle (radians).
+const COLUMN_LIGHT_ABOVE: f32 = 0.4;
+const COLUMN_LIGHT_BRIGHTNESS: f32 = 2.0;
+const COLUMN_LIGHT_PAST_SPRAY: f32 = 3.0;
+const COLUMN_LIGHT_CONE: f32 = 1.25;
+/// The light of the lit water of a bowl, shining up from halfway out over its middle: its colour
+/// times this bright, reaching this far (m) in a cone of this half angle (radians).
+const WATER_LIGHT_BRIGHTNESS: f32 = 2.0;
+const WATER_LIGHT_RANGE: f32 = 6.0;
+const WATER_LIGHT_CONE: f32 = 1.2;
+
 fn column(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, centre: Vec2, bottom: f32, top: f32, radius: f32, fall: f32, landing: f32, led: [u8; 3]) {
     let first_vertex = mesh.vertices.len();
     mesh.frustum(centre, radius, radius * COLUMN_TOP_SHARE, bottom, top, COLUMN_SIDES, 0.0, JET, None);
@@ -85,9 +98,11 @@ fn column(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, centre: Vec2, bottom: 
             axis * (fall + COLUMN_GLOW_REACH),
             Vec3::Y * (height * COLUMN_GLOW_HEIGHT_SHARE),
             divide_color(led, LED_GLOW_DIVISOR),
-            MATERIAL_ADDITIVE,
+            MATERIAL_POOL,
         );
     }
+    let range = top - landing + fall + COLUMN_LIGHT_PAST_SPRAY;
+    glow.light(Light::aimed(to_3d(centre, top + COLUMN_LIGHT_ABOVE), Vec3::NEG_Y, led, COLUMN_LIGHT_BRIGHTNESS, range, COLUMN_LIGHT_CONE));
 }
 
 /// Is this fountain node on a pond (a floating fountain)?
@@ -136,8 +151,9 @@ pub fn floating_fountain(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, point: 
             Vec3::X * UNDERWATER_LIGHT_RADIUS,
             Vec3::Z * UNDERWATER_LIGHT_RADIUS,
             divide_color(*color, LED_GLOW_DIVISOR),
-            MATERIAL_ADDITIVE,
+            MATERIAL_POOL,
         );
+        glow.light(Light::aimed(to_3d(light, level + UNDERWATER_LIGHT_LIFT), Vec3::Y, *color, WATER_LIGHT_BRIGHTNESS, WATER_LIGHT_RANGE, WATER_LIGHT_CONE));
     }
 }
 
@@ -253,6 +269,8 @@ fn main_fountain(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, centre: Vec2, r
         );
     }
     glow.glow_fan(to_3d(centre, BOWL_WATER_GLOW_HEIGHT), Vec3::X * radius, Vec3::Z * radius, LIT_WATER, MATERIAL_ADDITIVE);
+    let lit_water = to_3d(centre + Vec2::X * ((radius + inner) * 0.5), BOWL_WATER_GLOW_HEIGHT);
+    glow.light(Light::aimed(lit_water, Vec3::Y, LIT_WATER, WATER_LIGHT_BRIGHTNESS, WATER_LIGHT_RANGE, WATER_LIGHT_CONE));
     glow.glow_fan(to_3d(centre, INNER_WATER_GLOW_HEIGHT), Vec3::X * inner, Vec3::Z * inner, INNER_WATER_GLOW, MATERIAL_ADDITIVE);
 }
 

@@ -6,6 +6,10 @@ const SKY_COMMON: &str = include_str!("shaders/sky_common.glsl");
 const SURFACE_COMMON: &str = include_str!("shaders/surface_common.glsl");
 /// Tree crowns and the ground covers in the colours of the season (the scene's).
 const NATURE: &str = include_str!("shaders/nature.glsl");
+/// Looking up the shadow maps (the scene's and the water's).
+const SHADOWS: &str = include_str!("shaders/shadows.glsl");
+/// The lamps and the headlights near the camera (the scene's and the water's).
+const LIGHTS: &str = include_str!("shaders/lights.glsl");
 /// The sea's waves, shared by the water's vertex and fragment shaders.
 const WAVES: &str = include_str!("shaders/waves.glsl");
 pub const SCENE_VERTEX: &str = include_str!("shaders/scene.vert");
@@ -18,6 +22,8 @@ pub const SKY_VERTEX: &str = include_str!("shaders/sky.vert");
 const SKY_FRAGMENT: &str = include_str!("shaders/sky.frag");
 pub const PRECIPITATION_VERTEX: &str = include_str!("shaders/precipitation.vert");
 pub const PRECIPITATION_FRAGMENT: &str = include_str!("shaders/precipitation.frag");
+pub const SHADOW_VERTEX: &str = include_str!("shaders/shadow.vert");
+pub const SHADOW_FRAGMENT: &str = include_str!("shaders/shadow.frag");
 /// Macroquad's own shader for sprites and text: the texture times the vertex colour.
 pub const SPRITE_VERTEX: &str = include_str!("shaders/sprite.vert");
 pub const SPRITE_FRAGMENT: &str = include_str!("shaders/sprite.frag");
@@ -35,7 +41,7 @@ fn fragment(body: &str, derivatives: bool) -> String {
 /// The scene's fragment shader. Derivatives give it time-of-day face shading; without them it
 /// keeps the baked light.
 pub fn scene_fragment(derivatives: bool) -> String {
-    fragment(&format!("{SURFACE_COMMON}\n{NATURE}\n{SCENE_FRAGMENT}"), derivatives)
+    fragment(&format!("{SURFACE_COMMON}\n{NATURE}\n{SHADOWS}\n{LIGHTS}\n{SCENE_FRAGMENT}"), derivatives)
 }
 
 /// The water's vertex shader.
@@ -46,7 +52,7 @@ pub fn water_vertex() -> String {
 /// The water's fragment shader. Derivatives tell it how much of the surface a pixel covers;
 /// without them it is guessed from the distance and the angle.
 pub fn water_fragment(derivatives: bool) -> String {
-    fragment(&format!("{SURFACE_COMMON}\n{WAVES}\n{WATER_FRAGMENT}"), derivatives)
+    fragment(&format!("{SURFACE_COMMON}\n{WAVES}\n{SHADOWS}\n{LIGHTS}\n{WATER_FRAGMENT}"), derivatives)
 }
 
 /// The sky's fragment shader. Derivatives keep the stars a constant size on screen; without them a

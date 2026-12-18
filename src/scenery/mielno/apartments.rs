@@ -5,7 +5,7 @@
 use super::parts::{band, front_edge, hash_at, led_strip, potted_palm, sign_text};
 use super::{DARK, GOLD, GOLD_LIGHT, MARBLE, AQUA, SIGN_COLORS, STEEL, WARM, WHITE};
 use crate::geometry;
-use crate::render::{shade, to_3d, Facade, MeshBuilder, MATERIAL_ADDITIVE, MATERIAL_WATER};
+use crate::render::{shade, to_3d, Facade, Light, MeshBuilder, MATERIAL_ADDITIVE, MATERIAL_POOL, MATERIAL_WATER};
 use crate::scenery::buildings::{out_normal, BuildingStyle, PARAPET_HEIGHT};
 use crate::scenery::lettering::{text_columns, GLYPH_ROWS};
 use crate::scenery::shapes::{oriented_box, Frame};
@@ -90,6 +90,8 @@ const BALCONY_WIDTH_SHARE: f32 = 0.42;
 /// little in front of the wall, a share of the wall long and a share of the height up.
 const MIN_FLOODLIT_WALL: f32 = 6.0;
 const FLOODLIGHTS: [[u8; 3]; 2] = [[80, 16, 58], [80, 58, 16]];
+/// The floodlights' light on the fronts: in their hue times this bright.
+const FLOODLIGHT_BRIGHTNESS: f32 = 2.0;
 const FLOODLIGHT_OFFSET: f32 = 0.5;
 const FLOODLIGHT_CENTRE_SHARE: f32 = 0.35;
 const FLOODLIGHT_LENGTH_SHARE: f32 = 0.55;
@@ -158,13 +160,10 @@ fn dress_wall(
     // coloured floodlights washing the street fronts
     if length >= MIN_FLOODLIT_WALL && street(start, end) {
         let color = if hash_at(start, 72) < 0.5 { FLOODLIGHTS[0] } else { FLOODLIGHTS[1] };
-        glow.glow_fan(
-            to_3d((start + end) * 0.5 + normal * FLOODLIGHT_OFFSET, height * FLOODLIGHT_CENTRE_SHARE),
-            Vec3::new(direction.x, 0.0, direction.y) * (length * FLOODLIGHT_LENGTH_SHARE),
-            Vec3::Y * (height * FLOODLIGHT_HEIGHT_SHARE),
-            color,
-            MATERIAL_ADDITIVE,
-        );
+        let lit = to_3d((start + end) * 0.5 + normal * FLOODLIGHT_OFFSET, height * FLOODLIGHT_CENTRE_SHARE);
+        let (half_width, half_height) = (length * FLOODLIGHT_LENGTH_SHARE, height * FLOODLIGHT_HEIGHT_SHARE);
+        glow.glow_fan(lit, Vec3::new(direction.x, 0.0, direction.y) * half_width, Vec3::Y * half_height, color, MATERIAL_POOL);
+        glow.light(Light::floodlight(lit, Vec3::new(normal.x, 0.0, normal.y), half_width, half_height, 0.0, color, FLOODLIGHT_BRIGHTNESS));
     }
 }
 
@@ -236,6 +235,12 @@ const PORTICO_GLOW_HEIGHT: f32 = 0.45;
 const PORTICO_GLOW_EXTRA_WIDTH: f32 = 1.0;
 const PORTICO_GLOW_REACH: f32 = 2.2;
 const PORTICO_GLOW: [u8; 3] = [90, 70, 40];
+/// The lamp under the portico: this high (m), its glow's hue times this bright, reaching this
+/// far (m) in a cone of this half angle (radians).
+const PORTICO_LIGHT_HEIGHT: f32 = 3.0;
+const PORTICO_LIGHT_BRIGHTNESS: f32 = 2.5;
+const PORTICO_LIGHT_RANGE: f32 = 10.0;
+const PORTICO_LIGHT_CONE: f32 = 1.25;
 
 /// The entrance on the front edge (start, end, outward normal): a portico of white columns with
 /// gold capitals, a canopy and a red carpet.
@@ -277,8 +282,10 @@ fn portico(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, (start, end, normal):
         Vec3::new(direction.x, 0.0, direction.y) * (half_length + PORTICO_GLOW_EXTRA_WIDTH),
         Vec3::new(normal.x, 0.0, normal.y) * PORTICO_GLOW_REACH,
         PORTICO_GLOW,
-        MATERIAL_ADDITIVE,
+        MATERIAL_POOL,
     );
+    let lamp = to_3d(middle + normal * PORTICO_GLOW_OUT, PORTICO_LIGHT_HEIGHT);
+    glow.light(Light::aimed(lamp, Vec3::NEG_Y, PORTICO_GLOW, PORTICO_LIGHT_BRIGHTNESS, PORTICO_LIGHT_RANGE, PORTICO_LIGHT_CONE));
 }
 
 /// Roofs of at least this area get an infinity pool, a share of the way along the roof: a share
@@ -303,6 +310,11 @@ const POOL_LED_END_COLOR: [u8; 3] = [120, 200, 255];
 const POOL_GLOW_ABOVE_WATER: f32 = 0.6;
 const POOL_GLOW_REACH: f32 = 2.0;
 const POOL_GLOW: [u8; 3] = [10, 60, 80];
+/// The pool's lit water lights what stands round it from below: in its hue times this bright,
+/// reaching this far (m) in a cone of this half angle (radians).
+const POOL_LIGHT_BRIGHTNESS: f32 = 2.0;
+const POOL_LIGHT_RANGE: f32 = 10.0;
+const POOL_LIGHT_CONE: f32 = 1.3;
 /// Loungers along one side, palms at the ends of the other.
 const LOUNGERS: i32 = 3;
 const FIRST_LOUNGER: f32 = 1.5;
@@ -344,6 +356,7 @@ fn rooftop_pool(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, frame: &Frame, r
         POOL_GLOW,
         MATERIAL_ADDITIVE,
     );
+    glow.light(Light::aimed(to_3d(centre, water + POOL_GLOW_ABOVE_WATER), Vec3::Y, POOL_GLOW, POOL_LIGHT_BRIGHTNESS, POOL_LIGHT_RANGE, POOL_LIGHT_CONE));
     for lounger in 0..LOUNGERS {
         let point = frame.point(along - half_length + FIRST_LOUNGER + lounger as f32 * LOUNGER_SPACING, half_width + LOUNGER_OUT);
         if inside(&[point]) {
@@ -374,6 +387,15 @@ const PENTHOUSE_FRAME_TOP: f32 = 3.75;
 const PENTHOUSE_GLOW_EXTRA_LENGTH: f32 = 1.5;
 const PENTHOUSE_GLOW_REACH: f32 = 2.5;
 const PENTHOUSE_GLOW: [u8; 3] = [50, 40, 24];
+/// The penthouse's light through its glass, from either long side: this far out from it (m), at
+/// this share of its height, aimed out and this much down per metre out, this bright, reaching
+/// half its length plus this far (m) in a cone of this half angle (radians).
+const PENTHOUSE_LIGHT_OUT: f32 = 0.4;
+const PENTHOUSE_LIGHT_HEIGHT_SHARE: f32 = 0.8;
+const PENTHOUSE_LIGHT_DIP: f32 = 0.8;
+const PENTHOUSE_LIGHT_BRIGHTNESS: f32 = 2.5;
+const PENTHOUSE_LIGHT_RANGE: f32 = 8.0;
+const PENTHOUSE_LIGHT_CONE: f32 = 1.1;
 
 /// A glass penthouse with a gold frame, if it fits on the roof.
 fn penthouse(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, frame: &Frame, roof: f32, inside: &dyn Fn(&[Vec2]) -> bool) {
@@ -408,6 +430,13 @@ fn penthouse(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, frame: &Frame, roof
         PENTHOUSE_GLOW,
         MATERIAL_ADDITIVE,
     );
+    // the light through its glass onto the roof round it, from either long side
+    for side in [-1.0f32, 1.0] {
+        let out = frame.across * side;
+        let lamp = to_3d(frame.point(along, side * (half_width + PENTHOUSE_LIGHT_OUT)), roof + PENTHOUSE_HEIGHT * PENTHOUSE_LIGHT_HEIGHT_SHARE);
+        let aim = Vec3::new(out.x, -PENTHOUSE_LIGHT_DIP, out.y);
+        glow.light(Light::aimed(lamp, aim, PENTHOUSE_GLOW, PENTHOUSE_LIGHT_BRIGHTNESS, half_length + PENTHOUSE_LIGHT_RANGE, PENTHOUSE_LIGHT_CONE).nearby());
+    }
 }
 
 /// Buildings at least this tall with a front at least this long get a rooftop sign, set back

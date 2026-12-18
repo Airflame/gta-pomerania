@@ -7,7 +7,7 @@ use super::fronts::{self, FrontPiece};
 use super::layout::{Cell, Layout};
 use super::plan::{Color, UnitKind};
 use super::{ceiling_of, floor_of, Collisions, ROOF};
-use crate::render::{shade, to_3d, MeshBuilder, MATERIAL_ADDITIVE};
+use crate::render::{shade, to_3d, Light, MeshBuilder, MATERIAL_POOL};
 use crate::scenery::buildings::out_normal;
 use crate::scenery::shapes::clip_half_plane;
 use crate::geometry;
@@ -36,6 +36,12 @@ const POOL_RADIUS: f32 = 2.8;
 const POOL_COLOR: Color = [34, 22, 30];
 /// The pools lie this far above the floor, m.
 const POOL_LIFT: f32 = 0.02;
+/// The light of every other panel (over the pools in the mall's public cells): from this far under the panel (m), its colour times this
+/// bright, reaching this far past the floor (m), in a cone of this half angle (radians).
+const PANEL_LIGHT_BELOW: f32 = 0.1;
+const PANEL_LIGHT_BRIGHTNESS: f32 = 1.4;
+const PANEL_LIGHT_PAST_FLOOR: f32 = 7.0;
+const PANEL_LIGHT_CONE: f32 = 1.25;
 
 /// A colour `share` of the way to white.
 pub(super) fn pastel(color: Color, share: f32) -> Color {
@@ -223,7 +229,12 @@ fn ceiling(layout: &Layout, mesh: &mut MeshBuilder, glow: &mut MeshBuilder, piec
     let first = mesh.vertices.len();
     mesh.quad([panel(-PANEL_HALF_SIZE, -PANEL_HALF_SIZE), panel(PANEL_HALF_SIZE, -PANEL_HALF_SIZE), panel(PANEL_HALF_SIZE, PANEL_HALF_SIZE), panel(-PANEL_HALF_SIZE, PANEL_HALF_SIZE)], MALL_PANEL);
     mesh.mark_self_lit(first, if public { MALL_PANEL } else { UNIT_PANEL });
-    if public && (column + row).is_multiple_of(2) {
-        glow.glow_fan(to_3d(middle, floor_of(storey) + POOL_LIFT), Vec3::new(axis.x, 0.0, axis.y) * POOL_RADIUS, Vec3::new(across.x, 0.0, across.y) * POOL_RADIUS, POOL_COLOR, MATERIAL_ADDITIVE);
+    if (column + row).is_multiple_of(2) {
+        if public {
+            glow.glow_fan(to_3d(middle, floor_of(storey) + POOL_LIFT), Vec3::new(axis.x, 0.0, axis.y) * POOL_RADIUS, Vec3::new(across.x, 0.0, across.y) * POOL_RADIUS, POOL_COLOR, MATERIAL_POOL);
+        }
+        let range = y - floor_of(storey) + PANEL_LIGHT_PAST_FLOOR;
+        let color = if public { MALL_PANEL } else { UNIT_PANEL };
+        glow.light(Light::downward(to_3d(middle, y - PANEL_DEPTH - PANEL_LIGHT_BELOW), color, PANEL_LIGHT_BRIGHTNESS, range, PANEL_LIGHT_CONE).inside());
     }
 }

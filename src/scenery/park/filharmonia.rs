@@ -5,7 +5,7 @@
 
 use crate::geometry;
 use crate::osm::{tag, Area};
-use crate::render::{shade, to_3d, Facade, MeshBuilder, MATERIAL_ADDITIVE, MATERIAL_GLOW};
+use crate::render::{shade, to_3d, Facade, Light, MeshBuilder, MATERIAL_GLOW, MATERIAL_POOL};
 use crate::scenery::buildings::{normalise, out_normal, MIN_WINDOWED_WALL, PATTERN_FLOOR_HEIGHT, PATTERN_START_CELLS};
 use crate::scenery::lettering::lettering;
 use crate::scenery::shapes::{clip_half_plane, oriented_box, STANDARD_FLOOR_HEIGHT};
@@ -28,6 +28,17 @@ const MAP_COLOR: [u8; 3] = [110, 60, 120];
 const FOYER_SPILL: [u8; 3] = [70, 58, 40];
 const ENTRANCE_GLOW: [u8; 3] = [120, 96, 60];
 const PROW_FLOODLIGHT: [u8; 3] = [90, 56, 30];
+/// The light out of the glazed foyer and the entrance onto the square: from this high and this
+/// far out from the glass (m), aimed down by this much (per unit out), in its hue times this
+/// bright, reaching this far past its pool (m) in a cone of this half angle (radians).
+const SPILL_LIGHT_HEIGHT: f32 = 3.0;
+const SPILL_LIGHT_OUT: f32 = 0.5;
+const SPILL_LIGHT_DIP: f32 = 0.7;
+const SPILL_LIGHT_BRIGHTNESS: f32 = 2.0;
+const SPILL_LIGHT_PAST_POOL: f32 = 6.0;
+const SPILL_LIGHT_CONE: f32 = 1.1;
+/// The floodlight on the prow: in its hue times this bright.
+const PROW_LIGHT_BRIGHTNESS: f32 = 2.5;
 const SQUARE_GLOW: [u8; 3] = [60, 44, 28];
 
 /// Four storeys of 3.9 m; the foyer's zinc roof stands a little above them.
@@ -271,7 +282,8 @@ fn foyer_walls(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, foyer: &Foyer) ->
             // the foyer's light spills onto the square at night
             let middle = (start + end) * 0.5 + normal * SPILL_DISTANCE;
             let half_span = (end - start) * 0.5;
-            glow.glow_fan(to_3d(middle, GROUND_GLOW_HEIGHT), Vec3::new(half_span.x, 0.0, half_span.y), Vec3::new(normal.x, 0.0, normal.y) * SPILL_REACH, FOYER_SPILL, MATERIAL_ADDITIVE);
+            glow.glow_fan(to_3d(middle, GROUND_GLOW_HEIGHT), Vec3::new(half_span.x, 0.0, half_span.y), Vec3::new(normal.x, 0.0, normal.y) * SPILL_REACH, FOYER_SPILL, MATERIAL_POOL);
+            glow.light(spill_light((start + end) * 0.5, normal, FOYER_SPILL, SPILL_DISTANCE + SPILL_REACH));
         }
     }
     sign_span
@@ -321,8 +333,9 @@ fn entrance(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, start: Vec2, end: Ve
         Vec3::new(direction.x, 0.0, direction.y) * (half_length + ENTRANCE_GLOW_EXTRA_WIDTH),
         Vec3::new(normal.x, 0.0, normal.y) * ENTRANCE_GLOW_REACH,
         ENTRANCE_GLOW,
-        MATERIAL_ADDITIVE,
+        MATERIAL_POOL,
     );
+    glow.light(spill_light(middle, normal, ENTRANCE_GLOW, ENTRANCE_GLOW_DISTANCE + ENTRANCE_GLOW_REACH));
     let stand_off = lean(SIGN_BASELINE + SIGN_MID_LETTER) + SIGN_STAND_OFF;
     lettering(mesh, glow, start + normal * stand_off, end + normal * stand_off, SIGN_BASELINE, SIGN_LETTER_HEIGHT, "FILHARMONIA KOSZALIŃSKA", SIGN);
 }
@@ -459,15 +472,25 @@ fn concert_hall(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, foyer: &Foyer) {
         along_north * PROW_GLOW_HALF_WIDTH,
         Vec3::Y * PROW_FLOODLIGHT_REACH,
         PROW_FLOODLIGHT,
-        MATERIAL_ADDITIVE,
+        MATERIAL_POOL,
     );
+    let lit = to_3d(prow - inward * PROW_FLOODLIGHT_OUT, height * PROW_FLOODLIGHT_HEIGHT_SHARE);
+    let out = -Vec3::new(inward.x, 0.0, inward.y);
+    glow.light(Light::floodlight(lit, out, PROW_GLOW_HALF_WIDTH, PROW_FLOODLIGHT_REACH, 0.0, PROW_FLOODLIGHT, PROW_LIGHT_BRIGHTNESS));
     glow.glow_fan(
         to_3d(prow - inward * SQUARE_GLOW_OUT, GROUND_GLOW_HEIGHT),
         along_north * PROW_GLOW_HALF_WIDTH,
         Vec3::new(west_out.x, 0.0, west_out.y) * SQUARE_GLOW_REACH,
         SQUARE_GLOW,
-        MATERIAL_ADDITIVE,
+        MATERIAL_POOL,
     );
+}
+
+/// The light spilling out of glass at `middle` (in plan, on the glass) facing `normal`, in the
+/// hue of `color`, onto a pool reaching `reach` out from the glass (m).
+fn spill_light(middle: Vec2, normal: Vec2, color: [u8; 3], reach: f32) -> Light {
+    let out = Vec3::new(normal.x, -SPILL_LIGHT_DIP, normal.y);
+    Light::aimed(to_3d(middle + normal * SPILL_LIGHT_OUT, SPILL_LIGHT_HEIGHT), out, color, SPILL_LIGHT_BRIGHTNESS, reach + SPILL_LIGHT_PAST_POOL, SPILL_LIGHT_CONE)
 }
 
 /// A normal of the plane through `first`, `second` and `third`, turned away from `centre`

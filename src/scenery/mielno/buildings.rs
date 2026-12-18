@@ -7,7 +7,7 @@ use super::parts::{front_edge, hash_at, led_strip, longest_edge, sign_text};
 use super::{apartments, BULBS, GOLD, LOUD, PINK, AQUA, STALL_WORDS, STEEL};
 use crate::geometry;
 use crate::osm::{tag, Tags};
-use crate::render::{to_3d, Facade, MeshBuilder, MATERIAL_ADDITIVE};
+use crate::render::{to_3d, Facade, Light, MeshBuilder, MATERIAL_ADDITIVE};
 use crate::scenery::buildings::{out_normal, BuildingStyle, RoofShape};
 use crate::scenery::shapes::{oriented_box, Frame};
 use crate::world::{perp, pick};
@@ -463,4 +463,5 @@ fn tower_crane(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, base: Vec2, direc
     mesh.glow_box(peak - Vec3::splat(PEAK_LIGHT_HALF_SIZE), peak + Vec3::splat(PEAK_LIGHT_HALF_SIZE), WARNING_LIGHT);
     mesh.glow_box(to_3d(jib_end, top) - Vec3::splat(TIP_LIGHT_HALF_SIZE), to_3d(jib_end, top) + Vec3::splat(TIP_LIGHT_HALF_SIZE), WARNING_LIGHT);
     glow.glow_fan(peak, Vec3::X * WARNING_GLOW_RADIUS, Vec3::Y * WARNING_GLOW_RADIUS, WARNING_GLOW, MATERIAL_ADDITIVE);
+    glow.light(Light::beacon(peak + Vec3::Y * (PEAK_LIGHT_HALF_SIZE * 2.0), WARNING_LIGHT));
 }

@@ -5,7 +5,7 @@ use super::chunks::Chunks;
 use super::elevation::Profile;
 use super::polyline::{perp, point_at, polyline_length, position_at, PolylinePosition};
 use crate::geometry;
-use crate::render::{to_3d, MeshBuilder, MATERIAL_WATER};
+use crate::render::{to_3d, Light, MeshBuilder, MATERIAL_WATER};
 use crate::terrain::{self, height, GROUND_UV};
 use macroquad::math::{Vec2, Vec3};
 use std::collections::HashMap;
@@ -358,5 +358,31 @@ pub(super) fn dashed(chunks: &mut Chunks, points: &[Vec2], profile: &Profile, pa
             }
         }
         dash_start += dash + gap;
+    }
+}
+
+/// A glowing line's light on the road round it: a light every this far along it (m), this high
+/// over it (m), shining down, this bright, reaching this far (m) in a cone of this half angle
+/// (radians).
+const LINE_LIGHT_SPACING: f32 = 6.0;
+const LINE_LIGHT_ABOVE: f32 = 0.8;
+const LINE_LIGHT_BRIGHTNESS: f32 = 3.0;
+const LINE_LIGHT_RANGE: f32 = 4.0;
+const LINE_LIGHT_CONE: f32 = 1.4;
+
+/// The light of a glowing line `offset` to the left of the line through `points`, `lift` over
+/// its `profile`, in the hue of `color` (see `render::lights`).
+pub(super) fn line_lights(chunks: &mut Chunks, points: &[Vec2], profile: &Profile, offset: f32, lift: f32, color: [u8; 3]) {
+    let total = polyline_length(points);
+    if total < MIN_MARKED_LENGTH {
+        return;
+    }
+    let count = (total / LINE_LIGHT_SPACING).floor().max(1.0) as usize;
+    for index in 0..count {
+        let distance = total * (index as f32 + 0.5) / count as f32;
+        let PolylinePosition { point, direction, segment, fraction } = position_at(points, distance);
+        let beside = point + perp(direction) * offset;
+        let position = to_3d(beside, profile.height_at(points, segment, fraction, beside) + lift + LINE_LIGHT_ABOVE);
+        chunks.light(Light::aimed(position, Vec3::NEG_Y, color, LINE_LIGHT_BRIGHTNESS, LINE_LIGHT_RANGE, LINE_LIGHT_CONE).nearby());
     }
 }

@@ -1,7 +1,7 @@
 //! Features along OSM lines: walls, city walls and hedges, piers, and groynes.
 
 use super::{METAL, WOOD};
-use crate::render::{shade, to_3d, MATERIAL_ADDITIVE};
+use crate::render::{shade, to_3d, Light, MATERIAL_ADDITIVE, MATERIAL_POOL};
 use crate::scenery::buildings::out_normal;
 use crate::terrain::drawn_ground_below;
 use crate::world::{perp, Chunks};
@@ -90,6 +90,11 @@ const LAMP_POOL_LIFT: f32 = 0.05;
 const LAMP_POOL_HALF_LENGTH: f32 = 5.0;
 /// The pool reaches this share of the way across the deck from its middle.
 const LAMP_POOL_WIDTH_SHARE: f32 = 1.2;
+/// The lamp's light on the deck: from just under its head, its colour times this bright,
+/// reaching this far (m) in a cone of this half angle (radians).
+const LAMP_BRIGHTNESS: f32 = 3.0;
+const LAMP_RANGE: f32 = 14.0;
+const LAMP_CONE: f32 = 1.2;
 const LAMP_POOL_COLOR: [u8; 3] = [90, 60, 36];
 const LAMP_HALO_HEIGHT: f32 = 0.1;
 const LAMP_HALO_RADIUS: f32 = 1.0;
@@ -142,8 +147,9 @@ pub(super) fn pier(chunks: &mut Chunks, points: &[Vec2], width: f32) {
                     Vec3::new(direction.x, 0.0, direction.y) * LAMP_POOL_HALF_LENGTH,
                     Vec3::new(side.x, 0.0, side.y) * LAMP_POOL_WIDTH_SHARE,
                     LAMP_POOL_COLOR,
-                    MATERIAL_ADDITIVE,
+                    MATERIAL_POOL,
                 );
+                glow.light(Light::downward(to_3d(lamp, lamp_top - LAMP_HEAD_HEIGHT), LAMP_COLOR, LAMP_BRIGHTNESS, LAMP_RANGE, LAMP_CONE));
                 glow.glow_fan(to_3d(lamp, lamp_top + LAMP_HALO_HEIGHT), Vec3::X * LAMP_HALO_RADIUS, Vec3::Y * LAMP_HALO_RADIUS, LAMP_HALO_COLOR, MATERIAL_ADDITIVE);
             }
             distance += PILE_SPACING;

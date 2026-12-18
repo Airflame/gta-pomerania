@@ -4,7 +4,7 @@
 use super::layout::{Cell, Layout};
 use super::plan::Color;
 use crate::geometry::hash01;
-use crate::render::{shade, to_3d, MeshBuilder, MATERIAL_ADDITIVE};
+use crate::render::{shade, to_3d, Light, MeshBuilder, MATERIAL_POOL};
 use crate::scenery::shapes::oriented_box;
 use macroquad::math::Vec3;
 
@@ -38,6 +38,11 @@ const LAMP_POOL: Color = [60, 52, 40];
 const LAMP_POOL_RADIUS: f32 = 7.0;
 /// The lamp head: half its size, m.
 const LAMP_HEAD_HALF_SIZE: f32 = 0.25;
+/// The lamp's light: its colour times this bright, reaching this far (m) in a cone of this half
+/// angle (radians), from just under the head.
+const LAMP_BRIGHTNESS: f32 = 3.5;
+const LAMP_RANGE: f32 = 20.0;
+const LAMP_CONE: f32 = 1.2;
 
 /// The markings, car and lamp of one deck cell at height `deck`.
 pub(super) fn bay(layout: &Layout, mesh: &mut MeshBuilder, glow: &mut MeshBuilder, column: usize, row: usize, deck: f32) {
@@ -53,7 +58,8 @@ pub(super) fn bay(layout: &Layout, mesh: &mut MeshBuilder, glow: &mut MeshBuilde
             let top = to_3d(middle, deck + LAMP_HEIGHT);
             mesh.beam(to_3d(middle, deck), top, LAMP_POST_HALF_WIDTH, LAMP_POST_COLOR);
             mesh.glow_box(top - Vec3::splat(LAMP_HEAD_HALF_SIZE), top + Vec3::new(LAMP_HEAD_HALF_SIZE, 0.0, LAMP_HEAD_HALF_SIZE), LAMP_LIGHT);
-            glow.glow_fan(to_3d(middle, deck + LINE_LIFT * 2.0), Vec3::X * LAMP_POOL_RADIUS, Vec3::Z * LAMP_POOL_RADIUS, LAMP_POOL, MATERIAL_ADDITIVE);
+            glow.glow_fan(to_3d(middle, deck + LINE_LIFT * 2.0), Vec3::X * LAMP_POOL_RADIUS, Vec3::Z * LAMP_POOL_RADIUS, LAMP_POOL, MATERIAL_POOL);
+            glow.light(Light::downward(top - Vec3::Y * (LAMP_HEAD_HALF_SIZE * 2.0), LAMP_LIGHT, LAMP_BRIGHTNESS, LAMP_RANGE, LAMP_CONE));
         }
         return;
     }

@@ -6,7 +6,7 @@ use super::parts::{hash_at, sign_text};
 use super::{in_resort, BULBS, LOUD, SIGN_COLORS, STEEL, WHITE};
 use crate::geometry::AreaSampler;
 use crate::osm::{tag, Area, MapData};
-use crate::render::{shade, to_3d, MeshBuilder, MATERIAL_ADDITIVE};
+use crate::render::{shade, to_3d, Light, MeshBuilder, MATERIAL_POOL};
 use crate::scenery::buildings::out_normal;
 use crate::scenery::shapes::{from_angle, oriented_box, oriented_box_walls};
 use crate::world::{join_chains, perp, pick, point_at, polyline_length, Chunks};
@@ -279,7 +279,11 @@ fn lifeguard_tower(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, point: Vec2, 
     let white_half = [to_3d(pole, FLAG_TOP_AT_POLE), to_3d(flag_end, FLAG_TOP_AT_END), to_3d(flag_end, FLAG_MIDDLE_AT_END), to_3d(pole, FLAG_MIDDLE_AT_POLE)];
     mesh.quad(white_half, WHITE);
     mesh.quad([white_half[3], white_half[2], to_3d(flag_end, FLAG_BOTTOM_AT_END), to_3d(pole, FLAG_BOTTOM_AT_POLE)], WOPR_RED);
-    glow.glow_fan(to_3d(point + sea * GLOW_OUT, GLOW_HEIGHT), Vec3::new(along.x, 0.0, along.y) * GLOW_HALF_WIDTH, Vec3::Y * GLOW_HALF_HEIGHT, TOWER_GLOW, MATERIAL_ADDITIVE);
+    /// The floodlight on the tower's sea side: in its hue times this bright.
+    const TOWER_LIGHT_BRIGHTNESS: f32 = 2.0;
+    let lit = to_3d(point + sea * GLOW_OUT, GLOW_HEIGHT);
+    glow.glow_fan(lit, Vec3::new(along.x, 0.0, along.y) * GLOW_HALF_WIDTH, Vec3::Y * GLOW_HALF_HEIGHT, TOWER_GLOW, MATERIAL_POOL);
+    glow.light(Light::floodlight(lit, Vec3::new(sea.x, 0.0, sea.y), GLOW_HALF_WIDTH, GLOW_HALF_HEIGHT, 0.0, TOWER_GLOW, TOWER_LIGHT_BRIGHTNESS));
 }
 
 const BAR_DECK: [u8; 3] = [168, 120, 84];
@@ -381,7 +385,16 @@ fn beach_bar(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, centre: Vec2, direc
         Vec3::new(direction.x, 0.0, direction.y) * (HALF_LENGTH + GLOW_EXTRA),
         Vec3::new(sea.x, 0.0, sea.y) * (HALF_WIDTH + GLOW_EXTRA),
         BAR_GLOW,
-        MATERIAL_ADDITIVE,
+        MATERIAL_POOL,
     );
+    /// The bulbs' light on the sand on the sea side: from this far out past the bar, in the
+    /// glow's hue times this bright, reaching this far (m) in a cone of this half angle
+    /// (radians).
+    const BAR_LIGHT_OUT: f32 = 0.5;
+    const BAR_LIGHT_BRIGHTNESS: f32 = 2.5;
+    const BAR_LIGHT_RANGE: f32 = 12.0;
+    const BAR_LIGHT_CONE: f32 = 1.3;
+    let lamp = to_3d(centre + sea * (HALF_WIDTH + BAR_LIGHT_OUT), BULB_HEIGHT);
+    glow.light(Light::aimed(lamp, Vec3::NEG_Y, BAR_GLOW, BAR_LIGHT_BRIGHTNESS, BAR_LIGHT_RANGE, BAR_LIGHT_CONE));
     ice_cream(mesh, glow, centre + direction * (HALF_LENGTH + ICE_CREAM_BEYOND_END) + sea * (HALF_WIDTH - ICE_CREAM_INSET), 0.0, ICE_CREAM_SCALE);
 }

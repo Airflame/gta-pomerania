@@ -9,7 +9,7 @@ mod style;
 
 use crate::geometry::{self, OrientedRect};
 use crate::osm::Tags;
-use crate::render::{shade, to_3d, Facade, MeshBuilder};
+use crate::render::{shade, to_3d, Facade, Light, MeshBuilder};
 use crate::scenery::{campus, mielno};
 use crate::world::{Chunks, Map2D, RoadKind, Roads};
 use macroquad::math::{Vec2, Vec3};
@@ -68,8 +68,21 @@ pub(crate) const PATTERN_START_CELLS: f32 = 4.0;
 /// v of walls without windows (see `render::PLAIN_UV`).
 const PLAIN_V: f32 = -1.0;
 
-/// Walls of a ring from height `bottom` to `top`, with the facade pattern. `shop_of` decides per
-/// edge whether the facade gets shop neon.
+/// The lit windows' light on the street before a wall: a light at least every this far along it
+/// (m), at this share of the lowest floor's height, this far out from the wall (m), aimed out and
+/// this much down per metre out, in this colour times this bright, reaching this far (m) in a
+/// cone of this half angle (radians).
+const WINDOW_LIGHT_SPACING: f32 = 10.0;
+const WINDOW_LIGHT_HEIGHT_SHARE: f32 = 0.6;
+const WINDOW_LIGHT_OUT: f32 = 0.4;
+const WINDOW_LIGHT_DIP: f32 = 0.8;
+const WINDOW_LIGHT_COLOR: [u8; 3] = [255, 205, 150];
+const WINDOW_LIGHT_BRIGHTNESS: f32 = 0.5;
+const WINDOW_LIGHT_RANGE: f32 = 6.0;
+const WINDOW_LIGHT_CONE: f32 = 1.2;
+
+/// Walls of a ring from height `bottom` to `top`, with the facade pattern, and the light of their
+/// lit windows. `shop_of` decides per edge whether the facade gets shop neon.
 #[allow(clippy::too_many_arguments)]
 pub fn facade_walls(mesh: &mut MeshBuilder, ring: &[Vec2], bottom: f32, top: f32, wall: [u8; 3], facade: Facade, windows: bool, floor_height: f32, shop_of: &dyn Fn(Vec2, Vec2) -> bool) {
     let count = ring.len();
@@ -95,6 +108,15 @@ pub fn facade_walls(mesh: &mut MeshBuilder, ring: &[Vec2], bottom: f32, top: f32
             true,
             [[start_u, bottom_v], [end_u, bottom_v], [end_u, top_v], [start_u, top_v]],
         );
+        if has_windows {
+            let height = bottom + (top - bottom).min(floor_height) * WINDOW_LIGHT_HEIGHT_SHARE;
+            let aim = Vec3::new(normal.x, -WINDOW_LIGHT_DIP, normal.y);
+            let lights = (length / WINDOW_LIGHT_SPACING).ceil() as usize;
+            for light in 0..lights {
+                let point = start.lerp(end, (light as f32 + 0.5) / lights as f32) + normal * WINDOW_LIGHT_OUT;
+                mesh.light(Light::aimed(to_3d(point, height), aim, WINDOW_LIGHT_COLOR, WINDOW_LIGHT_BRIGHTNESS, WINDOW_LIGHT_RANGE, WINDOW_LIGHT_CONE).nearby());
+            }
+        }
     }
 }
 

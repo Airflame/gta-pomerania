@@ -18,6 +18,7 @@ varying highp vec3 v_from_camera;
 // material codes multiplied by the tint (see `MATERIAL_*` in mesh.rs)
 const float MATERIAL_TINT = 255.0;
 const float MATERIAL_ADDITIVE_TINT = 192.0;
+const float MATERIAL_POOL_TINT = 176.0;
 // half the gap between two material codes
 const float MATERIAL_TOLERANCE = 8.0;
 
@@ -30,7 +31,7 @@ void main() {
     gl_Position = mvp * vec4(world.xyz - origin.xyz, 1.0);
     vec3 color = in_color.rgb / 255.0;
     float material = in_color.a;
-    float tinted = (material > MATERIAL_TINT - 5.0 || abs(material - MATERIAL_ADDITIVE_TINT) < MATERIAL_TOLERANCE) ? 1.0 : 0.0;
+    float tinted = (material > MATERIAL_TINT - 5.0 || abs(material - MATERIAL_ADDITIVE_TINT) < MATERIAL_TOLERANCE || abs(material - MATERIAL_POOL_TINT) < MATERIAL_TOLERANCE) ? 1.0 : 0.0;
     v_color = mix(color, color * tint.rgb, tinted);
     v_material = material;
     v_uv = in_uv;

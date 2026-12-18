@@ -2,7 +2,7 @@
 //! university's illustration.
 
 use super::parts::*;
-use crate::render::{to_3d, Facade, MeshBuilder, MATERIAL_ADDITIVE};
+use crate::render::{to_3d, Facade, Light, MeshBuilder, MATERIAL_ADDITIVE, MATERIAL_POOL};
 use crate::scenery::buildings::out_normal;
 use crate::scenery::shapes::{oriented_box, Frame};
 use macroquad::math::{Vec2, Vec3};
@@ -42,6 +42,12 @@ const COLONNADE_CANOPY_TOP: f32 = 4.4;
 const COLONNADE_LIGHT_HEIGHT: f32 = 0.3;
 const COLONNADE_LIGHT_DEPTH: f32 = 2.5;
 const COLONNADE_LIGHT_COLOR: [u8; 3] = [60, 50, 34];
+/// The lamp under the colonnade's canopy: this far under it (m), in the pool's hue times this
+/// bright, reaching this far (m) in a cone of this half angle (radians).
+const COLONNADE_LAMP_BELOW: f32 = 0.2;
+const COLONNADE_LAMP_BRIGHTNESS: f32 = 2.5;
+const COLONNADE_LAMP_RANGE: f32 = 10.0;
+const COLONNADE_LAMP_CONE: f32 = 1.3;
 /// D's external stair gallery: this far out, this deep, a share of the wall long (at most a
 /// maximum), a landing per floor with a handrail.
 const GALLERY_OUT: f32 = 1.6;
@@ -63,6 +69,17 @@ const LANTERN_COLOR: [u8; 3] = [200, 206, 216];
 const LANTERN_GLOW_HEIGHT: f32 = 2.6;
 const LANTERN_GLOW_WIDTH_SHARE: f32 = 0.5;
 const LANTERN_GLOW_COLOR: [u8; 3] = [28, 34, 44];
+/// The lantern's light through its glass onto the roof, from either long side: this far out from
+/// it (m), at this share of its height, aimed out and this much down per metre out, this colour
+/// times this bright, reaching this far past half its width (m) in a cone of this half angle
+/// (radians).
+const LANTERN_LIGHT_OUT: f32 = 0.4;
+const LANTERN_LIGHT_HEIGHT_SHARE: f32 = 0.7;
+const LANTERN_LIGHT_DIP: f32 = 0.7;
+const LANTERN_LIGHT_COLOR: [u8; 3] = [200, 220, 255];
+const LANTERN_LIGHT_BRIGHTNESS: f32 = 1.5;
+const LANTERN_LIGHT_RANGE: f32 = 10.0;
+const LANTERN_LIGHT_CONE: f32 = 1.2;
 /// M's and W's green fins, this far apart from this far in, this far out, rising above the roof.
 const FIN_START: f32 = 1.0;
 const FIN_END_MARGIN: f32 = 0.5;
@@ -104,8 +121,10 @@ pub(super) fn building(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, outer: &[
                 Vec3::new(along.x, 0.0, along.y) * (length * 0.5),
                 Vec3::new(normal.x, 0.0, normal.y) * COLONNADE_LIGHT_DEPTH,
                 COLONNADE_LIGHT_COLOR,
-                MATERIAL_ADDITIVE,
+                MATERIAL_POOL,
             );
+            let lamp = to_3d(canopy, COLUMN_HEIGHT - COLONNADE_LAMP_BELOW);
+            glow.light(Light::aimed(lamp, Vec3::NEG_Y, COLONNADE_LIGHT_COLOR, COLONNADE_LAMP_BRIGHTNESS, COLONNADE_LAMP_RANGE, COLONNADE_LAMP_CONE));
         }
         "D" => {
             // external stair gallery at the north end
@@ -137,7 +156,14 @@ pub(super) fn building(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, outer: &[
         "E" => {
             // a long roof lantern over the hall
             let half_length = (frame.half_length - LANTERN_END_MARGIN).max(LANTERN_MIN_HALF_LENGTH);
-            oriented_box(mesh, frame.centre, frame.axis, half_length, frame.half_width * LANTERN_WIDTH_SHARE, height, height + LANTERN_HEIGHT, LANTERN_COLOR, Some(Facade::Glass));
+            let half_width = frame.half_width * LANTERN_WIDTH_SHARE;
+            oriented_box(mesh, frame.centre, frame.axis, half_length, half_width, height, height + LANTERN_HEIGHT, LANTERN_COLOR, Some(Facade::Glass));
+            for side in [-1.0f32, 1.0] {
+                let out = frame.across * side;
+                let lamp = to_3d(frame.centre + out * (half_width + LANTERN_LIGHT_OUT), height + LANTERN_HEIGHT * LANTERN_LIGHT_HEIGHT_SHARE);
+                let aim = Vec3::new(out.x, -LANTERN_LIGHT_DIP, out.y);
+                glow.light(Light::aimed(lamp, aim, LANTERN_LIGHT_COLOR, LANTERN_LIGHT_BRIGHTNESS, half_length + LANTERN_LIGHT_RANGE, LANTERN_LIGHT_CONE).nearby());
+            }
             glow.glow_fan(
                 to_3d(frame.centre, height + LANTERN_GLOW_HEIGHT),
                 Vec3::new(frame.axis.x, 0.0, frame.axis.y) * (frame.half_length - LANTERN_END_MARGIN),

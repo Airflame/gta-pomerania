@@ -3,7 +3,7 @@
 //! region at a time (see `streaming`).
 
 use crate::parallel;
-use crate::render::{MeshBuilder, Placement};
+use crate::render::{Light, MeshBuilder, Placement};
 use crate::terrain::height;
 use macroquad::math::Vec2;
 use std::collections::HashMap;
@@ -60,7 +60,8 @@ impl Keep {
 
 /// Mesh builders per world chunk, for opaque geometry, for the additive glow pass (lights
 /// drawn over everything, and lights indoors that walls hide) and for the water pass (lakes and
-/// rivers, blended over their beds). Only the chunks `keep` covers are kept: the others are built
+/// rivers, blended over their beds). The meshes carry the lights that light the scene near the
+/// camera (see `render::lights`). Only the chunks `keep` covers are kept: the others are built
 /// into a scratch mesh that is thrown away.
 #[derive(Default)]
 pub struct Chunks {
@@ -221,6 +222,12 @@ impl Chunks {
 
     fn water_mesh(&mut self, point: Vec2, placement: Placement) -> &mut MeshBuilder {
         self.mesh(Layer::Water, point, placement)
+    }
+
+    /// Adds a light that lights the scene near the camera, at its world position (kept with the
+    /// glow of the chunk it stands in).
+    pub fn light(&mut self, light: Light) {
+        self.glow_mesh(Vec2::new(light.position.x, light.position.z), Placement::Local).light(light);
     }
 
     /// Glow mesh for a light standing on the ground at `point`.

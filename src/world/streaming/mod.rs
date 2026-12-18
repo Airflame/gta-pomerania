@@ -4,14 +4,17 @@
 //! shows as the coarse ground, which is built for the whole map at startup.
 //!
 //! - `source`: what the regions are built from, and building one
+//! - `lights`: a region's lights, grouped by chunk
 
+mod lights;
 mod source;
 
+pub use lights::LightGroup;
 pub(super) use source::RegionSource;
 
 use super::chunks::{region_at, region_bounds, Chunks, RegionKey, REGION_SIZE};
 use super::skyline::{Skyline, SkylinePatch};
-use crate::render::{GpuMesh, MeshBuilder, Renderer};
+use crate::render::{ChangedArea, GpuMesh, MeshBuilder, Renderer};
 use macroquad::math::Vec2;
 use std::collections::{HashMap, VecDeque};
 use std::sync::mpsc::{channel, Receiver};
@@ -39,6 +42,18 @@ struct LoadedRegion {
     water: Vec<GpuMesh>,
     /// the full grid of the terrain (empty off the grid, where the coarse ground stays)
     ground: Vec<GpuMesh>,
+    /// the lamps that light the scene near the camera
+    lights: Vec<LightGroup>,
+}
+
+/// What stands in a region may reach this far past its edge (a builder puts an object into the
+/// chunk of a point near the feature it comes from), m.
+const CHANGE_MARGIN: f32 = 50.0;
+
+/// The area a region's meshes cover (see `ChangedArea`).
+fn region_area(key: RegionKey) -> ChangedArea {
+    let (low, high) = region_bounds(key);
+    (low - CHANGE_MARGIN, high + CHANGE_MARGIN)
 }
 
 /// A region built by the worker, its meshes still on the CPU.
@@ -84,6 +99,8 @@ pub struct Streaming {
     results: Option<Mutex<Receiver<BuiltRegion>>>,
     /// regions built, waiting to be uploaded
     arrived: VecDeque<BuiltRegion>,
+    /// the areas of the regions loaded or freed since `take_changes`
+    changes: Vec<ChangedArea>,
 }
 
 /// The distance from `point` to region `key` (0 inside it).
@@ -125,13 +142,13 @@ impl Streaming {
                 source.serve(next, done);
             })
             .expect("start the worker that builds the regions");
-        Streaming { loaded: HashMap::new(), coarse, queue, results: Some(Mutex::new(results)), arrived: VecDeque::new() }
+        Streaming { loaded: HashMap::new(), coarse, queue, results: Some(Mutex::new(results)), arrived: VecDeque::new(), changes: Vec::new() }
     }
 
     /// No regions and no worker (a world for tests).
     #[cfg(test)]
     pub(super) fn idle() -> Streaming {
-        Streaming { loaded: HashMap::new(), coarse: Vec::new(), queue: Arc::default(), results: None, arrived: VecDeque::new() }
+        Streaming { loaded: HashMap::new(), coarse: Vec::new(), queue: Arc::default(), results: None, arrived: VecDeque::new(), changes: Vec::new() }
     }
 
     /// Loads the regions within `radius` of `camera` (plus `LOAD_MARGIN`) and frees those far
@@ -147,6 +164,7 @@ impl Streaming {
         let far: Vec<RegionKey> = self.loaded.keys().filter(|key| distance_to(**key, camera) > unload_distance).copied().collect();
         for key in far {
             if let Some(region) = self.loaded.remove(&key) {
+                self.changes.push(region_area(key));
                 for mesh in region.opaque.into_iter().chain(region.glow).chain(region.occluded_glow).chain(region.water).chain(region.ground) {
                     renderer.free(mesh);
                 }
@@ -220,10 +238,18 @@ impl Streaming {
             occluded_glow: upload_all(&chunks.occluded_glow),
             water: upload_all(&chunks.water),
             ground: region.ground.iter().filter_map(|mesh| renderer.upload(mesh)).collect(),
+            lights: lights::light_groups(chunks),
         };
         self.loaded.insert(region.key, loaded);
+        self.changes.push(region_area(region.key));
         // the CPU copies are no longer needed
         crate::parallel::drop_later((region.chunks, region.ground));
+    }
+
+    /// The areas of the regions loaded or freed since the last call (the lights' shadow maps there
+    /// are out of date).
+    pub fn take_changes(&mut self) -> Vec<ChangedArea> {
+        std::mem::take(&mut self.changes)
     }
 
     /// The ground: the full grid of the loaded regions, the coarse ground elsewhere.
@@ -233,9 +259,20 @@ impl Streaming {
         detailed.chain(coarse)
     }
 
+    /// The lights of the loaded regions within `radius` of `point` (and some a little further),
+    /// in groups.
+    pub fn lights_near(&self, point: Vec2, radius: f32) -> impl Iterator<Item = &LightGroup> {
+        self.loaded.iter().filter(move |(key, _)| distance_to(**key, point) <= radius).flat_map(|(_, region)| &region.lights)
+    }
+
     /// The opaque chunks of the loaded regions.
     pub fn opaque(&self) -> impl Iterator<Item = &GpuMesh> {
         self.loaded.values().flat_map(|region| &region.opaque)
+    }
+
+    /// The opaque chunks of the loaded regions within `radius` of `point` (in plan, m).
+    pub fn opaque_near(&self, point: Vec2, radius: f32) -> impl Iterator<Item = &GpuMesh> {
+        self.loaded.iter().filter(move |(key, _)| distance_to(**key, point) <= radius).flat_map(|(_, region)| &region.opaque)
     }
 
     /// Lakes, ponds and rivers, drawn in the water pass.

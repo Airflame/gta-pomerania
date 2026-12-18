@@ -5,7 +5,7 @@ use super::details::EAVES_BELOW_TOP;
 use super::style::{BuildingStyle, RoofShape, BRICK};
 use super::Footprint;
 use crate::geometry;
-use crate::render::{shade, to_3d, Facade, MeshBuilder, MATERIAL_ADDITIVE};
+use crate::render::{shade, to_3d, Facade, Light, MeshBuilder, MATERIAL_ADDITIVE};
 use crate::scenery::shapes::upward_normal;
 use crate::world::{perp, pick, scale_color};
 use macroquad::math::{Vec2, Vec3};
@@ -102,6 +102,7 @@ fn flat_roof(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, footprint: &Footpri
         let halo_centre = to_3d(point, top + AVIATION_LIGHT_HEIGHT * 0.5);
         glow.glow_fan(halo_centre, Vec3::X * AVIATION_HALO_RADIUS, Vec3::Y * AVIATION_HALO_RADIUS, AVIATION_HALO_COLOR, MATERIAL_ADDITIVE);
         glow.glow_fan(halo_centre, Vec3::Z * AVIATION_HALO_RADIUS, Vec3::Y * AVIATION_HALO_RADIUS, AVIATION_HALO_COLOR, MATERIAL_ADDITIVE);
+        glow.light(Light::beacon(to_3d(point, top + AVIATION_LIGHT_HEIGHT * 2.0), AVIATION_LIGHT_COLOR));
     }
 }
 

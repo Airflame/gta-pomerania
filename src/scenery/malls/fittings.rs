@@ -8,8 +8,8 @@ use super::layout::{Cell, Layout};
 use super::plan::{Color, UnitKind};
 use super::{floor_of, Collisions};
 use crate::geometry::hash01;
-use crate::render::{to_3d, MeshBuilder, MATERIAL_ADDITIVE};
-use crate::scenery::shapes::{from_angle, glow_beam, oriented_box};
+use crate::render::{to_3d, Light, MeshBuilder, MATERIAL_POOL};
+use crate::scenery::shapes::{from_angle, neon_beam, oriented_box};
 use crate::world::{perp, NEON_COLORS};
 use macroquad::math::{Vec2, Vec3};
 use std::f32::consts::FRAC_PI_2;
@@ -76,6 +76,13 @@ const DARK_TABLE: Color = [40, 40, 52];
 /// The light a screen throws: this share of its colour, this far, m.
 const SCREEN_GLOW_DIVISOR: u8 = 5;
 const SCREEN_GLOW_REACH: f32 = 0.9;
+/// A screen's or a menu board's light, shining out from its face: from this far in front of it
+/// (m), in its hue times this bright, reaching this far (m) in a cone of this half angle
+/// (radians).
+const SCREEN_LIGHT_OUT: f32 = 0.1;
+const SCREEN_LIGHT_BRIGHTNESS: f32 = 0.8;
+const SCREEN_LIGHT_RANGE: f32 = 4.0;
+const SCREEN_LIGHT_CONE: f32 = 1.2;
 /// Counters (the cinema's, the kiosks' grills): half as long and deep as this, this high, m.
 const COUNTER_HALF_LENGTH: f32 = 1.7;
 const COUNTER_HALF_DEPTH: f32 = 0.4;
@@ -243,7 +250,9 @@ fn screens(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, point: Vec2, axis: Ve
         mesh.mark_self_lit(first, color);
         mesh.beam(to_3d(centre, TABLE_HEIGHT), to_3d(centre, bottom), SCREEN_STAND_HALF_WIDTH, DARK_TABLE);
         let dim = color.map(|channel| channel / SCREEN_GLOW_DIVISOR);
-        glow.glow_fan(to_3d(centre, bottom + SCREEN_HEIGHT * 0.5), Vec3::new(axis.x, 0.0, axis.y) * SCREEN_GLOW_REACH, Vec3::new(side.x, 0.0, side.y) * SCREEN_GLOW_REACH, dim, MATERIAL_ADDITIVE);
+        glow.glow_fan(to_3d(centre, bottom + SCREEN_HEIGHT * 0.5), Vec3::new(axis.x, 0.0, axis.y) * SCREEN_GLOW_REACH, Vec3::new(side.x, 0.0, side.y) * SCREEN_GLOW_REACH, dim, MATERIAL_POOL);
+        let face = Vec3::new(side.x, 0.0, side.y);
+        glow.light(Light::aimed(to_3d(centre, bottom + SCREEN_HEIGHT * 0.5) + face * SCREEN_LIGHT_OUT, face, color, SCREEN_LIGHT_BRIGHTNESS, SCREEN_LIGHT_RANGE, SCREEN_LIGHT_CONE).inside());
     }
     Some((half_length, TABLE_HALF_WIDTH, axis))
 }
@@ -256,7 +265,7 @@ fn cinema(mesh: &mut MeshBuilder, point: Vec2, axis: Vec2, seed: f32) -> Reach {
     oriented_box(mesh, point, axis, COUNTER_HALF_LENGTH, COUNTER_HALF_DEPTH, 0.0, COUNTER_HEIGHT, CINEMA_COUNTER, None);
     let edge = perp(axis) * (COUNTER_HALF_DEPTH + COUNTER_NEON_GAP);
     let neon_y = COUNTER_HEIGHT - COUNTER_NEON_DROP;
-    glow_beam(mesh, to_3d(point - axis * COUNTER_HALF_LENGTH + edge, neon_y), to_3d(point + axis * COUNTER_HALF_LENGTH + edge, neon_y), COUNTER_NEON_HALF_WIDTH, NEON_COLORS[0]);
+    neon_beam(mesh, to_3d(point - axis * COUNTER_HALF_LENGTH + edge, neon_y), to_3d(point + axis * COUNTER_HALF_LENGTH + edge, neon_y), COUNTER_NEON_HALF_WIDTH, NEON_COLORS[0], true);
     Some((COUNTER_HALF_LENGTH, COUNTER_HALF_DEPTH, axis))
 }
 
@@ -283,6 +292,8 @@ fn kiosk(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, point: Vec2, axis: Vec2
     mesh.quad([corner(-half, MENU_BOTTOM), corner(half, MENU_BOTTOM), corner(half, MENU_BOTTOM + MENU_HEIGHT), corner(-half, MENU_BOTTOM + MENU_HEIGHT)], color);
     mesh.mark_self_lit(first, color);
     let dim = color.map(|channel| channel / SCREEN_GLOW_DIVISOR);
-    glow.glow_fan(to_3d(point, MENU_BOTTOM + MENU_HEIGHT * 0.5), Vec3::new(axis.x, 0.0, axis.y) * (half * MENU_GLOW_SCALE), Vec3::new(side.x, 0.0, side.y) * MENU_GLOW_REACH, dim, MATERIAL_ADDITIVE);
+    glow.glow_fan(to_3d(point, MENU_BOTTOM + MENU_HEIGHT * 0.5), Vec3::new(axis.x, 0.0, axis.y) * (half * MENU_GLOW_SCALE), Vec3::new(side.x, 0.0, side.y) * MENU_GLOW_REACH, dim, MATERIAL_POOL);
+    let face = Vec3::new(side.x, 0.0, side.y);
+    glow.light(Light::aimed(to_3d(point, MENU_BOTTOM + MENU_HEIGHT * 0.5) + face * SCREEN_LIGHT_OUT, face, color, SCREEN_LIGHT_BRIGHTNESS, SCREEN_LIGHT_RANGE, SCREEN_LIGHT_CONE).inside());
     Some((half, COUNTER_HALF_DEPTH, axis))
 }

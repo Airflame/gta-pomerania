@@ -1,6 +1,8 @@
 //! The uniforms of the shaders: the time-of-day `Environment` shared by the sky and the scene, and
 //! the block each pipeline gets per draw. The fields of each block are in the order of its layout.
 
+use super::lights::SceneLights;
+use super::shadows::{scene_light_uniforms, scene_shadow_uniforms, SceneShadows};
 use crate::water::waves::WAVE_COUNT;
 use macroquad::miniquad::{UniformBlockLayout, UniformDesc, UniformType};
 use macroquad::prelude::Mat4;
@@ -42,6 +44,8 @@ pub struct Environment {
     pub maize: [f32; 4],
     /// x: wildflowers in the meadows, y: heather in bloom (shares of their peak, see `season`)
     pub wildflowers: [f32; 4],
+    /// x: how strongly the key light casts shadows (0..1, see `daynight`)
+    pub shadows: [f32; 4],
 }
 
 // Components of the `Environment` vectors that hold several values.
@@ -62,7 +66,7 @@ pub const NIGHT: usize = 3;
 /// `key_light`: its strength
 pub const KEY_LIGHT_STRENGTH: usize = 3;
 
-const ENVIRONMENT_UNIFORMS: [&str; 18] = [
+const ENVIRONMENT_UNIFORMS: [&str; 19] = [
     "sky_horizon",
     "sky_low",
     "sky_middle",
@@ -81,6 +85,7 @@ const ENVIRONMENT_UNIFORMS: [&str; 18] = [
     "rapeseed",
     "maize",
     "wildflowers",
+    "shadows",
 ];
 
 /// What the scene shader gets per draw (`scene.vert`, `scene.frag`).
@@ -100,6 +105,8 @@ pub(super) struct SceneUniforms {
     pub surface: [f32; 4],
     /// xyz: the point that `mvp` takes as the origin (the camera, see `Renderer::set_camera`)
     pub origin: [f32; 4],
+    pub shadows: SceneShadows,
+    pub lights: SceneLights,
     pub environment: Environment,
 }
 
@@ -147,6 +154,8 @@ pub(super) struct WaterUniforms {
     pub sea_state: [f32; 4],
     /// the waves (see `Waves::uniforms`)
     pub waves: [[f32; 4]; WAVE_COUNT * 2],
+    pub shadows: SceneShadows,
+    pub lights: SceneLights,
     pub environment: Environment,
 }
 
@@ -173,7 +182,11 @@ fn layout(matrices: &[&str], vectors: &[&str]) -> UniformBlockLayout {
 
 pub(super) fn scene_layout() -> UniformBlockLayout {
     let vectors = ["camera", "fog", "tint", "sun", "surface", "origin"];
-    layout(&["mvp", "model"], &[&vectors[..], &ENVIRONMENT_UNIFORMS].concat())
+    let mut layout = layout(&["mvp", "model"], &vectors);
+    layout.uniforms.extend(scene_shadow_uniforms());
+    layout.uniforms.extend(scene_light_uniforms());
+    layout.uniforms.extend(ENVIRONMENT_UNIFORMS.iter().map(|name| UniformDesc::new(name, UniformType::Float4)));
+    layout
 }
 
 pub(super) fn sky_layout() -> UniformBlockLayout {
@@ -185,6 +198,8 @@ pub(super) fn water_layout() -> UniformBlockLayout {
     let vectors = ["camera", "fog", "sun", "origin", "camera_ground", "water_kind", "water_map_transform", "sea_state"];
     let mut layout = layout(&["mvp", "model"], &vectors);
     layout.uniforms.push(UniformDesc::new("waves", UniformType::Float4).array(WAVE_COUNT * 2));
+    layout.uniforms.extend(scene_shadow_uniforms());
+    layout.uniforms.extend(scene_light_uniforms());
     layout.uniforms.extend(ENVIRONMENT_UNIFORMS.iter().map(|name| UniformDesc::new(name, UniformType::Float4)));
     layout
 }

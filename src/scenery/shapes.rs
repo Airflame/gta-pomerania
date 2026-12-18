@@ -3,7 +3,7 @@
 //! self-lit beams.
 
 use crate::geometry::{self, OrientedRect};
-use crate::render::{shade, to_3d, Facade, MeshBuilder, PLAIN_UV};
+use crate::render::{shade, to_3d, Facade, Light, MeshBuilder, PLAIN_UV};
 use crate::scenery::buildings::{facade_walls, no_shops, out_normal};
 use crate::world::perp;
 use macroquad::math::{Vec2, Vec3};
@@ -144,4 +144,24 @@ pub fn glow_beam(mesh: &mut MeshBuilder, start: Vec3, end: Vec3, half_width: f32
     let first_vertex = mesh.vertices.len();
     mesh.beam(start, end, half_width, color);
     mesh.mark_self_lit(first_vertex, color);
+}
+
+/// A neon tube's light on what lies under it: a light at least every this far along it (m), this
+/// far under it (m), shining down, this bright, reaching this far (m) in a cone of this half angle
+/// (radians).
+const NEON_LIGHT_SPACING: f32 = 8.0;
+const NEON_LIGHT_BELOW: f32 = 0.15;
+const NEON_LIGHT_BRIGHTNESS: f32 = 1.2;
+const NEON_LIGHT_RANGE: f32 = 5.0;
+const NEON_LIGHT_CONE: f32 = 1.35;
+
+/// A neon tube: a `glow_beam` with its light; `inside` a building (see `Light::inside`), or out.
+pub fn neon_beam(mesh: &mut MeshBuilder, start: Vec3, end: Vec3, half_width: f32, color: [u8; 3], inside: bool) {
+    glow_beam(mesh, start, end, half_width, color);
+    let lights = (start.distance(end) / NEON_LIGHT_SPACING).ceil().max(1.0) as usize;
+    for light in 0..lights {
+        let position = start.lerp(end, (light as f32 + 0.5) / lights as f32) + Vec3::NEG_Y * (half_width + NEON_LIGHT_BELOW);
+        let lamp = Light::aimed(position, Vec3::NEG_Y, color, NEON_LIGHT_BRIGHTNESS, NEON_LIGHT_RANGE, NEON_LIGHT_CONE).nearby();
+        mesh.light(if inside { lamp.inside() } else { lamp });
+    }
 }

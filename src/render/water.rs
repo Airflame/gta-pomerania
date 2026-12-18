@@ -5,6 +5,7 @@
 //! map cuts it off at the coast.
 
 use super::uniforms::{self, WaterUniforms};
+use super::SCENE_IMAGES;
 use super::{shader_with_optional_derivatives, shaders, GpuMesh, MeshVertex, Renderer};
 use crate::terrain::{self, WaterMap, GROUND_SINK, WATER_MAP_DEPTH_RANGE};
 use crate::water::{Waves, LAKE_SURFACE_LIFT, SEA_LEVEL};
@@ -45,7 +46,8 @@ impl WaterPass {
     /// The pipeline (blended over the scene with premultiplied alpha), the terrain's water map and
     /// the sea's mesh.
     pub(super) fn new(context: &mut dyn RenderingBackend, attributes: &[VertexAttribute]) -> WaterPass {
-        let shader = shader_with_optional_derivatives(context, "water", &shaders::water_vertex(), shaders::water_fragment, uniforms::water_layout, &["water_map"]);
+        let images = [&["water_map"][..], &SCENE_IMAGES].concat();
+        let shader = shader_with_optional_derivatives(context, "water", &shaders::water_vertex(), shaders::water_fragment, uniforms::water_layout, &images);
         let params = PipelineParams {
             cull_face: CullFace::Nothing,
             depth_test: Comparison::LessOrEqual,
@@ -123,27 +125,24 @@ impl Renderer {
             let model = Mat4::from_translation(Vec3::new(self.camera_position.x, SEA_LEVEL, self.camera_position.z));
             self.draw_water(&self.water.sea, self.water.sea_index_count, model, WaterKind::Sea, offset, waves);
         } else if let Some(mesh) = fallback {
-            self.draw_water(&self.with_water_map(mesh), mesh.index_count, Mat4::IDENTITY, WaterKind::FlatSea, offset, waves);
+            self.draw_water(&mesh.bindings, mesh.index_count, Mat4::IDENTITY, WaterKind::FlatSea, offset, waves);
         }
     }
 
     /// Draws lakes, ponds and rivers (`mesh`, at their heights), rippled by the wind that raises
     /// the sea's `waves`.
     pub fn draw_lakes(&self, mesh: &GpuMesh, waves: &Waves) {
-        self.draw_water(&self.with_water_map(mesh), mesh.index_count, Mat4::IDENTITY, WaterKind::Lake, LAKE_SURFACE_LIFT + GROUND_SINK, waves);
-    }
-
-    /// The bindings of `mesh` with the water map.
-    fn with_water_map(&self, mesh: &GpuMesh) -> Bindings {
-        Bindings { vertex_buffers: mesh.bindings.vertex_buffers.clone(), index_buffer: mesh.bindings.index_buffer, images: vec![self.water.map] }
+        self.draw_water(&mesh.bindings, mesh.index_count, Mat4::IDENTITY, WaterKind::Lake, LAKE_SURFACE_LIFT + GROUND_SINK, waves);
     }
 
     /// `bed_offset`: how far below the still surface the bed is drawn where the map has it at the
     /// surface, m.
+    /// The vertices and indices of `bindings` are drawn with the water map, the shadow maps and the lights.
     fn draw_water(&self, bindings: &Bindings, index_count: i32, model: Mat4, kind: WaterKind, bed_offset: f32, waves: &Waves) {
         let gl = unsafe { get_internal_gl() };
         let context = gl.quad_context;
-        context.apply_bindings(bindings);
+        let [sun_atlas, light_atlas, light_tiles, light_data] = self.scene_images();
+        context.apply_bindings_from_slice(&bindings.vertex_buffers, bindings.index_buffer, &[self.water.map, sun_atlas, light_atlas, light_tiles, light_data]);
         let water_uniforms = WaterUniforms {
             mvp: self.camera_relative_view_projection,
             model,
@@ -156,6 +155,8 @@ impl Renderer {
             water_map_transform: self.water.map_transform,
             sea_state: waves.sea_state(self.time),
             waves: waves.uniforms(),
+            shadows: self.scene_shadows,
+            lights: self.scene_lights,
             environment: self.environment,
         };
         context.apply_uniforms(UniformsSource::table(&water_uniforms));

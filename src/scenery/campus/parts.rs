@@ -1,7 +1,7 @@
 //! Colours and building parts shared by the campus models.
 
 use crate::geometry;
-use crate::render::{shade, to_3d, Facade, MeshBuilder, MATERIAL_ADDITIVE};
+use crate::render::{shade, to_3d, Facade, Light, MeshBuilder, MATERIAL_ADDITIVE};
 use crate::scenery::buildings::{facade_walls, no_shops, out_normal};
 use crate::world::perp;
 use macroquad::math::{Vec2, Vec3};
@@ -156,5 +156,6 @@ pub(super) fn antennas(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, centre: V
         }
         mesh.glow_box(to_3d(mast, y + height) - Vec3::splat(LIGHT_HALF_SIZE), to_3d(mast, y + height + LIGHT_HEIGHT) + Vec3::splat(LIGHT_HALF_SIZE), LIGHT_COLOR);
         glow.glow_fan(to_3d(mast, y + height + LIGHT_HALO_LIFT), Vec3::X * LIGHT_HALO_RADIUS, Vec3::Y * LIGHT_HALO_RADIUS, LIGHT_HALO_COLOR, MATERIAL_ADDITIVE);
+        glow.light(Light::beacon(to_3d(mast, y + height + LIGHT_HEIGHT * 2.0), LIGHT_COLOR));
     }
 }

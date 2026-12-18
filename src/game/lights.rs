@@ -1,0 +1,94 @@
+//! The lights near the camera that light the scene themselves (see `render::lights`): the
+//! world's lights (street lamps, park lanterns, floodlights, the malls' lights inside, ...), the
+//! cars' headlights, tail lights and underglow, the saucers' tractor beams, the trains' head lamps
+//! and the crossings' flashing lights; and their shadow maps.
+
+use super::Game;
+use super::shadows::{VEHICLE_HEIGHT, VEHICLE_REACH};
+use crate::render::{Light, Mover, CITY_LIGHTS, MAX_LIGHT_MAPS_PER_FRAME};
+use crate::vehicle::{aircraft, car};
+use macroquad::prelude::*;
+
+/// Lamps are looked for this far past the fog's end (their light reaches what shows from a little
+/// further off), m.
+const LAMP_SEARCH_MARGIN: f32 = 30.0;
+/// What moves is looked for this far past the lamps (the longest lights reach this far), m.
+const MOVER_SEARCH_MARGIN: f32 = 60.0;
+/// A vehicle slower than this (m/s) stands still: it does not make the lamps round it draw their
+/// shadow maps again.
+const STILL_SPEED: f32 = 0.01;
+/// The player on foot reaches this far from the middle of their body, m.
+const PERSON_REACH: f32 = 1.2;
+
+impl Game {
+    /// Picks the lights of the frame and draws their shadow maps (call with the camera set).
+    pub(super) fn draw_light_shadows(&mut self) {
+        let candidates = self.lights_near_camera();
+        let movers = self.movers();
+        let changed = self.world.streaming.take_changes();
+        // (a screenshot draws them all at once)
+        let budget = (!self.complete_world).then_some(MAX_LIGHT_MAPS_PER_FRAME);
+        let to_draw = self.renderer.begin_lights(&candidates, &movers, &changed, budget);
+        if to_draw.is_empty() {
+            return;
+        }
+        for index in to_draw {
+            let Some(light) = self.renderer.chosen_light(index).copied() else { continue };
+            self.renderer.begin_light(index);
+            self.draw_light_casters(&light);
+        }
+        self.renderer.end_shadows();
+    }
+
+    /// What moves and casts shadows near the camera (see `Mover`): the vehicles that move, the
+    /// trains, the crossings' barriers and the player on foot.
+    fn movers(&self) -> Vec<Mover> {
+        let renderer = &self.renderer;
+        let camera = Vec2::new(renderer.camera_position.x, renderer.camera_position.z);
+        let reach = renderer.fog_end + LAMP_SEARCH_MARGIN + MOVER_SEARCH_MARGIN;
+        let mut movers = Vec::new();
+        for vehicle in self.vehicles.iter().filter(|vehicle| vehicle.position.distance(camera) < reach) {
+            if vehicle.velocity.length() > STILL_SPEED || vehicle.vertical_speed.abs() > STILL_SPEED {
+                let centre = Vec3::new(vehicle.position.x, vehicle.y + VEHICLE_HEIGHT * 0.5, vehicle.position.y);
+                movers.push(Mover { centre, radius: VEHICLE_REACH });
+            }
+        }
+        self.trains.movers(&self.world, camera, reach, &mut movers);
+        if let Some(person) = &self.on_foot {
+            movers.push(Mover { centre: Vec3::new(person.position.x, person.y + PERSON_REACH, person.position.y), radius: PERSON_REACH });
+        }
+        movers
+    }
+
+    /// The lights that may light what the camera sees.
+    fn lights_near_camera(&self) -> Vec<Light> {
+        let renderer = &self.renderer;
+        let camera = Vec2::new(renderer.camera_position.x, renderer.camera_position.z);
+        let city_lights = renderer.environment.light_levels[CITY_LIGHTS];
+        let reach = renderer.fog_end + LAMP_SEARCH_MARGIN;
+        let mut lights = Vec::new();
+        // the lights inside a building are on all day, and light only its inside
+        let indoors = self.world.interior_at(camera, renderer.camera_position.y).is_some();
+        // the chunks' lights in sight, a chunk at a time
+        let eye = renderer.camera_position;
+        let groups = self.world.streaming.lights_near(camera, reach).filter(|group| {
+            let distance = group.distance(eye);
+            distance < reach && distance < group.reach && renderer.is_visible(group.min, group.max)
+        });
+        let lamps = groups.flat_map(|group| &group.lights).filter(|lamp| Vec2::new(lamp.position.x, lamp.position.z).distance(camera) < reach);
+        lights.extend(lamps.filter(|lamp| (lamp.indoor && indoors) || (!lamp.indoor && city_lights > 0.0)).map(|lamp| Light {
+            color: if lamp.indoor { lamp.color } else { lamp.color.map(|channel| channel * city_lights) },
+            ..*lamp
+        }));
+        self.trains.lights(&self.world, camera, reach, city_lights, &mut lights);
+        for (index, vehicle) in self.vehicles.iter().enumerate().filter(|(_, vehicle)| vehicle.position.distance(camera) < reach) {
+            if vehicle.kind.flies() {
+                lights.extend(aircraft::beam_light(&self.world, vehicle, renderer.time));
+                aircraft::aircraft_lights(vehicle, index, city_lights, &mut lights);
+            } else {
+                car::car_lights(vehicle, index, city_lights, &mut lights);
+            }
+        }
+        lights
+    }
+}

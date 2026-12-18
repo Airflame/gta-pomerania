@@ -3,7 +3,7 @@
 //! leads, tail lamps when it trails), drawn only at the ends of a train.
 
 use super::consist::{CarKind, CarSpec};
-use crate::render::{to_3d, GpuMesh, MeshBuilder, Renderer, MATERIAL_ADDITIVE};
+use crate::render::{to_3d, GpuMesh, MeshBuilder, Renderer, MATERIAL_ADDITIVE, MATERIAL_POOL};
 use macroquad::math::{Vec2, Vec3};
 
 /// The paint of a car: the body, the band along its bottom, the roof and the cab's front.
@@ -299,6 +299,6 @@ fn lamps(mesh: &mut MeshBuilder, halos: &mut MeshBuilder, kind: CarKind, color: 
         const BEAM_LENGTH: f32 = 18.0;
         const BEAM_HALF_WIDTH: f32 = 2.2;
         let ahead = to_3d(Vec2::new(front + BEAM_LENGTH * 0.5, 0.0), 0.05);
-        halos.glow_fan(ahead, Vec3::X * (BEAM_LENGTH * 0.5), Vec3::Z * BEAM_HALF_WIDTH, glow, MATERIAL_ADDITIVE);
+        halos.glow_fan(ahead, Vec3::X * (BEAM_LENGTH * 0.5), Vec3::Z * BEAM_HALF_WIDTH, glow, MATERIAL_POOL);
     }
 }

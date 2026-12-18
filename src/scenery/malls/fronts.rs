@@ -11,7 +11,7 @@ use super::{ceiling_of, floor_of, Collisions, BARRIER_BELOW};
 use crate::render::{to_3d, MeshBuilder, MATERIAL_ADDITIVE};
 use crate::scenery::buildings::out_normal;
 use crate::scenery::lettering::sign_band;
-use crate::scenery::shapes::{glow_beam, oriented_box};
+use crate::scenery::shapes::{glow_beam, neon_beam, oriented_box};
 use macroquad::math::{Vec2, Vec3};
 
 /// A piece of a unit's front, from `start` to `end` with the mall (or a void) on its outward side.
@@ -168,7 +168,7 @@ fn front(layout: &Layout, mesh: &mut MeshBuilder, glow: &mut MeshBuilder, collis
             let corner = |along: f32, y: f32| to_3d(at(along) + lift, y);
             let top = floor + FRONT_TOP - RAIL_HEIGHT - DOOR_NEON_INSET;
             glow_beam(mesh, corner(open_start, floor), corner(open_start, top), DOOR_NEON_HALF_WIDTH, unit.color);
-            glow_beam(mesh, corner(open_start, top), corner(open_end, top), DOOR_NEON_HALF_WIDTH, unit.color);
+            neon_beam(mesh, corner(open_start, top), corner(open_end, top), DOOR_NEON_HALF_WIDTH, unit.color, true);
             glow_beam(mesh, corner(open_end, top), corner(open_end, floor), DOOR_NEON_HALF_WIDTH, unit.color);
         }
     }
@@ -192,7 +192,7 @@ pub(super) fn balustrade(layout: &Layout, mesh: &mut MeshBuilder, glow: &mut Mes
     let fascia = normal * FASCIA_OFFSET;
     upright(mesh, start + fascia, end + fascia, ceiling_of(0) - DOWNSTAND, floor, look.wall, normal);
     let cove = Vec3::new(normal.x, 0.0, normal.y) * FASCIA_OFFSET * 2.0;
-    glow_beam(mesh, to_3d(start, ceiling_of(0) - DOWNSTAND) + cove, to_3d(end, ceiling_of(0) - DOWNSTAND) + cove, COVE_HALF_WIDTH, look.trim);
+    neon_beam(mesh, to_3d(start, ceiling_of(0) - DOWNSTAND) + cove, to_3d(end, ceiling_of(0) - DOWNSTAND) + cove, COVE_HALF_WIDTH, look.trim, true);
     // the way onto the escalators stays open
     let cuts: Vec<(f32, f32)> = landings(layout)
         .into_iter()
@@ -209,7 +209,7 @@ pub(super) fn balustrade(layout: &Layout, mesh: &mut MeshBuilder, glow: &mut Mes
         for post in [from, to] {
             mesh.beam(to_3d(post, floor), to_3d(post, floor + BALUSTRADE_HEIGHT), POST_HALF_WIDTH, FRAME_COLOR);
         }
-        glow_beam(mesh, to_3d(from, floor + BALUSTRADE_HEIGHT), to_3d(to, floor + BALUSTRADE_HEIGHT), HANDRAIL_HALF_WIDTH, look.neon);
+        neon_beam(mesh, to_3d(from, floor + BALUSTRADE_HEIGHT), to_3d(to, floor + BALUSTRADE_HEIGHT), HANDRAIL_HALF_WIDTH, look.neon, true);
         let sheen = [to_3d(from, floor), to_3d(to, floor), to_3d(to, floor + BALUSTRADE_HEIGHT), to_3d(from, floor + BALUSTRADE_HEIGHT)];
         glow.quad_with_corner_colors(sheen, [GLASS_SHEEN, GLASS_SHEEN, [0; 3], [0; 3]], MATERIAL_ADDITIVE);
         collisions.barrier(from, to, floor - BARRIER_BELOW, floor + BALUSTRADE_HEIGHT);

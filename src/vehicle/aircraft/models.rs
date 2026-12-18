@@ -3,7 +3,7 @@
 
 use super::beam::{BEAM_RADIUS, BEAM_RANGE, BEAM_TOP, BELLY};
 use super::AIRCRAFT;
-use crate::render::{shade, GpuMesh, MeshBuilder, Renderer, MATERIAL_ADDITIVE_TINT, MATERIAL_GLOW, MATERIAL_PLAIN, MATERIAL_TINT};
+use crate::render::{shade, GpuMesh, Light, MeshBuilder, Renderer, MATERIAL_ADDITIVE_TINT, MATERIAL_GLOW, MATERIAL_PLAIN, MATERIAL_POOL_TINT, MATERIAL_TINT};
 use crate::vehicle::{Vehicle, VehicleKind, GLASS, MODEL_LIFT, PAINTABLE, TRIM, TYRE};
 use crate::world::World;
 use macroquad::math::{Mat4, Quat, Vec2, Vec3};
@@ -13,9 +13,9 @@ use std::f32::consts::{PI, TAU};
 const SHADOW: [u8; 3] = [22, 18, 34];
 /// Navigation lights: red on the left wing tip, green on the right, white on the tail; and the
 /// halos around them.
-const PORT_LIGHT: [u8; 3] = [255, 40, 60];
-const STARBOARD_LIGHT: [u8; 3] = [60, 255, 120];
-const TAIL_LIGHT: [u8; 3] = [255, 255, 255];
+pub(super) const PORT_LIGHT: [u8; 3] = [255, 40, 60];
+pub(super) const STARBOARD_LIGHT: [u8; 3] = [60, 255, 120];
+pub(super) const TAIL_LIGHT: [u8; 3] = [255, 255, 255];
 const PORT_HALO: [u8; 3] = [150, 12, 30];
 const STARBOARD_HALO: [u8; 3] = [16, 150, 60];
 const TAIL_HALO: [u8; 3] = [110, 110, 110];
@@ -82,6 +82,10 @@ const BEAM_FLICKER_RATE: f32 = 23.0;
 /// Rings rising in the beam, each taking 1 / this many seconds to climb it.
 const BEAM_RINGS: usize = 4;
 const BEAM_RING_RATE: f32 = 0.45;
+/// The pool of light where the beam meets the ground: its colour, and how far it reaches past
+/// the beam (m).
+const BEAM_POOL: [u8; 3] = [70, 210, 150];
+const BEAM_POOL_REACH: f32 = 0.8;
 
 /// What is drawn with the aircraft besides their bodies and lights.
 pub struct Meshes {
@@ -112,8 +116,12 @@ impl Meshes {
         }
     }
 
-    /// Opaque pass: the shadow straight below a flying aircraft, squashed by the pitch and the bank.
+    /// Opaque pass: the shadow straight below a flying aircraft, squashed by the pitch and the bank
+    /// (only while the sun or the moon casts no shadows of its own).
     pub fn draw_shadow(&self, renderer: &Renderer, world: &World, vehicle: &Vehicle) {
+        if renderer.casts_sun_shadows() {
+            return;
+        }
         let Some(flight) = vehicle.flight.as_ref().filter(|flight| flight.altitude > SHADOW_MIN_ALTITUDE && flight.altitude < SHADOW_MAX_ALTITUDE) else { return };
         let Some(kind_index) = AIRCRAFT.iter().position(|kind| *kind == vehicle.kind) else { return };
         let ground = world.surface_height(vehicle.position, vehicle.y);
@@ -139,14 +147,8 @@ impl Meshes {
     /// Additive pass: a saucer's tractor beam, a cone of light down to the ground with rings
     /// rising in it.
     pub fn draw_beam(&self, renderer: &Renderer, world: &World, vehicle: &Vehicle) {
-        let Some(flight) = vehicle.flight.as_ref().filter(|flight| flight.beam > 0.0 && flight.altitude > 0.0) else { return };
-        let top = vehicle.y + BELLY;
-        let ground = world.surface_height(vehicle.position, vehicle.y) + BEAM_GROUND_CLEARANCE;
-        let length = (top - ground).min(BEAM_RANGE);
-        if length < MIN_BEAM_LENGTH {
-            return;
-        }
-        let brightness = flight.beam * (BEAM_BRIGHTNESS + BEAM_FLICKER * (renderer.time * BEAM_FLICKER_RATE).sin());
+        let Some(BeamSpan { top, length, brightness }) = beam_span(world, vehicle, renderer.time) else { return };
+        let Some(flight) = &vehicle.flight else { return };
         let spin = Quat::from_rotation_y(flight.spin);
         let on_axis = |y: f32| Vec3::new(vehicle.position.x, y, vehicle.position.y);
         renderer.draw(&self.beam, Mat4::from_scale_rotation_translation(Vec3::new(1.0, length, 1.0), spin, on_axis(top)), [brightness; 3]);
@@ -158,6 +160,39 @@ impl Meshes {
             renderer.draw(&self.beam_ring, transform, [brightness * (rise * PI).sin(); 3]);
         }
     }
+}
+
+/// Where a saucer's tractor beam shines: from the emitter at `top`, `length` down, this bright.
+struct BeamSpan {
+    top: f32,
+    length: f32,
+    brightness: f32,
+}
+
+/// The span of `vehicle`'s tractor beam at `time` (s), if it is a saucer with its beam on.
+fn beam_span(world: &World, vehicle: &Vehicle, time: f32) -> Option<BeamSpan> {
+    let flight = vehicle.flight.as_ref().filter(|flight| flight.beam > 0.0 && flight.altitude > 0.0)?;
+    let top = vehicle.y + BELLY;
+    let ground = world.surface_height(vehicle.position, vehicle.y) + BEAM_GROUND_CLEARANCE;
+    let length = (top - ground).min(BEAM_RANGE);
+    if length < MIN_BEAM_LENGTH {
+        return None;
+    }
+    let brightness = flight.beam * (BEAM_BRIGHTNESS + BEAM_FLICKER * (time * BEAM_FLICKER_RATE).sin());
+    Some(BeamSpan { top, length, brightness })
+}
+
+/// The light a saucer's tractor beam throws on the scene near the camera (see `render::lights`),
+/// at `time` (s): green, down the beam, its edge where the beam's pool ends.
+pub fn beam_light(world: &World, vehicle: &Vehicle, time: f32) -> Option<Light> {
+    /// The light is this bright (times the pool's colour and the beam's brightness), and reaches
+    /// this share of the beam's length past the ground.
+    const BEAM_LIGHT_BRIGHTNESS: f32 = 2.5;
+    const BEAM_LIGHT_REACH: f32 = 1.3;
+    let BeamSpan { top, length, brightness } = beam_span(world, vehicle, time)?;
+    let cone = ((BEAM_RADIUS + BEAM_POOL_REACH) / length).atan();
+    let position = Vec3::new(vehicle.position.x, top, vehicle.position.y);
+    Some(Light::downward(position, BEAM_POOL, brightness * BEAM_LIGHT_BRIGHTNESS, length * BEAM_LIGHT_REACH, cone))
 }
 
 /// Triangle with its face shading baked; `outward` is any direction on its outer side.
@@ -567,7 +602,7 @@ const SAUCER_RADIUS: f32 = 4.6;
 const RIM_BOTTOM: f32 = 1.56;
 const RIM_TOP: f32 = 1.74;
 /// Lights around the rim: how many, radius, height and colours in turn.
-const RIM_LIGHTS: usize = 12;
+pub(super) const RIM_LIGHTS: usize = 12;
 const RIM_LIGHT_RADIUS: f32 = 4.62;
 const RIM_LIGHT_HEIGHT: f32 = 1.65;
 const RIM_COLORS: [[u8; 3]; 3] = [[255, 60, 180], [60, 240, 255], [255, 230, 80]];
@@ -576,7 +611,7 @@ const RIM_COLORS: [[u8; 3]; 3] = [[255, 60, 180], [60, 240, 255], [255, 230, 80]
 const EMITTER_Y: f32 = BELLY - MODEL_LIFT;
 
 /// Centre and colour of the rim light `index`.
-fn rim_light(index: usize) -> (Vec3, [u8; 3]) {
+pub(super) fn rim_light(index: usize) -> (Vec3, [u8; 3]) {
     (around_axis(index, RIM_LIGHTS, RIM_LIGHT_RADIUS, RIM_LIGHT_HEIGHT), RIM_COLORS[index % RIM_COLORS.len()])
 }
 
@@ -706,9 +741,6 @@ fn build_beam(renderer: &Renderer) -> GpuMesh {
     const CORE_BOTTOM: f32 = 1.7;
     /// (top radius, bottom radius, top colour, bottom colour) of the cone and the core.
     const CONES: [(f32, f32, [u8; 3], [u8; 3]); 2] = [(BEAM_TOP, BEAM_RADIUS, [50, 170, 120], [12, 50, 36]), (CORE_TOP, CORE_BOTTOM, [70, 220, 160], [8, 40, 28])];
-    const POOL: [u8; 3] = [70, 210, 150];
-    /// The pool of light reaches this far past the beam.
-    const POOL_REACH: f32 = 0.8;
 
     let mut mesh = MeshBuilder::new();
     for (top_radius, bottom_radius, top, bottom) in CONES {
@@ -725,8 +757,8 @@ fn build_beam(renderer: &Renderer) -> GpuMesh {
             );
         }
     }
-    let pool_radius = BEAM_RADIUS + POOL_REACH;
-    mesh.glow_fan(Vec3::new(0.0, -1.0, 0.0), Vec3::X * pool_radius, Vec3::Z * pool_radius, POOL, MATERIAL_ADDITIVE_TINT);
+    let pool_radius = BEAM_RADIUS + BEAM_POOL_REACH;
+    mesh.glow_fan(Vec3::new(0.0, -1.0, 0.0), Vec3::X * pool_radius, Vec3::Z * pool_radius, BEAM_POOL, MATERIAL_POOL_TINT);
     renderer.upload(&mesh).unwrap()
 }
 

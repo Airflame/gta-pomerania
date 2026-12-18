@@ -169,37 +169,20 @@ the Mielno resort, street furniture, roads, land use, trees, traffic and the HUD
 
 ## Look
 
-The city runs through a full day and night cycle (one game minute per real second, so a day takes 24 minutes;
-the clock is in the top-right corner). The game starts three quarters of an hour before sunset, just before the neon-soaked dusk: a pink-to-indigo
-sky with a striped retro sun on the horizon and cloud streaks. After dusk the stars come out: thousands of twinkling
-stars in a few colours, the brightest with a soft glint, a faint Milky Way and Polaris in the north; the whole sky turns about
-the pole as the hours pass. The sun and a full moon follow a real solar path
-over Koszalin (for the date in the game's calendar, solar time). The sky, haze and colour grade blend between four moods: a peach dawn, a
-pastel turquoise day with a pink horizon haze, the pink-orange dusk and a violet night with a magenta city glow.
-Walls, roofs and cars are lit from the side the sun is on (by the moon, more softly, at night), so the light moves
-around the buildings during the day. Street lamps, headlights and most windows switch on as the sun gets low; shop neon and underglow stay on all day.
-Other details: pastel art-deco facades with lit windows, shop-front neon and
-glowing rooftop trims; wet asphalt that reflects the sky; clear water over sandy beds, turquoise in the shallows
-and deep blue further out, mirroring the sky at low angles, glittering in the sun and the moonlight, with light
-rippling over the bed; the Baltic's waves rolling in with the wind and breaking in foam on the beach; coloured street lamps with
-pools of light; palm trees; glowing car lights, headlight beams and neon underglow; and a pink/cyan
-HUD with a dark neon map, which names places, lakes, rivers and streets and marks the borders of the powiats
-(orange) and gminas (pale amber).
+A neon, synthwave take on the real place.
 
-Every vehicle has a radio. The game comes without songs, so you fill the stations with your own music: open
-`tools/radio` (`cargo run --release --manifest-path tools/radio/Cargo.toml`) and drop folders of music on its window.
-The stations broadcast all the time, as in GTA. See [docs/radio.md](docs/radio.md).
-
-The city also goes through the seasons and the weather changes: see [docs/seasons-weather.md](docs/seasons-weather.md)
-for the calendar, the trees, lawns and fields through the year, rain, snow, fog, thunderstorms and their effect on driving.
-
-The loading screen is a comic-panel collage of photos of Koszalin, Mielno and Jezioro Jamno from Wikimedia Commons,
-redrawn in the same neon-sunset style: painterly patches, sunset skies, turquoise water, ink outlines and halftone
-shadows. The `tools/loading_art` tool downloads the photos and rebuilds the picture:
-
-```sh
-cargo run --release --manifest-path tools/loading_art/Cargo.toml
-```
+- **Day and night.** One game minute passes per real second, so a day takes 24 minutes. The game starts just
+  before dusk. The sun and the moon follow their real path over Koszalin for the game's date, and the sky moves
+  through a peach dawn, a pastel day, a pink dusk and a violet night with stars.
+- **Light and shadow.** Everything casts shadows from the sun and the moon. Street lamps, neon, signs, lit
+  windows and vehicle lights light the scene in their own colours, and cast shadows of their own.
+- **Water.** Clear and turquoise in the shallows, deep blue further out, reflecting the sky, with waves breaking on
+  the Baltic beach.
+- **HUD.** Pink and cyan, with a dark neon map of places, streets, water and borders.
+- **Seasons and weather.** See [docs/seasons-weather.md](docs/seasons-weather.md).
+- **Radio.** Every vehicle has one, playing your own music. See [docs/radio.md](docs/radio.md).
+- **Loading screen.** A comic-style collage of local photos from Wikimedia Commons, rebuilt by
+  `cargo run --release --manifest-path tools/loading_art/Cargo.toml`.
 
 ## Limitations
 
@@ -230,12 +213,12 @@ Each module starts with a comment saying what is in it and how it is divided.
 | `src/water/` | the water's surface: the levels of the lakes and the sea, what is in the water at a point, and the sea's rolling `waves` |
 | `src/geometry.rs` | 2D geometry: triangulation (earcut), OBB, spatial hash grid, smoothstep and angle helpers |
 | `src/parallel.rs` | runs world-building work on all cores |
-| `src/world/` | builds the city from the map: road ribbons and markings (`roads`, `ribbons`, `lines`), bridges and tunnels (`elevation`, `structures`), land use (`areas`), trees, bushes, reeds and grass and where they grow (`vegetation`), street lamps, the road graph for the traffic, the skyline for aircraft, street names and districts (`places`, `queries`), the names of lakes and rivers on the map (`water_names`), buildings that can be walked into (`indoor`), the 2D map (`map2d`), the GPU chunks and the regions they are grouped in (`chunks`), loading the regions around the camera on a worker thread (`streaming`), and the `railway`: the track graph, the stations and platforms, the stairs, ramps and underpasses up to them, the level crossings and the services' routes |
+| `src/world/` | builds the city from the map: road ribbons and markings (`roads`, `ribbons`, `lines`), bridges and tunnels (`elevation`, `structures`), land use (`areas`), trees, bushes, reeds and grass and where they grow (`vegetation`), street lamps, the road graph for the traffic, the skyline for aircraft, street names and districts (`places`, `queries`), the names of lakes and rivers on the map (`water_names`), buildings that can be walked into (`indoor`), the 2D map (`map2d`), the GPU chunks and the regions they are grouped in (`chunks`), loading the regions around the camera on a worker thread, their lights grouped by chunk (`streaming`), and the `railway`: the track graph, the stations and platforms, the stairs, ramps and underpasses up to them, the level crossings and the services' routes |
 | `src/scenery/` | what stands in the world: generic `buildings` (styles, roofs, details), street furniture, walls, piers and boats (`props`), the hand-modelled `landmarks`, the `campus` of Politechnika Koszalińska, the `park` with the Filharmonia, the `mielno` resort, the shopping `malls` Forum and Emka (outside and in), railway `stations` (platforms, their stairs, ramps and underpasses, station buildings, level crossings); shared mesh `shapes` and `lettering` |
 | `src/environment/` | the sky and the climate: the day and night cycle (`daynight`), the calendar (`season`), and the `weather` (spells, lightning, its look on the sky and the light, rain and snow) |
-| `src/render/` | miniquad renderer: meshes, GPU chunks, frustum culling, shader uniforms, the precipitation pass, the `water` pass (lakes, rivers and the sea with its waves); GLSL shaders in `src/render/shaders/` (`nature.glsl`: the ground covers and foliage colours) |
-| `src/vehicle/` | vehicles: kinds, ground contact and collisions; `car` (driving, driving into the water, AI traffic, models), `aircraft` (flight, tractor beam, models) and `train` (consists, running to the timetable on reserved track, models) |
-| `src/game/` | the game loop: camera, input (`controls`, the mouse `pointer`), walking, wading and swimming (`on_foot`), the jointed and animated `person`, the player's and parked vehicles, traffic around the player, the `trains` (riding and driving them, the level crossings, the departure boards), teleports, drawing the scene and the HUD (`scene`, `overlay`) |
+| `src/render/` | miniquad renderer: meshes, GPU chunks, frustum culling, shader uniforms, the precipitation pass, the `water` pass (lakes, rivers and the sea with its waves), the `shadows` (cascaded shadow maps of the sun and the moon, and a cached shadow map for each of the coloured `lights` near the camera, which light the scene per pixel; `light_data` hands them to the shader in a float texture and `light_tiles` lists the lights reaching each tile of the screen); GLSL shaders in `src/render/shaders/` (`nature.glsl`: the ground covers and foliage colours; `shadows.glsl` and `lights.glsl`: looking up the shadow maps and adding the lights; `shadow.vert`/`.frag`: the depth-only shadow pass) |
+| `src/vehicle/` | vehicles: kinds, ground contact and collisions; `car` (driving, driving into the water, AI traffic, models), `aircraft` (flight, tractor beam, models, the light of their lamps) and `train` (consists, running to the timetable on reserved track, models) |
+| `src/game/` | the game loop: camera, input (`controls`, the mouse `pointer`), walking, wading and swimming (`on_foot`), the jointed and animated `person`, the player's and parked vehicles, traffic around the player, the `trains` (riding and driving them, the level crossings, the departure boards), teleports, drawing the scene and the HUD (`scene`, `overlay`), the shadow passes (`shadows`) and the lights near the camera (`lights`) |
 | `src/ui/` | the HUD (neon text, logo, fonts, text cache), the window `icon`, the minimap and full map (`map/`: borders, the names of places, lakes, rivers and streets, and the `railway` map), the menus, the loading screen |
 | `tools/pbf2json` | separate tool: converts an `.osm.pbf` extract into the game's Overpass-style JSON |
 | `tools/dem` | separate tool: builds `assets/koszalin_dem.bin` from Terrain Tiles |

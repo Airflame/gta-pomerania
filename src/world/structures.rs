@@ -5,7 +5,7 @@
 use super::chunks::Chunks;
 use super::elevation::Elevation;
 use super::polyline::perp;
-use crate::render::{shade, MeshBuilder, MATERIAL_GLOW};
+use crate::render::{shade, Light, MeshBuilder, MATERIAL_GLOW};
 use crate::terrain::{bed, height};
 use macroquad::math::{Vec2, Vec3};
 
@@ -89,6 +89,14 @@ const PARAPET_FOOT_BELOW_ROAD: f32 = 0.05;
 /// The neon trim runs on top of the parapet (a hair above it, at this height above the road),
 /// between these distances from its outer face.
 const TRIM_HEIGHT: f32 = 1.02;
+/// The trim's light on the parapet, the road beside it and what lies below the deck: on every
+/// this many pieces, from this far over the trim (m), shining down, this bright, reaching this far
+/// (m) in a cone of this half angle (radians).
+const TRIM_LIGHT_PIECES: usize = 3;
+const TRIM_LIGHT_ABOVE: f32 = 0.3;
+const TRIM_LIGHT_BRIGHTNESS: f32 = 2.0;
+const TRIM_LIGHT_RANGE: f32 = 10.0;
+const TRIM_LIGHT_CONE: f32 = 1.3;
 const TRIM_OUTER_INSET: f32 = 0.12;
 const TRIM_INNER_INSET: f32 = 0.18;
 /// Piers stand at least this far apart, under decks at least this high, half this long along
@@ -191,6 +199,11 @@ pub fn structures(chunks: &mut Chunks, elevation: &Elevation, line: usize, point
                             [trim_color; 4],
                             MATERIAL_GLOW,
                         );
+                        if piece % TRIM_LIGHT_PIECES == 0 {
+                            let middle_trim = (trim_outer_start + trim_outer_end + trim_inner_start + trim_inner_end) * 0.25;
+                            let position = Vec3::new(middle_trim.x, (start_trim + end_trim) * 0.5 + TRIM_LIGHT_ABOVE, middle_trim.y);
+                            mesh.light(Light::aimed(position, Vec3::NEG_Y, trim_color, TRIM_LIGHT_BRIGHTNESS, TRIM_LIGHT_RANGE, TRIM_LIGHT_CONE).nearby());
+                        }
                     }
                     barriers.push(Barrier::beside_road(inner_start, inner_end, start_height, end_height));
                 }
@@ -308,6 +321,14 @@ const TUNNEL_PIECE_LENGTH: f32 = 6.0;
 const TUNNEL_LIGHT_BELOW_ROOF: f32 = 0.6;
 const TUNNEL_LIGHT_HEIGHT: f32 = 0.12;
 const TUNNEL_LIGHT_INSET: f32 = 0.05;
+/// The strip's light, one per piece and wall: from this far out from the strip (m), aimed down
+/// and this much across the road per metre down, this bright, reaching this far (m) in a cone
+/// of this half angle (radians).
+const TUNNEL_LAMP_OUT: f32 = 0.2;
+const TUNNEL_LAMP_LEAN: f32 = 0.5;
+const TUNNEL_LAMP_BRIGHTNESS: f32 = 2.0;
+const TUNNEL_LAMP_RANGE: f32 = 9.0;
+const TUNNEL_LAMP_CONE: f32 = 1.2;
 
 /// The walls and roof of a tunnel under raised lines (`line` being the one through it, of
 /// half width `half_width`), lit by strips of `light`.
@@ -363,6 +384,9 @@ pub fn tunnel(chunks: &mut Chunks, elevation: &Elevation, line: usize, points: &
                     [light; 4],
                     MATERIAL_GLOW,
                 );
+                let lamp = (light_start + light_end) * 0.5 - outwards * TUNNEL_LAMP_OUT;
+                let aim = Vec3::new(-outwards.x * TUNNEL_LAMP_LEAN, -1.0, -outwards.y * TUNNEL_LAMP_LEAN);
+                mesh.light(Light::aimed(Vec3::new(lamp.x, light_bottom, lamp.y), aim, light, TUNNEL_LAMP_BRIGHTNESS, TUNNEL_LAMP_RANGE, TUNNEL_LAMP_CONE).nearby());
             }
             let (left_start, left_end) = (piece_start - across * wall_offset, piece_end - across * wall_offset);
             let (right_end, right_start) = (piece_end + across * wall_offset, piece_start + across * wall_offset);

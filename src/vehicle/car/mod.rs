@@ -2,18 +2,21 @@
 //! without a `Flight` state; this module holds what only they have.
 //!
 //! - `driving`: arcade driving physics
+//! - `lights`: the headlights and the underglow lighting the scene near the camera
 //! - `models`: meshes (bodies, headlight beams, underglow)
 //! - `traffic`: AI traffic following the road graph
 //! - `wading`: driving into the water, and drowning the engine
 //! - `tests`: driving and traffic on a small world without the GPU (`World::for_tests`)
 
 mod driving;
+mod lights;
 mod models;
 #[cfg(test)]
 mod tests;
 mod traffic;
 mod wading;
 
+pub use lights::car_lights;
 pub use models::{build_glow, build_model};
 pub use traffic::{random_kind, TrafficState};
 

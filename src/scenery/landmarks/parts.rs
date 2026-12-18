@@ -1,6 +1,6 @@
 //! Parts the landmarks are built from: gable roofs, clocks, helms and crosses.
 
-use crate::render::{shade, to_3d, MeshBuilder, MATERIAL_ADDITIVE, MATERIAL_GLOW, MATERIAL_PLAIN, PLAIN_UV};
+use crate::render::{shade, to_3d, Light, MeshBuilder, MATERIAL_ADDITIVE, MATERIAL_GLOW, MATERIAL_PLAIN, PLAIN_UV};
 use crate::scenery::shapes::{oriented_box, upward_normal, Frame};
 use macroquad::math::{Vec2, Vec3};
 use std::f32::consts::TAU;
@@ -74,6 +74,15 @@ const HOUR_HAND_WIDTH: f32 = 0.06;
 const CLOCK_GLOW_OFFSET: f32 = 0.25;
 const CLOCK_GLOW_SIZE: f32 = 2.2;
 const CLOCK_GLOW_COLOR: [u8; 3] = [90, 80, 60];
+/// The face's light on the wall round it and below it: from this many radii out in front of it,
+/// aimed back at the wall and this much down per metre back, this bright, reaching this many radii
+/// (plus this far, m) in a cone of this half angle (radians).
+const CLOCK_LIGHT_OUT: f32 = 1.5;
+const CLOCK_LIGHT_DIP: f32 = 0.6;
+const CLOCK_LIGHT_BRIGHTNESS: f32 = 1.2;
+const CLOCK_LIGHT_RADII: f32 = 5.0;
+const CLOCK_LIGHT_RANGE: f32 = 3.0;
+const CLOCK_LIGHT_CONE: f32 = 1.1;
 
 /// A glowing clock face of `radius` with hands, at `centre` on a wall facing `normal` (unit,
 /// horizontal).
@@ -86,6 +95,8 @@ pub(super) fn clock(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, centre: Vec3
     mesh.beam(hub, hub + Vec3::Y * radius * MINUTE_HAND_LENGTH, radius * MINUTE_HAND_WIDTH, CLOCK_HANDS_COLOR);
     mesh.beam(hub, hub + side * radius * HOUR_HAND_LENGTH, radius * HOUR_HAND_WIDTH, CLOCK_HANDS_COLOR);
     glow.glow_fan(centre + normal * CLOCK_GLOW_OFFSET, side * radius * CLOCK_GLOW_SIZE, Vec3::Y * radius * CLOCK_GLOW_SIZE, CLOCK_GLOW_COLOR, MATERIAL_ADDITIVE);
+    let aim = -normal + Vec3::NEG_Y * CLOCK_LIGHT_DIP;
+    glow.light(Light::aimed(centre + normal * (radius * CLOCK_LIGHT_OUT), aim, CLOCK_FACE_COLOR, CLOCK_LIGHT_BRIGHTNESS, radius * CLOCK_LIGHT_RADII + CLOCK_LIGHT_RANGE, CLOCK_LIGHT_CONE).nearby());
 }
 
 /// A solid of revolution (an onion helm, a dome) through the (height, radius) points of `profile`.

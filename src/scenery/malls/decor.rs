@@ -6,8 +6,8 @@ use super::layout::{Cell, Layout};
 use super::plan::{Color, DecorKind};
 use super::{floor_of, Collisions, BARRIER_BELOW, ROOF, STOREY_HEIGHT};
 use crate::geometry::hash01;
-use crate::render::{shade, to_3d, MeshBuilder, MATERIAL_ADDITIVE};
-use crate::scenery::shapes::glow_beam;
+use crate::render::{shade, to_3d, Light, MeshBuilder, MATERIAL_ADDITIVE};
+use crate::scenery::shapes::neon_beam;
 use crate::world::indoor::Ramp;
 use crate::world::perp;
 use macroquad::math::{Vec2, Vec3};
@@ -49,6 +49,11 @@ const ORB_COLORS: [Color; 3] = [[255, 180, 220], [170, 255, 230], [210, 190, 255
 /// The halo round an orb, as wide as this many times the orb, at this share of its colour.
 const ORB_HALO_SCALE: f32 = 3.5;
 const ORB_HALO_DIVISOR: u8 = 4;
+/// An orb's light, shining down on the floor under it from just below it: its colour times this
+/// bright, reaching this far below it (m), in a cone of this half angle (radians).
+const ORB_LIGHT_BRIGHTNESS: f32 = 1.6;
+const ORB_LIGHT_REACH: f32 = 12.0;
+const ORB_LIGHT_CONE: f32 = 1.3;
 
 /// Where each escalator starts and ends, which way it climbs, and its conveyor's speed.
 struct Flight {
@@ -176,7 +181,7 @@ fn escalator(layout: &Layout, mesh: &mut MeshBuilder, glow: &mut MeshBuilder, co
         glow.quad_with_corner_colors([point(0.0, rail), point(ESCALATOR_RUN, rail), point(ESCALATOR_RUN, rail) + up, point(0.0, rail) + up], [GLASS_SHEEN, GLASS_SHEEN, [0; 3], [0; 3]], MATERIAL_ADDITIVE);
         mesh.beam(point(0.0, rail) + up, point(ESCALATOR_RUN, rail) + up, HANDRAIL_HALF_WIDTH, HANDRAIL_COLOR);
         let neon = Vec3::Y * SKIRT_NEON_HEIGHT;
-        glow_beam(mesh, point(0.0, inner) + neon, point(ESCALATOR_RUN, inner) + neon, SKIRT_NEON_HALF_WIDTH, layout.plan.look.neon);
+        neon_beam(mesh, point(0.0, inner) + neon, point(ESCALATOR_RUN, inner) + neon, SKIRT_NEON_HALF_WIDTH, layout.plan.look.neon, true);
         // the walls along its sides
         let (side_start, side_end) = (foot + side * outer, top + side * outer);
         collisions.barrier(side_start, side_end, -BARRIER_BELOW, STOREY_HEIGHT + ESCALATOR_RAIL_HEIGHT);
@@ -218,6 +223,7 @@ fn orbs(layout: &Layout, mesh: &mut MeshBuilder, glow: &mut MeshBuilder) {
             let dim = color.map(|channel| channel / ORB_HALO_DIVISOR);
             glow.glow_fan(to_3d(middle, height), Vec3::X * halo, Vec3::Y * halo, dim, MATERIAL_ADDITIVE);
             glow.glow_fan(to_3d(middle, height), Vec3::Z * halo, Vec3::Y * halo, dim, MATERIAL_ADDITIVE);
+            glow.light(Light::downward(to_3d(middle, height - ORB_RADIUS * 1.5), color, ORB_LIGHT_BRIGHTNESS, height + ORB_LIGHT_REACH, ORB_LIGHT_CONE).inside());
         }
     }
 }

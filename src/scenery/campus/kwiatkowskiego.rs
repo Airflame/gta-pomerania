@@ -1,7 +1,7 @@
 //! The Kwiatkowskiego 6E campus: the slab A, wing B (with its low part) and the annex E.
 
 use super::parts::*;
-use crate::render::{shade, to_3d, Facade, MeshBuilder, MATERIAL_ADDITIVE, MATERIAL_PLAIN};
+use crate::render::{shade, to_3d, Facade, Light, MeshBuilder, MATERIAL_PLAIN, MATERIAL_POOL};
 use crate::scenery::buildings::out_normal;
 use crate::scenery::lettering::sign_band;
 use crate::scenery::shapes::{oriented_box, Frame};
@@ -144,6 +144,12 @@ const ENTRANCE_LIGHT_HEIGHT: f32 = 0.3;
 const ENTRANCE_LIGHT_HALF_WIDTH: f32 = 4.0;
 const ENTRANCE_LIGHT_DEPTH: f32 = 3.5;
 const ENTRANCE_LIGHT_COLOR: [u8; 3] = [70, 80, 110];
+/// The lamp under the lintel lighting the steps: this far below the lintel (m), in the pool's
+/// hue times this bright, reaching this far (m) in a cone of this half angle (radians).
+const ENTRANCE_LAMP_BELOW_LINTEL: f32 = 0.3;
+const ENTRANCE_LAMP_BRIGHTNESS: f32 = 2.5;
+const ENTRANCE_LAMP_RANGE: f32 = 14.0;
+const ENTRANCE_LAMP_CONE: f32 = 1.1;
 
 /// E: the 2-storey annex with an orange band and the entrance portico with a blue glass canopy.
 pub(super) fn annex(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, outer: &[Vec2]) {
@@ -209,6 +215,9 @@ pub(super) fn annex(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, outer: &[Vec
         along_3d * ENTRANCE_LIGHT_HALF_WIDTH,
         normal_3d * ENTRANCE_LIGHT_DEPTH,
         ENTRANCE_LIGHT_COLOR,
-        MATERIAL_ADDITIVE,
+        MATERIAL_POOL,
     );
+    let lamp = to_3d(portico, PORTICO_LINTEL_BOTTOM - ENTRANCE_LAMP_BELOW_LINTEL);
+    let aim = to_3d(portico + normal * ENTRANCE_LIGHT_OUT, ENTRANCE_LIGHT_HEIGHT) - lamp;
+    glow.light(Light::aimed(lamp, aim, ENTRANCE_LIGHT_COLOR, ENTRANCE_LAMP_BRIGHTNESS, ENTRANCE_LAMP_RANGE, ENTRANCE_LAMP_CONE));
 }

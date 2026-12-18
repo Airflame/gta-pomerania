@@ -1,0 +1,89 @@
+//! The shadow pass: everything opaque near the camera, drawn into the key light's shadow cascades
+//! and the lights' shadow maps before the scene (see `render::shadows`).
+
+use super::person::PLAYER_LOOK;
+use super::Game;
+use crate::render::{Light, SUN_CASCADE_COUNT, SUN_SHADOW_DISTANCE};
+use macroquad::prelude::*;
+
+/// A vehicle reaches at most this far from its middle (half a bus, or half a wingspan), m; and
+/// this high above its wheels.
+pub(super) const VEHICLE_REACH: f32 = 8.0;
+pub(super) const VEHICLE_HEIGHT: f32 = 5.0;
+/// The trains cast shadows up to this far beyond the shadows' reach (a long train's middle may lie
+/// outside it while its end lies inside), m.
+const TRAIN_MARGIN: f32 = 100.0;
+/// A train's car reaches at most this far from its middle, m.
+const TRAIN_CAR_REACH: f32 = 15.0;
+
+impl Game {
+    /// Draws the key light's shadow maps for a camera at `eye` looking at `target`, with a
+    /// vertical field of view `field_of_view` (radians) and the width:height `aspect`.
+    pub(super) fn draw_sun_shadows(&mut self, eye: Vec3, target: Vec3, field_of_view: f32, aspect: f32) {
+        if !self.renderer.begin_sun_shadows(eye, target, field_of_view, aspect) {
+            return;
+        }
+        for cascade in 0..SUN_CASCADE_COUNT {
+            self.renderer.begin_cascade(cascade);
+            self.draw_sun_casters();
+        }
+        self.renderer.end_shadows();
+    }
+
+    /// Everything that casts a shadow, for the cascade being drawn: the ground (not the layers
+    /// draped over it), the world's opaque chunks, the vehicles, the trains and the player on foot.
+    fn draw_sun_casters(&self) {
+        let renderer = &self.renderer;
+        let camera = Vec2::new(renderer.camera_position.x, renderer.camera_position.z);
+        renderer.set_ground_casts(true);
+        for ground in self.world.streaming.ground() {
+            if renderer.is_visible(ground.min, ground.max) {
+                renderer.draw(ground, Mat4::IDENTITY, [1.0; 3]);
+            }
+        }
+        renderer.set_ground_casts(false);
+        for chunk in self.world.streaming.opaque() {
+            if renderer.is_visible(chunk.min, chunk.max) {
+                renderer.draw(chunk, Mat4::IDENTITY, [1.0; 3]);
+            }
+        }
+        for vehicle in &self.vehicles {
+            let low = Vec3::new(vehicle.position.x - VEHICLE_REACH, vehicle.y, vehicle.position.y - VEHICLE_REACH);
+            let high = Vec3::new(vehicle.position.x + VEHICLE_REACH, vehicle.y + VEHICLE_HEIGHT, vehicle.position.y + VEHICLE_REACH);
+            if renderer.is_visible(low, high) {
+                self.draw_vehicle(vehicle);
+            }
+        }
+        self.trains.draw_opaque(renderer, &self.world, camera, SUN_SHADOW_DISTANCE + TRAIN_MARGIN);
+        if let Some(person) = &self.on_foot {
+            self.person_model.draw(renderer, &person.pose(self.camera.pitch), &PLAYER_LOOK);
+        }
+    }
+
+    /// Everything that casts a shadow within the reach of `light`, for its shadow map: the
+    /// world's opaque chunks, the vehicles (but the one it belongs to), the trains and the player
+    /// on foot.
+    pub(super) fn draw_light_casters(&self, light: &Light) {
+        let renderer = &self.renderer;
+        let plan = Vec2::new(light.position.x, light.position.z);
+        for chunk in self.world.streaming.opaque_near(plan, light.range) {
+            if renderer.is_visible(chunk.min, chunk.max) {
+                renderer.draw(chunk, Mat4::IDENTITY, [1.0; 3]);
+            }
+        }
+        let near = light.range + VEHICLE_REACH;
+        for (_, vehicle) in self.vehicles.iter().enumerate().filter(|(index, vehicle)| Some(*index) != light.owner && vehicle.position.distance(plan) < near) {
+            let low = Vec3::new(vehicle.position.x - VEHICLE_REACH, vehicle.y, vehicle.position.y - VEHICLE_REACH);
+            let high = Vec3::new(vehicle.position.x + VEHICLE_REACH, vehicle.y + VEHICLE_HEIGHT, vehicle.position.y + VEHICLE_REACH);
+            if renderer.is_visible(low, high) {
+                self.draw_vehicle(vehicle);
+            }
+        }
+        self.trains.draw_opaque(renderer, &self.world, plan, light.range + TRAIN_CAR_REACH);
+        if let Some(person) = &self.on_foot
+            && person.position.distance(plan) < light.range + VEHICLE_REACH
+        {
+            self.person_model.draw(renderer, &person.pose(self.camera.pitch), &PLAYER_LOOK);
+        }
+    }
+}

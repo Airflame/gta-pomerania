@@ -3,8 +3,8 @@
 //! built standing at height 0 (the caller lifts it to its floor).
 
 use super::plan::Color;
-use crate::render::{shade, to_3d, MeshBuilder, MATERIAL_ADDITIVE, MATERIAL_GLOW, MATERIAL_PLAIN};
-use crate::scenery::shapes::{flat_disc, from_angle, glow_beam, oriented_box};
+use crate::render::{shade, to_3d, Light, MeshBuilder, MATERIAL_GLOW, MATERIAL_PLAIN, MATERIAL_POOL};
+use crate::scenery::shapes::{flat_disc, from_angle, glow_beam, neon_beam, oriented_box};
 use crate::world::perp;
 use macroquad::math::{Vec2, Vec3};
 use std::f32::consts::TAU;
@@ -98,6 +98,13 @@ const JET_HALF_WIDTH: f32 = 0.05;
 const JET_COLOR: Color = [220, 250, 255];
 /// The glow over the water: this share (1 / n) of the neon colour.
 const WATER_GLOW_DIVISOR: u8 = 3;
+/// The fountain's light, shining down from over the top of its jet: in the neon's hue times this
+/// bright, from this far over the jet, reaching this far (m) in a cone of this half angle
+/// (radians).
+const FOUNTAIN_LIGHT_BRIGHTNESS: f32 = 1.5;
+const FOUNTAIN_LIGHT_ABOVE_JET: f32 = 0.3;
+const FOUNTAIN_LIGHT_RANGE: f32 = 7.0;
+const FOUNTAIN_LIGHT_CONE: f32 = 1.2;
 
 /// A round fountain with a bowl on a column, glowing water, and light over it in `neon`.
 pub(super) fn fountain(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, point: Vec2, radius: f32, neon: Color) {
@@ -112,7 +119,9 @@ pub(super) fn fountain(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, point: Ve
     flat_disc(mesh, point, bowl * BOWL_WATER_SHARE, BOWL_HEIGHT - BOWL_WATER_DEPTH, BOWL_SIDES as u32, WATER_COLOR, MATERIAL_GLOW);
     glow_beam(mesh, to_3d(point, BOWL_HEIGHT), to_3d(point, BOWL_HEIGHT + JET_HEIGHT), JET_HALF_WIDTH, JET_COLOR);
     let halo = neon.map(|channel| channel / WATER_GLOW_DIVISOR);
-    glow.glow_fan(to_3d(point, BASIN_RIM_HEIGHT), Vec3::X * radius, Vec3::Z * radius, halo, MATERIAL_ADDITIVE);
+    glow.glow_fan(to_3d(point, BASIN_RIM_HEIGHT), Vec3::X * radius, Vec3::Z * radius, halo, MATERIAL_POOL);
+    let light = to_3d(point, BOWL_HEIGHT + JET_HEIGHT + FOUNTAIN_LIGHT_ABOVE_JET);
+    glow.light(Light::aimed(light, Vec3::NEG_Y, neon, FOUNTAIN_LIGHT_BRIGHTNESS, FOUNTAIN_LIGHT_RANGE, FOUNTAIN_LIGHT_CONE).inside());
 }
 
 /// Busts: a plinth this big (half) and high, a fluted column this tall and thick (radius),
@@ -142,6 +151,13 @@ const FACE_GLOW_OFFSET: f32 = 0.3;
 const FACE_GLOW_HEIGHT: f32 = 0.6;
 const FACE_GLOW_HALF_WIDTH: f32 = 0.9;
 const FACE_GLOW_HALF_HEIGHT: f32 = 1.1;
+/// The pink uplight on a bust: on the floor this far in front of the plinth (m), aimed at the
+/// face, in the neon's hue times this bright, reaching this far (m) in a cone of this half angle
+/// (radians).
+const BUST_LIGHT_OUT: f32 = 1.2;
+const BUST_LIGHT_BRIGHTNESS: f32 = 1.5;
+const BUST_LIGHT_RANGE: f32 = 6.0;
+const BUST_LIGHT_CONE: f32 = 0.6;
 
 /// A classical marble bust on a fluted column, lit pink from below; `neon` rings its plinth.
 pub(super) fn bust(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, point: Vec2, axis: Vec2, neon: Color) {
@@ -161,12 +177,14 @@ pub(super) fn bust(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, point: Vec2, 
     let ring = BUST_PLINTH_HALF_SIZE + PLINTH_NEON_GAP;
     let corner = |along: f32, side: f32| to_3d(point + axis * (along * ring) + perp(axis) * (side * ring), PLINTH_NEON_HEIGHT);
     for (start, end) in [((-1.0, -1.0), (1.0, -1.0)), ((1.0, -1.0), (1.0, 1.0)), ((1.0, 1.0), (-1.0, 1.0)), ((-1.0, 1.0), (-1.0, -1.0))] {
-        glow_beam(mesh, corner(start.0, start.1), corner(end.0, end.1), PLINTH_NEON_HALF_WIDTH, neon);
+        neon_beam(mesh, corner(start.0, start.1), corner(end.0, end.1), PLINTH_NEON_HALF_WIDTH, neon, true);
     }
     let pink = neon.map(|channel| channel / BUST_LIGHT_DIVISOR);
-    glow.glow_fan(to_3d(point, BUST_POOL_LIFT), Vec3::X * BUST_POOL_RADIUS, Vec3::Z * BUST_POOL_RADIUS, pink, MATERIAL_ADDITIVE);
+    glow.glow_fan(to_3d(point, BUST_POOL_LIFT), Vec3::X * BUST_POOL_RADIUS, Vec3::Z * BUST_POOL_RADIUS, pink, MATERIAL_POOL);
     let side = perp(axis);
-    glow.glow_fan(to_3d(point + axis * FACE_GLOW_OFFSET, capital + FACE_GLOW_HEIGHT), Vec3::new(side.x, 0.0, side.y) * FACE_GLOW_HALF_WIDTH, Vec3::Y * FACE_GLOW_HALF_HEIGHT, pink, MATERIAL_ADDITIVE);
+    glow.glow_fan(to_3d(point + axis * FACE_GLOW_OFFSET, capital + FACE_GLOW_HEIGHT), Vec3::new(side.x, 0.0, side.y) * FACE_GLOW_HALF_WIDTH, Vec3::Y * FACE_GLOW_HALF_HEIGHT, pink, MATERIAL_POOL);
+    let lamp = to_3d(point + axis * (BUST_PLINTH_HALF_SIZE + BUST_LIGHT_OUT), PLINTH_NEON_HEIGHT);
+    glow.light(Light::aimed(lamp, to_3d(point, capital + FACE_GLOW_HEIGHT) - lamp, neon, BUST_LIGHT_BRIGHTNESS, BUST_LIGHT_RANGE, BUST_LIGHT_CONE).inside());
 }
 
 /// Benches: half as long and deep as this, a seat this high and thick, on legs this far in from

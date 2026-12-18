@@ -1,7 +1,7 @@
 //! The station building put up where a station has none mapped: two storeys of red brick under
 //! a flat roof, with the station's name over the platform side and a lit entrance.
 
-use crate::render::{to_3d, Facade, MeshBuilder, MATERIAL_ADDITIVE};
+use crate::render::{to_3d, Facade, Light, MeshBuilder, MATERIAL_POOL};
 use crate::scenery::lettering::sign_band;
 use crate::scenery::shapes::{oriented_box, oriented_box_walls};
 use crate::world::railway::{Station, StationBuilding, STATION_BUILDING_HALF_LENGTH, STATION_BUILDING_HALF_WIDTH};
@@ -24,6 +24,12 @@ const DOOR_HALF_WIDTH: f32 = 1.0;
 const DOOR_HEIGHT: f32 = 2.6;
 const DOOR_LIGHT: [u8; 3] = [255, 214, 150];
 const DOOR_GLOW: [u8; 3] = [120, 90, 50];
+/// The light out of the door onto the platform side: aimed down by this much (per unit out), in
+/// its hue times this bright, reaching this far (m) in a cone of this half angle (radians).
+const DOOR_LIGHT_DIP: f32 = 0.5;
+const DOOR_LIGHT_BRIGHTNESS: f32 = 1.5;
+const DOOR_LIGHT_RANGE: f32 = 8.0;
+const DOOR_LIGHT_CONE: f32 = 1.1;
 const DOOR_GLOW_RADIUS: f32 = 2.5;
 /// The door's face stands this far off the wall, m.
 const DOOR_OFFSET: f32 = 0.05;
@@ -60,7 +66,9 @@ pub(super) fn build(chunks: &mut Chunks, building: &StationBuilding, station: &S
     mesh.quad([to_3d(door - half_width, 0.0), to_3d(door + half_width, 0.0), to_3d(door + half_width, DOOR_HEIGHT), to_3d(door - half_width, DOOR_HEIGHT)], DOOR_LIGHT);
     mesh.mark_self_lit(first, DOOR_LIGHT);
     let out = Vec3::new(towards_platform.x, 0.0, towards_platform.y);
-    glow.glow_fan(to_3d(door, DOOR_HEIGHT * 0.5) + out * DOOR_OFFSET, Vec3::new(along.x, 0.0, along.y) * DOOR_GLOW_RADIUS, Vec3::Y * DOOR_GLOW_RADIUS, DOOR_GLOW, MATERIAL_ADDITIVE);
+    glow.glow_fan(to_3d(door, DOOR_HEIGHT * 0.5) + out * DOOR_OFFSET, Vec3::new(along.x, 0.0, along.y) * DOOR_GLOW_RADIUS, Vec3::Y * DOOR_GLOW_RADIUS, DOOR_GLOW, MATERIAL_POOL);
+    let aim = Vec3::new(towards_platform.x, -DOOR_LIGHT_DIP, towards_platform.y);
+    glow.light(Light::aimed(to_3d(door, DOOR_HEIGHT) + out * DOOR_OFFSET, aim, DOOR_GLOW, DOOR_LIGHT_BRIGHTNESS, DOOR_LIGHT_RANGE, DOOR_LIGHT_CONE));
     chunks.on_ground(centre).append(&mesh);
     chunks.glow_on_ground(centre).append(&glow);
 }

@@ -5,7 +5,7 @@ use super::elevation::Profile;
 use super::polyline::{perp, polyline_length, position_at, PolylinePosition};
 use super::style::scale_color;
 use crate::geometry;
-use crate::render::{to_3d, MATERIAL_ADDITIVE};
+use crate::render::{to_3d, Light, MATERIAL_ADDITIVE, MATERIAL_POOL};
 use crate::scenery::mielno;
 use macroquad::math::{Vec2, Vec3};
 
@@ -38,6 +38,12 @@ const POOL_WIDTH_MARGIN: f32 = 0.8;
 const POOL_MAX_HALF_WIDTH: f32 = 7.0;
 const POOL_BRIGHTNESS: f32 = 0.42;
 const POOL_LIFT: f32 = 0.07;
+/// The light of a lamp: its colour times this, reaching this far (m), in a cone of this half
+/// angle (radians), from this far under the bottom of its head (m).
+const LIGHT_BRIGHTNESS: f32 = 5.0;
+const LIGHT_RANGE: f32 = 26.0;
+const LIGHT_CONE: f32 = 1.15;
+const LIGHT_BELOW_HEAD: f32 = 0.05;
 /// Lamps stop this far before the end of the road, m.
 const END_MARGIN: f32 = 3.0;
 /// Roads shorter than this share of the spacing get no lamps.
@@ -89,6 +95,8 @@ pub(super) fn street_lamps(chunks: &mut Chunks, points: &[Vec2], profile: &Profi
             let head_half_size = Vec3::new(HEAD_HALF_SIZE, 0.0, HEAD_HALF_SIZE);
             mesh.glow_box(to_3d(head, POLE_HEIGHT - HEAD_BOTTOM_BELOW_TOP) - head_half_size, to_3d(head, POLE_HEIGHT - HEAD_TOP_BELOW_TOP) + head_half_size, color);
         }
+        let light_height = foot_height + POLE_HEIGHT - HEAD_BOTTOM_BELOW_TOP - LIGHT_BELOW_HEAD;
+        chunks.light(Light::downward(to_3d(head, light_height), color, LIGHT_BRIGHTNESS, LIGHT_RANGE, LIGHT_CONE));
         let glow = chunks.glow_lifted(head, foot_height);
         let halo_centre = to_3d(head, POLE_HEIGHT - HALO_BELOW_TOP);
         let halo_color = scale_color(color, HALO_BRIGHTNESS);
@@ -113,7 +121,7 @@ pub(super) fn street_lamps(chunks: &mut Chunks, points: &[Vec2], profile: &Profi
             outwards.y * pool_half_width,
         );
         let glow = chunks.glow_lifted(pool, pool_height);
-        glow.glow_fan(to_3d(pool, lift + POOL_LIFT), along, across, scale_color(color, POOL_BRIGHTNESS), MATERIAL_ADDITIVE);
+        glow.glow_fan(to_3d(pool, lift + POOL_LIFT), along, across, scale_color(color, POOL_BRIGHTNESS), MATERIAL_POOL);
         distance += spacing;
         lamp_index += 1;
     }

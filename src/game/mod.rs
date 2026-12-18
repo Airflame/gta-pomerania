@@ -12,15 +12,19 @@
 //! - `teleport`: the landmarks to jump to
 //! - `camera`: the chase, far, hood and top cameras (kept above the ground and the waves)
 //! - `scene`: drawing the 3D world
+//! - `lights`: the lamps and the vehicles' lights near the camera
+//! - `shadows`: drawing the shadow maps
 //! - `overlay`: drawing the HUD, the full-screen map and the help
 
 mod camera;
 mod controls;
+mod lights;
 mod on_foot;
 mod overlay;
 mod person;
 mod pointer;
 mod scene;
+mod shadows;
 mod teleport;
 mod traffic;
 mod trains;

@@ -1,9 +1,10 @@
 // The water: lakes, rivers and the sea, blended over their beds after the opaque scene
 // (premultiplied alpha). Clear and turquoise over the shallows, deep blue far out, the sky
-// mirrored more at grazing angles, the sun and the moon glittering on the waves, foam where the
-// sea's waves break and on the crests in a strong wind, raindrops ringing the surface, and ice
-// on the lakes in a hard frost. `sky_common.glsl`, `surface_common.glsl` and `waves.glsl` are
-// put in front of it.
+// mirrored more at grazing angles, the sun and the moon glittering on the waves (but in the
+// shadows), the lamps near the camera glinting, foam where the sea's waves break and on the
+// crests in a strong wind, raindrops ringing the surface, and ice on the lakes in a hard frost.
+// `sky_common.glsl`, `surface_common.glsl`, `waves.glsl`, `shadows.glsl` and `lights.glsl` are put
+// in front of it.
 
 varying highp vec3 v_world;
 varying highp vec2 v_plan;
@@ -79,6 +80,12 @@ const float WHITECAP_SHARPNESS_START = 0.8;
 const float WHITECAP_SHARPNESS_FULL = 0.5;
 const float LAKE_SHORE_FOAM_DEPTH = 0.3;
 const float LAKE_SHORE_FOAM = 0.45;
+// In the key light's shadow the water's body is darker by up to this share.
+const float WATER_SHADOW = 0.4;
+// The lamps light the water's body this much (it scatters little), and glint off its surface
+// this strongly.
+const float WATER_LAMPLIGHT = 0.15;
+const float WATER_GLINT = 1.5;
 
 // Foam in drifting streaks and blobs, covering `coverage` (0..1) of the surface; it thins to its
 // mean coverage where a pixel (`footprint` wide, m) covers many blobs.
@@ -153,6 +160,15 @@ void main() {
     vec3 glitter = sun_light * (SUN_GLINT * pow(sun_alignment, SUN_GLINT_SHARPNESS) + SUN_SHEEN * pow(sun_alignment, SUN_SHEEN_SHARPNESS));
     glitter += MOONLIGHT * MOON_GLINT * pow(max(dot(reflected, moon.xyz), 0.0), MOON_GLINT_SHARPNESS) * light_levels.w;
     glitter *= clear_sky;
+    // the key light's shadows (on the still surface)
+    float key_lit = 1.0;
+    vec3 lamp_glint = vec3(0.0);
+    vec3 lamplight = vec3(0.0);
+#ifdef HAS_DERIVATIVES
+    if (key_light.y > 0.0) key_lit = key_light_reaching(to_fragment, vec3(0.0, 1.0, 0.0), key_light.y, view_distance);
+    if (lights.x > 0.0) lamplight = lights_reaching(to_fragment, normal, view_direction, WATER_GLINT, daylight, lamp_glint);
+#endif
+    glitter *= key_lit;
 
     // the water itself: turquoise over the shallows, deep blue far out; the crests let light through
     float shallow = 1.0 - smoothstep(SHALLOW_BELOW, DEEP_BELOW, depth);
@@ -160,6 +176,8 @@ void main() {
     vec3 shallow_color = is_sea ? mix(SEA_SHALLOW_NIGHT, SEA_SHALLOW, daylight) : mix(LAKE_SHALLOW_NIGHT, LAKE_SHALLOW, daylight);
     float crest = has_waves ? clamp(v_lift / max(sea_state.y * wave_scale, 0.05), 0.0, 1.0) : 0.0;
     vec3 body = color_grade(mix(deep_color, shallow_color, shallow) + CREST_GLOW * crest * crest * daylight);
+    body *= 1.0 - WATER_SHADOW * key_light.w * (1.0 - key_lit);
+    body += lamplight * WATER_LAMPLIGHT;
     // how much of the bed it hides, seen at this angle through this much of it
     float seen_depth = (is_sea ? depth : max(depth, LAKE_MIN_DEPTH)) + water_kind.w;
     float body_alpha = 1.0 - exp(-(is_sea ? SEA_EXTINCTION : LAKE_EXTINCTION) * seen_depth / max(-view_direction.y, MIN_VIEW_SINE));
@@ -181,7 +199,7 @@ void main() {
 
     // premultiplied: what the water scatters, the mirrored sky and the glitter, over the bed it
     // lets through
-    vec3 color = body * body_alpha * (1.0 - fresnel) + reflection * fresnel + glitter;
+    vec3 color = body * body_alpha * (1.0 - fresnel) + reflection * fresnel + glitter + lamp_glint;
     float alpha = 1.0 - (1.0 - body_alpha) * (1.0 - fresnel);
     color = mix(color, foam_color, foam);
     alpha = mix(alpha, 1.0, foam);

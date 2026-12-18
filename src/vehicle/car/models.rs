@@ -2,11 +2,11 @@
 //! lights: headlight beams, tail-light glow on the road and underglow.
 
 use super::{BUS_ROOF, VAN_ROOF};
-use crate::render::{GpuMesh, MeshBuilder, Renderer, MATERIAL_ADDITIVE, MATERIAL_ADDITIVE_TINT};
+use crate::render::{GpuMesh, MeshBuilder, Renderer, MATERIAL_ADDITIVE, MATERIAL_POOL, MATERIAL_POOL_TINT};
 use crate::vehicle::{VehicleKind, GLASS, PAINTABLE, TRIM, TYRE};
 use macroquad::math::Vec3;
 
-const BUS_DESTINATION_SIGN: [u8; 3] = [255, 150, 60];
+pub(super) const BUS_DESTINATION_SIGN: [u8; 3] = [255, 150, 60];
 const HEADLIGHT: [u8; 3] = [255, 248, 220];
 const TAIL_LIGHT: [u8; 3] = [255, 30, 70];
 
@@ -143,7 +143,8 @@ const TAIL_LIGHT_POOL: [u8; 3] = [90, 8, 24];
 const UNDERGLOW: [u8; 3] = [200, 200, 200];
 
 /// Additive light around a vehicle: headlight beams, tail-light glow on the road and
-/// underglow (the underglow is multiplied by the per-draw tint, black = off).
+/// underglow (the underglow is multiplied by the per-draw tint, black = off). Near the camera the
+/// lights themselves (see `lights`) take over from the beams and the underglow.
 pub fn build_glow(kind: VehicleKind, renderer: &Renderer) -> GpuMesh {
     /// The beams start just inside the car's width and spread this much past it at their end.
     const BEAM_START_INSET: f32 = 0.2;
@@ -169,26 +170,26 @@ pub fn build_glow(kind: VehicleKind, renderer: &Renderer) -> GpuMesh {
     mesh.quad_with_corner_colors(
         [Vec3::new(half_length, y, -near_width), Vec3::new(half_length, y, 0.0), Vec3::new(far, y, 0.0), Vec3::new(far, y, -far_width)],
         [BEAM_EDGE, BEAM_CENTRE, DARK, DARK],
-        MATERIAL_ADDITIVE,
+        MATERIAL_POOL,
     );
     mesh.quad_with_corner_colors(
         [Vec3::new(half_length, y, 0.0), Vec3::new(half_length, y, near_width), Vec3::new(far, y, far_width), Vec3::new(far, y, 0.0)],
         [BEAM_CENTRE, BEAM_EDGE, DARK, DARK],
-        MATERIAL_ADDITIVE,
+        MATERIAL_POOL,
     );
     for side in [-1.0f32, 1.0] {
         let z = side * (half_width - LAMP_INSET);
         mesh.glow_fan(Vec3::new(half_length + 0.1, LAMP_HEIGHT, z), Vec3::Z * 0.35, Vec3::Y * 0.25, HEADLIGHT_HALO, MATERIAL_ADDITIVE);
         mesh.glow_fan(Vec3::new(-half_length - 0.08, LAMP_HEIGHT, z), Vec3::Z * 0.32, Vec3::Y * 0.22, TAIL_LIGHT_HALO, MATERIAL_ADDITIVE);
     }
-    mesh.glow_fan(Vec3::new(-half_length - TAIL_POOL_BEHIND, y, 0.0), Vec3::X * TAIL_POOL_LENGTH, Vec3::Z * (half_width + TAIL_POOL_SPREAD), TAIL_LIGHT_POOL, MATERIAL_ADDITIVE);
+    mesh.glow_fan(Vec3::new(-half_length - TAIL_POOL_BEHIND, y, 0.0), Vec3::X * TAIL_POOL_LENGTH, Vec3::Z * (half_width + TAIL_POOL_SPREAD), TAIL_LIGHT_POOL, MATERIAL_POOL);
     // underglow
     mesh.glow_fan(
         Vec3::new(0.0, y, 0.0),
         Vec3::X * (half_length + UNDERGLOW_LENGTH_REACH),
         Vec3::Z * (half_width + UNDERGLOW_WIDTH_REACH),
         UNDERGLOW,
-        MATERIAL_ADDITIVE_TINT,
+        MATERIAL_POOL_TINT,
     );
     renderer.upload(&mesh).unwrap()
 }

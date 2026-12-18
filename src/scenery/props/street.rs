@@ -1,7 +1,7 @@
 //! Street furniture: traffic lights, bus shelters and benches.
 
 use super::{METAL, WOOD};
-use crate::render::{shade, to_3d, MeshBuilder, MATERIAL_ADDITIVE, MATERIAL_GLOW};
+use crate::render::{shade, to_3d, Light, MeshBuilder, MATERIAL_ADDITIVE, MATERIAL_GLOW, MATERIAL_POOL};
 use crate::world::{divide_color, perp};
 use macroquad::math::{Vec2, Vec3};
 
@@ -38,6 +38,12 @@ const ROAD_GLOW_HEIGHT: f32 = 0.45;
 const ROAD_GLOW_HALF_LENGTH: f32 = 5.0;
 const ROAD_GLOW_HALF_WIDTH: f32 = 3.0;
 const ROAD_GLOW_DIVISOR: u8 = 8;
+/// The lit signal's light on the road: aimed down by this much (per unit out), in its colour
+/// times this bright, reaching this far (m) in a cone of this half angle (radians).
+const SIGNAL_LIGHT_DIP: f32 = 0.3;
+const SIGNAL_LIGHT_BRIGHTNESS: f32 = 1.5;
+const SIGNAL_LIGHT_RANGE: f32 = 12.0;
+const SIGNAL_LIGHT_CONE: f32 = 0.8;
 
 /// A traffic light on a pole at `pole`, its arm reaching `toward` the road, the lamps facing the
 /// traffic coming along `direction`; `variant` (0..1) picks the lit lamp.
@@ -70,8 +76,10 @@ pub(super) fn traffic_light(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, pole
                 Vec3::new(direction.x, 0.0, direction.y) * ROAD_GLOW_HALF_LENGTH,
                 across * ROAD_GLOW_HALF_WIDTH,
                 divide_color(*color, ROAD_GLOW_DIVISOR),
-                MATERIAL_ADDITIVE,
+                MATERIAL_POOL,
             );
+            let toward_road = Vec3::new(-direction.x, -SIGNAL_LIGHT_DIP, -direction.y);
+            glow.light(Light::aimed(lamp + face * LAMP_HALO_IN_FRONT, toward_road, *color, SIGNAL_LIGHT_BRIGHTNESS, SIGNAL_LIGHT_RANGE, SIGNAL_LIGHT_CONE));
         }
     }
 }
@@ -109,6 +117,11 @@ const AD_GLOW_OUT: f32 = 0.1;
 const AD_GLOW_HEIGHT: f32 = 1.4;
 const AD_GLOW_RADIUS: f32 = 1.6;
 const AD_GLOW_DIVISOR: u8 = 4;
+/// The panel's light, out from its face: in its colour times this bright, reaching this far (m)
+/// in a cone of this half angle (radians).
+const AD_LIGHT_BRIGHTNESS: f32 = 1.2;
+const AD_LIGHT_RANGE: f32 = 6.0;
+const AD_LIGHT_CONE: f32 = 1.2;
 /// The bus stop sign, on a post this far past the shelter's front corner.
 const STOP_SIGN_PAST_END: f32 = 1.0;
 const STOP_SIGN_POST_TOP: f32 = 2.8;
@@ -190,8 +203,10 @@ pub(crate) fn bus_shelter(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, positi
         Vec3::new(out.x, 0.0, out.y) * AD_GLOW_RADIUS,
         Vec3::Y * AD_GLOW_RADIUS,
         divide_color(advert, AD_GLOW_DIVISOR),
-        MATERIAL_ADDITIVE,
+        MATERIAL_POOL,
     );
+    let ahead = Vec3::new(direction.x, 0.0, direction.y);
+    glow.light(Light::aimed(to_3d(panel + direction * AD_GLOW_OUT, AD_GLOW_HEIGHT), ahead, advert, AD_LIGHT_BRIGHTNESS, AD_LIGHT_RANGE, AD_LIGHT_CONE));
     // bus stop sign
     let sign = front + direction * (half_length + STOP_SIGN_PAST_END);
     mesh.beam(to_3d(sign, SHELTER_POST_FOOT), to_3d(sign, STOP_SIGN_POST_TOP), STOP_SIGN_POST_HALF_WIDTH, METAL);

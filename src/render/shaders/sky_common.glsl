@@ -32,6 +32,8 @@ uniform highp vec4 rapeseed;
 uniform highp vec4 maize;
 // x: wildflowers in the meadows, y: heather in bloom
 uniform highp vec4 wildflowers;
+// x: how strongly the key light casts shadows
+uniform highp vec4 shadows;
 
 // Keeps a horizontal direction defined when looking straight up or down.
 const vec2 HEADING_EPSILON = vec2(1e-5);
