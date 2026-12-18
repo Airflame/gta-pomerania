@@ -59,6 +59,8 @@ const CLOUD_PINK: u32 = 0xffd6e4;
 const CLOUD_STRENGTH: f32 = 0.75;
 /// Halftone dots on a 45° screen (this is cos 45°, as rounded here) of this period (pixels),
 /// below this brightness, growing to this radius (in periods) in the darkest shadows.
+// The rounded value, not `FRAC_1_SQRT_2`: the exact one would change the picture in `assets/loading.png`.
+#[allow(clippy::approx_constant)]
 const SCREEN_ROTATION: f32 = 0.7071;
 const HALFTONE_PERIOD: f32 = 7.0;
 const HALFTONE_BRIGHTNESS: f32 = 0.5;

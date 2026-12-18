@@ -61,8 +61,8 @@ impl Weather {
                 sky_color[channel] += (mist[channel] - sky_color[channel]) * fog * MIST_STRENGTH;
             }
         }
-        for channel in 0..3 {
-            environment.sun_glow[channel] *= 1.0 - SUN_GLOW_HIDDEN * cloud;
+        for glow in &mut environment.sun_glow[..SUN_HALO] {
+            *glow *= 1.0 - SUN_GLOW_HIDDEN * cloud;
         }
         environment.sun_glow[SUN_HALO] *= 1.0 - cloud;
         environment.light_levels[STARS] *= (1.0 - cloud) * (1.0 - fog);

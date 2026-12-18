@@ -144,10 +144,7 @@ fn is_area_tagged(tags: &Tags) -> bool {
     if let Some(natural) = tags.get("natural") {
         return !matches!(natural.as_str(), "tree_row" | "coastline" | "cliff" | "ridge" | "valley" | "earth_bank");
     }
-    if tags.get("waterway").is_some_and(|value| value == "riverbank" || value == "dock") {
-        return true;
-    }
-    false
+    tags.get("waterway").is_some_and(|value| value == "riverbank" || value == "dock")
 }
 
 fn is_line_tagged(tags: &Tags) -> bool {
