@@ -1,11 +1,12 @@
-//! Buildings that can be walked into (the shopping malls): their storeys on a grid of cells, the
-//! ramps and escalators between them, the walls inside, and what the game asks of them (the floor
-//! under the player, the ceiling over the camera, whether a point is under a roof).
+//! The inside of a building that is walked in (a location, see `locations`): its storeys on a
+//! grid of cells, the ramps and escalators between them, the walls inside, and what the game asks
+//! of them (the floor under the player, the ceiling over the camera, collisions, lines of sight).
 //!
 //! An interior is laid out on a square grid in a frame of its own (see `Frame`). Each storey has
 //! a floor height and, per cell, whether it has a floor and how high its ceiling is (none where
 //! it is open to the storey above, as under a void, or to the sky, as under a skylight).
 
+use super::queries::{push_circle, ray_fraction};
 use super::structures::Barrier;
 use crate::geometry::{self, Grid};
 use macroquad::math::Vec2;
@@ -108,11 +109,8 @@ const MAX_STEP_UP: f32 = 1.2;
 /// Someone is on a storey from this far below its floor (on the way up a ramp onto it), m.
 const ON_STOREY_BELOW: f32 = 0.5;
 
-/// A building that can be walked into.
+/// The inside of a building, in the coordinates of its location.
 pub struct Interior {
-    pub name: &'static str,
-    /// the message shown on the way in
-    pub greeting: &'static str,
     /// the footprint: one or more polygons (CCW), together the inside of the building
     polygons: Vec<Vec<Vec2>>,
     bounds_min: Vec2,
@@ -120,7 +118,7 @@ pub struct Interior {
     pub grid: CellGrid,
     /// the storeys, from the ground floor up
     pub storeys: Vec<Storey>,
-    /// per cell: the height of the roof over it (above it is outdoors), m (absolute)
+    /// per cell: the height of the roof over it, m (absolute)
     pub roof: Vec<f32>,
     pub ramps: Vec<Ramp>,
     /// walls inside, each between two heights
@@ -129,7 +127,7 @@ pub struct Interior {
 }
 
 impl Interior {
-    pub fn new(name: &'static str, greeting: &'static str, polygons: Vec<Vec<Vec2>>, grid: CellGrid, storeys: Vec<Storey>, roof: Vec<f32>, ramps: Vec<Ramp>, barriers: Vec<Barrier>) -> Interior {
+    pub fn new(polygons: Vec<Vec<Vec2>>, grid: CellGrid, storeys: Vec<Storey>, roof: Vec<f32>, ramps: Vec<Ramp>, barriers: Vec<Barrier>) -> Interior {
         let (mut bounds_min, mut bounds_max) = geometry::bounds_of(polygons.iter().flatten().copied());
         for ramp in &ramps {
             let reach = Vec2::splat(ramp.half_length + ramp.half_width);
@@ -140,7 +138,7 @@ impl Interior {
         for (index, barrier) in barriers.iter().enumerate() {
             barrier_grid.insert_segment(barrier.start, barrier.end, index as u32);
         }
-        Interior { name, greeting, polygons, bounds_min, bounds_max, grid, storeys, roof, ramps, barriers, barrier_grid }
+        Interior { polygons, bounds_min, bounds_max, grid, storeys, roof, ramps, barriers, barrier_grid }
     }
 
     /// Is the point within the bounds of the building and its ramps (a quick test)?
@@ -161,11 +159,6 @@ impl Interior {
         self.grid.cell_at(point).map(|(column, row)| self.grid.index(column, row))
     }
 
-    /// Is something at `point` and height `y` under the building's roof?
-    pub fn shelters(&self, point: Vec2, y: f32) -> bool {
-        self.cell_index(point).is_some_and(|cell| y < self.roof[cell])
-    }
-
     /// The highest floor or ramp at `point` that something at height `y` stands on (at most a
     /// step above it).
     pub fn floor_height(&self, point: Vec2, y: f32) -> Option<f32> {
@@ -176,6 +169,11 @@ impl Interior {
         let storeys = self.cell_index(point).into_iter().flat_map(|cell| self.storeys.iter().filter(move |storey| storey.has_floor[cell]).map(|storey| storey.floor));
         let ramps = self.ramps.iter().filter_map(|ramp| ramp.height_at(point));
         storeys.chain(ramps).filter(|height| reachable(*height)).reduce(f32::max)
+    }
+
+    /// As `floor_height`, keeping `y` where there is no floor (outside the footprint).
+    pub fn surface_height(&self, point: Vec2, y: f32) -> f32 {
+        self.floor_height(point, y).unwrap_or(y)
     }
 
     /// The storey something at height `y` is on (0: the ground floor), if it is inside.
@@ -213,6 +211,18 @@ impl Interior {
             }
         });
     }
+
+    /// Pushes a circle at height `y` out of the walls inside (see `World::collide_circle`).
+    pub fn collide_circle(&self, centre: &mut Vec2, radius: f32, y: f32) -> Vec2 {
+        push_circle(centre, radius, |min, max, visit| self.barriers_at(min, max, y, visit))
+    }
+
+    /// Fraction along `from`-`to` of the first wall inside standing at height `y` (1.0 if none).
+    pub fn raycast(&self, from: Vec2, to: Vec2, y: f32) -> f32 {
+        let mut nearest = 1.0f32;
+        self.barriers_at(from.min(to), from.max(to), y, |wall_start, wall_end| nearest = nearest.min(ray_fraction(from, to, wall_start, wall_end)));
+        nearest
+    }
 }
 
 #[cfg(test)]
@@ -231,7 +241,7 @@ mod tests {
         ];
         let ramp = Ramp { centre: Vec2::new(2.0, 0.0), axis: -Vec2::X, half_length: 2.0, half_width: 1.0, start_height: 0.0, end_height: 6.0, conveyor: 0.5 };
         let wall = Barrier { start: Vec2::new(-2.0, -2.0), end: Vec2::new(-2.0, 2.0), bottom: 5.5, top: 11.0 };
-        Interior::new("Test", "Hello", vec![footprint], grid, storeys, vec![12.0, 12.0], vec![ramp], vec![wall])
+        Interior::new(vec![footprint], grid, storeys, vec![12.0, 12.0], vec![ramp], vec![wall])
     }
 
     #[test]
@@ -254,11 +264,15 @@ mod tests {
         assert_eq!(interior.ceiling_above(Vec2::new(-2.5, 0.0), 1.0), Some(5.0));
         assert_eq!(interior.ceiling_above(Vec2::new(-2.5, 0.0), 7.0), Some(11.0));
         assert_eq!(interior.ceiling_above(Vec2::new(2.0, 0.0), 1.0), Some(12.0), "open up to the roof");
-        assert!(interior.shelters(Vec2::new(2.0, 0.0), 11.0) && !interior.shelters(Vec2::new(2.0, 0.0), 13.0));
+        assert_eq!(interior.ceiling_above(Vec2::new(2.0, 0.0), 13.0), None, "nothing over the roof");
         // (the grid may hand over a wall more than once)
         let (mut upstairs, mut downstairs) = (false, false);
         interior.barriers_at(Vec2::new(-3.0, -1.0), Vec2::new(-1.0, 1.0), 6.5, |_, _| upstairs = true);
         interior.barriers_at(Vec2::new(-3.0, -1.0), Vec2::new(-1.0, 1.0), 0.5, |_, _| downstairs = true);
         assert!(upstairs && !downstairs, "the wall stands on the upper floor only");
+        let mut centre = Vec2::new(-2.2, 0.0);
+        interior.collide_circle(&mut centre, 0.35, 6.5);
+        assert!((centre.x + 2.0).abs() > 0.34, "pushed off the wall upstairs: {centre}");
+        assert!(interior.raycast(Vec2::new(-3.0, 0.0), Vec2::new(-1.0, 0.0), 6.5) < 1.0 && interior.raycast(Vec2::new(-3.0, 0.0), Vec2::new(-1.0, 0.0), 0.5) == 1.0);
     }
 }

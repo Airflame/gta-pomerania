@@ -1,5 +1,7 @@
 //! The shopping malls Forum Koszalin (Paderewskiego 1, 2008) and Galeria Emka (Jana Pawła II 20,
-//! 2002, extended 2023), outside and in: they can be walked into through their entrances.
+//! 2002, extended 2023), outside and in. The outside stands in the world; the inside is a
+//! location of its own (see `world::locations`), built when it is loaded, which the entrances lead
+//! into. Its coordinates are the world's, so it lines up with the outside behind its doors.
 //!
 //! Each mall is drawn as a plan (`plan`) on its real OSM footprint: two storeys laid out on a grid
 //! of 4 m cells, with the anchors and shops where the tenant lists and the footprint suggest
@@ -11,7 +13,8 @@
 //! - `plan`: what a plan says (the grid's characters, units, escalators, entrances, decor, signs)
 //! - `forum`, `emka`: the two plans
 //! - `layout`: a plan placed on its footprint (the cells, the ground floor's height, clipping)
-//! - `shell`: the outer walls with their entrances, the roofs and skylights
+//! - `shell`: the outer walls and the roofs with their skylights, outside and inside
+//! - `entrances`: the doorways, outside (doors, canopies, signs, steps and bollards) and inside
 //! - `deck`: the car park on Forum's low roof
 //! - `rooms`: floors, ceilings with their lights, and the walls inside
 //! - `fronts`: the units' fronts with their doors and signs, the balustrades round the voids
@@ -24,6 +27,7 @@ mod deck;
 mod decor;
 mod dressing;
 mod emka;
+mod entrances;
 mod fittings;
 mod forum;
 mod fronts;
@@ -39,10 +43,12 @@ use crate::osm::{tag, Area, MapData};
 use crate::render::MeshBuilder;
 use crate::scenery::buildings::normalise;
 use crate::world::indoor::{Interior, Ramp, Storey};
-use crate::world::{Barrier, Chunks, Map2D};
+use crate::world::locations::{Door, LocationBuilder};
+use crate::world::{Barrier, Chunks, Keep, Location, Map2D};
 use layout::{Cell, Layout};
 use macroquad::math::Vec2;
 use plan::Plan;
+use std::sync::Arc;
 
 /// The side of a cell of the plans, m.
 const CELL: f32 = 4.0;
@@ -109,9 +115,10 @@ impl Sites {
     }
 }
 
-/// Builds a mall if `area` is one (Galeria Emka's extension is built with the main building).
-/// Returns false for other buildings.
-pub fn try_build(chunks: &mut Chunks, area: &Area, walls: &mut Vec<(Vec2, Vec2)>, map: &mut Map2D, interiors: &mut Vec<Interior>, sites: &Sites) -> bool {
+/// Builds a mall's outside if `area` is one (Galeria Emka's extension is built with the main
+/// building), and adds its inside to the `locations`, with the landings and steps up to its doors
+/// to the `doorsteps`. Returns false for other buildings.
+pub fn try_build(chunks: &mut Chunks, area: &Area, walls: &mut Vec<(Vec2, Vec2)>, map: &mut Map2D, locations: &mut Vec<Location>, doorsteps: &mut Vec<Ramp>, sites: &Sites) -> bool {
     let is = |site: &Option<Vec<Vec2>>| site.as_ref().is_some_and(|outer| *outer == area.outer);
     let ring = |outer: &[Vec2]| normalise(outer, &[]).map(|(outer, _, _)| outer);
     let (plan, polygons): (&Plan, Vec<Vec<Vec2>>) = if is(&sites.forum) {
@@ -124,8 +131,10 @@ pub fn try_build(chunks: &mut Chunks, area: &Area, walls: &mut Vec<(Vec2, Vec2)>
     if polygons.is_empty() {
         return false;
     }
+    let inside = MallInside { plan, polygons: polygons.clone() };
     let layout = Layout::new(plan, polygons);
-    build(chunks, walls, map, interiors, &layout);
+    let doors = build_outside(chunks, walls, map, doorsteps, &layout);
+    locations.push(Location { name: plan.name, greeting: plan.greeting, footprint: layout.polygons.clone(), doors, builder: Arc::new(inside) });
     true
 }
 
@@ -159,26 +168,17 @@ impl Collisions {
 /// Malls on the 2D map.
 const MAP_COLOR: [u8; 3] = [120, 64, 128];
 
-/// Builds the mall: the shell, the rooms, their fittings and the decor, and its interior.
-fn build(chunks: &mut Chunks, walls: &mut Vec<(Vec2, Vec2)>, map: &mut Map2D, interiors: &mut Vec<Interior>, layout: &Layout) {
+/// Builds the mall's outside: the shell with its walls and the ramps up to its doors, and the
+/// mall on the map. Returns its doors.
+fn build_outside(chunks: &mut Chunks, walls: &mut Vec<(Vec2, Vec2)>, map: &mut Map2D, doorsteps: &mut Vec<Ramp>, layout: &Layout) -> Vec<Door> {
     let mut outside = MeshBuilder::new();
     let mut outside_glow = MeshBuilder::new();
-    let mut inside = MeshBuilder::new();
-    let mut inside_glow = MeshBuilder::new();
-    let mut collisions = Collisions::default();
-    shell::build(layout, &mut outside, &mut outside_glow, &mut inside, walls, &mut collisions);
-    rooms::build(layout, &mut inside, &mut inside_glow, &mut collisions);
-    fittings::build(layout, &mut inside, &mut inside_glow, &mut collisions);
-    decor::build(layout, &mut inside, &mut inside_glow, &mut collisions);
-    inside.mark_indoor(0);
-    inside_glow.mark_indoor(0);
+    let mut ramps = Vec::new();
+    let doorways = shell::build_outside(layout, &mut outside, &mut outside_glow, walls, &mut ramps);
     let centre = layout.grid.frame.centre;
-    let mesh = chunks.lifted(centre, layout.base);
-    mesh.append(&outside);
-    mesh.append(&inside);
-    let glow = chunks.occluded_glow_lifted(centre, layout.base);
-    glow.append(&outside_glow);
-    glow.append(&inside_glow);
+    chunks.lifted(centre, layout.base).append(&outside);
+    chunks.occluded_glow_lifted(centre, layout.base).append(&outside_glow);
+    doorsteps.extend(ramps.into_iter().map(|ramp| lifted(ramp, layout.base)));
     for polygon in &layout.polygons {
         for triangle in geometry::triangulate(polygon, &[]) {
             map.triangles.push((triangle, MAP_COLOR));
@@ -187,7 +187,46 @@ fn build(chunks: &mut Chunks, walls: &mut Vec<(Vec2, Vec2)>, map: &mut Map2D, in
             map.outlines.push((polygon[index], polygon[(index + 1) % polygon.len()]));
         }
     }
-    interiors.push(interior(layout, collisions));
+    doorways.iter().map(|doorway| Door { outside: doorway.threshold(layout.base), inside: doorway.threshold(layout.base) }).collect()
+}
+
+/// A ramp with heights above the ground floor at `base`, with absolute heights.
+fn lifted(ramp: Ramp, base: f32) -> Ramp {
+    Ramp { start_height: ramp.start_height + base, end_height: ramp.end_height + base, ..ramp }
+}
+
+/// What builds a mall's inside (its location) when it is loaded: the plan, and the footprint it
+/// is laid out on.
+struct MallInside {
+    plan: &'static Plan,
+    polygons: Vec<Vec<Vec2>>,
+}
+
+impl LocationBuilder for MallInside {
+    fn build(&self) -> (Chunks, Interior) {
+        let layout = Layout::new(self.plan, self.polygons.clone());
+        let mut chunks = Chunks::new(Keep::All);
+        let interior = build_inside(&mut chunks, &layout);
+        (chunks, interior)
+    }
+}
+
+/// Builds the mall's inside: the shell seen from inside, the rooms, their fittings and the decor,
+/// lit by the mall's lamps; and its interior.
+fn build_inside(chunks: &mut Chunks, layout: &Layout) -> Interior {
+    let mut inside = MeshBuilder::new();
+    let mut inside_glow = MeshBuilder::new();
+    let mut collisions = Collisions::default();
+    shell::build_inside(layout, &mut inside, &mut collisions);
+    rooms::build(layout, &mut inside, &mut inside_glow, &mut collisions);
+    fittings::build(layout, &mut inside, &mut inside_glow, &mut collisions);
+    decor::build(layout, &mut inside, &mut inside_glow, &mut collisions);
+    inside.mark_indoor(0);
+    inside_glow.mark_indoor(0);
+    let centre = layout.grid.frame.centre;
+    chunks.lifted(centre, layout.base).append(&inside);
+    chunks.occluded_glow_lifted(centre, layout.base).append(&inside_glow);
+    interior(layout, collisions)
 }
 
 /// The mall's interior for the world: its storeys, roofs, ramps and walls in absolute heights.
@@ -209,7 +248,7 @@ fn interior(layout: &Layout, collisions: Collisions) -> Interior {
         })
         .collect();
     let roof = cells().map(|(column, row)| base + layout.roof_height(column, row)).collect();
-    let ramps = collisions.ramps.into_iter().map(|ramp| Ramp { start_height: ramp.start_height + base, end_height: ramp.end_height + base, ..ramp }).collect();
+    let ramps = collisions.ramps.into_iter().map(|ramp| lifted(ramp, base)).collect();
     let barriers = collisions.barriers.into_iter().map(|barrier| Barrier { bottom: barrier.bottom + base, top: barrier.top + base, ..barrier }).collect();
-    Interior::new(layout.plan.name, layout.plan.greeting, layout.polygons.clone(), grid, storeys, roof, ramps, barriers)
+    Interior::new(layout.polygons.clone(), grid, storeys, roof, ramps, barriers)
 }

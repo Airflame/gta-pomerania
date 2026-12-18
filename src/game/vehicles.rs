@@ -195,8 +195,13 @@ impl Game {
         }
     }
 
-    /// Parks the vehicle picked in a spawn menu in front of the player.
+    /// Parks the vehicle picked in a spawn menu in front of the player (not inside a location:
+    /// vehicles stay outdoors).
     pub(super) fn spawn_picked(&mut self, kind: VehicleKind) {
+        if self.inside.is_some() {
+            self.show_message("Vehicles stay outside");
+            return;
+        }
         self.spawn_in_front(kind, SPAWN_GAP + kind.spec().length * SPAWN_LENGTH_SHARE);
         let hint = if kind.flies() { "F to get in, H for controls" } else { "F to get in" };
         self.show_message(format!("A {} appeared in front of you ({hint})", kind.spec().name.to_lowercase()));

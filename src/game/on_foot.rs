@@ -1,16 +1,17 @@
 //! The player on foot: walking as in first-person games (forward and back, sideways, turned by
-//! the mouse), wading into the lakes and the sea and swimming where they are deeper, riding their
-//! waves, getting into a vehicle (any vehicle: traffic is taken) and out of it again.
+//! the mouse), out in the world or inside a location (see `doors`), wading into the lakes and the
+//! sea and swimming where they are deeper, riding their waves, getting into a vehicle (any
+//! vehicle: traffic is taken) and out of it again.
 
 use super::camera::{MAX_PITCH, MIN_PITCH};
 use super::controls::Arrows;
 use super::person::{Gait, Pose, HIP_HEIGHT};
-use super::{Game, INDOOR_PROBE, SAME_LEVEL};
+use super::{Game, SAME_LEVEL};
 use crate::terrain::GROUND_SINK;
 use crate::vehicle::aircraft::AIRBORNE;
 use crate::vehicle::forward;
 use crate::water::{self, StillWater, Waves};
-use crate::world::World;
+use crate::world::Surroundings;
 use macroquad::prelude::*;
 
 /// Walking and sprinting speed, m/s; backwards at this share of the speed.
@@ -18,7 +19,7 @@ const WALK_SPEED: f32 = 4.2;
 const SPRINT_SPEED: f32 = 8.0;
 const BACKWARDS_SHARE: f32 = 0.6;
 /// The person is a circle this wide against walls and vehicles, tested this high above the feet.
-const PERSON_RADIUS: f32 = 0.35;
+pub(super) const PERSON_RADIUS: f32 = 0.35;
 const COLLISION_HEIGHT: f32 = 0.5;
 /// A vehicle can be entered from this far beyond its ends.
 const ENTER_REACH: f32 = 3.5;
@@ -62,11 +63,13 @@ pub struct OnFoot {
     pub sole_lift: f32,
     /// whether the water is too deep to stand in
     pub swimming: bool,
+    /// the velocity walked (or swum) at, without what carries them (an escalator), m/s
+    pub walking: Vec2,
 }
 
 impl OnFoot {
     pub fn new(position: Vec2, y: f32, heading: f32) -> OnFoot {
-        OnFoot { position, y, heading, gait: Gait::new(), sole_lift: OUTDOOR_SOLE_LIFT, swimming: false }
+        OnFoot { position, y, heading, gait: Gait::new(), sole_lift: OUTDOOR_SOLE_LIFT, swimming: false, walking: Vec2::ZERO }
     }
 
     /// The pose of the body, looking `look_pitch` down (rad).
@@ -99,10 +102,10 @@ fn velocity(wish: Vec2, speed: f32) -> Vec2 {
 
 /// The still water (with the sea's `waves` now) at a person at `position` with their soles at
 /// `y`; what they stand on there; and how deep the water is over it, m (0 out of the water, or on
-/// a pier over it).
-fn water_at(world: &World, waves: &Waves, position: Vec2, y: f32) -> (Option<StillWater>, f32, f32) {
-    let water = water::at(position, waves, get_time() as f32);
-    let floor = world.floor_height(position, y);
+/// a pier over it, or indoors).
+fn water_at(surroundings: &Surroundings, waves: &Waves, position: Vec2, y: f32) -> (Option<StillWater>, f32, f32) {
+    let water = if surroundings.is_outdoors() { water::at(position, waves, get_time() as f32) } else { None };
+    let floor = surroundings.floor_height(position, y);
     let depth = water.map_or(0.0, |water| (water.surface - floor).max(0.0));
     (water, floor, depth)
 }
@@ -115,6 +118,10 @@ fn wading_share(depth: f32) -> f32 {
 impl Game {
     /// Gets into the nearest vehicle (or a train standing at a platform), or out of the player's.
     pub(super) fn get_in_or_out(&mut self) {
+        if self.inside.is_some() {
+            self.show_message("No vehicle nearby");
+            return;
+        }
         if self.riding.is_some() {
             self.leave_train();
             return;
@@ -179,8 +186,9 @@ impl Game {
     /// sideways (Shift: sprints), kept out of walls and vehicles; slower through water, and
     /// swimming where it is deep.
     pub(super) fn walk(&mut self, arrows: Arrows, dt: f32) {
+        let surroundings = self.world.surroundings(self.inside.map(|inside| inside.location));
         let Some(person) = self.on_foot.as_mut() else { return };
-        let (_, _, depth) = water_at(&self.world, &self.waves, person.position, person.y);
+        let (_, _, depth) = water_at(&surroundings, &self.waves, person.position, person.y);
         // W and S forward and back, A and D sideways (and the demo's throttle and steering)
         let wish = Vec2::new(arrows.forwards() + self.demo.throttle, arrows.sideways() + self.demo.steering).clamp(Vec2::NEG_ONE, Vec2::ONE);
         let sprinting = is_key_down(KeyCode::LeftShift) || self.demo.throttle > DEMO_SPRINT_THROTTLE;
@@ -193,12 +201,13 @@ impl Game {
         };
         let ahead = forward(person.heading);
         let right = Vec2::new(-ahead.y, ahead.x);
-        person.position += (ahead * velocity.x + right * velocity.y) * dt;
+        person.walking = ahead * velocity.x + right * velocity.y;
+        person.position += person.walking * dt;
         person.gait.advance(velocity, dt);
         // escalators carry those standing on them
-        person.position += self.world.conveyor(person.position, person.y) * dt;
-        self.world.collide_circle(&mut person.position, PERSON_RADIUS, person.y + COLLISION_HEIGHT);
-        let (water, floor, depth) = water_at(&self.world, &self.waves, person.position, person.y);
+        person.position += surroundings.conveyor(person.position, person.y) * dt;
+        surroundings.collide_circle(&mut person.position, PERSON_RADIUS, person.y + COLLISION_HEIGHT);
+        let (water, floor, depth) = water_at(&surroundings, &self.waves, person.position, person.y);
         match water {
             Some(water) if depth > 0.0 => {
                 // in the water: wading on the bed, or floating, bobbing with the waves
@@ -218,13 +227,14 @@ impl Game {
             }
             _ => {
                 person.swimming = false;
-                person.y = self.world.surface_height(person.position, person.y);
-                person.sole_lift = if self.world.interior_at(person.position, person.y + INDOOR_PROBE).is_some() { INDOOR_SOLE_LIFT } else { OUTDOOR_SOLE_LIFT };
+                person.y = surroundings.surface_height(person.position, person.y);
+                person.sole_lift = if surroundings.is_outdoors() { OUTDOOR_SOLE_LIFT } else { INDOOR_SOLE_LIFT };
             }
         }
         person.gait.ease_swimming(person.swimming, dt);
-        // push away from vehicles
-        for vehicle in self.vehicles.iter().filter(|vehicle| vehicle.altitude() < AIRBORNE && (vehicle.y - person.y).abs() < SAME_LEVEL) {
+        // push away from vehicles (which stay outdoors)
+        let vehicles = self.vehicles.iter().filter(|_| surroundings.is_outdoors());
+        for vehicle in vehicles.filter(|vehicle| vehicle.altitude() < AIRBORNE && (vehicle.y - person.y).abs() < SAME_LEVEL) {
             for centre in vehicle.collision_circles() {
                 let offset = person.position - centre;
                 let reach = vehicle.collision_radius() + PERSON_RADIUS;

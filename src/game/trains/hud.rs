@@ -91,7 +91,7 @@ impl Game {
     /// Near a station's platforms on foot: the next trains calling there, right-aligned at `right`
     /// upwards from `baseline`. Returns whether it drew them.
     pub(in crate::game) fn draw_departures(&mut self, right: f32, baseline: f32) -> bool {
-        let Some(person) = &self.on_foot else { return false };
+        let Some(person) = self.on_foot.as_ref().filter(|_| self.inside.is_none()) else { return false };
         let railway = &self.world.railway;
         let Some(station) = railway.station_near(person.position, DEPARTURES_REACH) else { return false };
         let mut departures: Vec<(f32, String, bool)> = Vec::new();

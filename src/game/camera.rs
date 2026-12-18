@@ -1,7 +1,7 @@
 //! The camera: behind the player (near or far), in the driver's seat or the cockpit, or high
 //! above; on foot, over the shoulder or through the eyes, looking where the mouse points.
-//! Turned with the mouse, kept above the ground and out of buildings, and inside a mall under
-//! its ceiling and behind its walls.
+//! Turned with the mouse, kept above the ground and out of buildings, and inside a location
+//! above its floor, under its ceiling and behind its walls.
 
 use super::person::HIP_HEIGHT;
 use super::Game;
@@ -227,15 +227,20 @@ impl Game {
         };
         // smooth eye a little (not in hood mode, nor on foot, where the mouse turns it at once)
         let eye = if self.camera.mode == CameraMode::Hood || on_foot { eye } else { self.camera.eye.lerp(eye, (EYE_SMOOTHING * dt).min(1.0)) };
-        // above the ground (and when following on foot or by car, not under the deck it is on)
+        // above the ground (and when following on foot or by car, not under the deck it is on;
+        // inside a location there is no ground, only the floor the player is on)
         let lowest = if aircraft.is_some() { f32::MIN } else { player_height - BELOW_PLAYER };
-        let floor = match water::at(Vec2::new(eye.x, eye.z), &self.waves, get_time() as f32) {
-            Some(water) => (water.surface + WATER_CLEARANCE).max(lowest + GROUND_CLEARANCE),
-            None => terrain::height(Vec2::new(eye.x, eye.z)).max(lowest) + GROUND_CLEARANCE,
+        let indoors = self.interior().is_some();
+        let floor = if indoors {
+            lowest + GROUND_CLEARANCE
+        } else {
+            match water::at(Vec2::new(eye.x, eye.z), &self.waves, get_time() as f32) {
+                Some(water) => (water.surface + WATER_CLEARANCE).max(lowest + GROUND_CLEARANCE),
+                None => terrain::height(Vec2::new(eye.x, eye.z)).max(lowest) + GROUND_CLEARANCE,
+            }
         };
         let eye = if eye.y < floor { Vec3::new(eye.x, floor, eye.z) } else { eye };
         // inside a building: under the ceiling over the player
-        let indoors = self.interior().is_some();
         let ceiling = self.interior().and_then(|interior| interior.ceiling_above(position, player_height + super::INDOOR_PROBE));
         let eye = match ceiling {
             Some(ceiling) if eye.y > ceiling - CEILING_CLEARANCE && self.camera.mode != CameraMode::Top => Vec3::new(eye.x, ceiling - CEILING_CLEARANCE, eye.z),
@@ -259,8 +264,9 @@ impl Game {
         let distance = away.length();
         if distance > MIN_WALL_CHECK_DISTANCE {
             let probe = target_point + away / distance * (distance + WALL_CLEARANCE);
-            // (and out of the walls inside buildings, at the height looked from)
-            let hit = self.world.raycast_at(target_point, probe, target.y).min(self.train_raycast(target_point, probe, eye.y));
+            // (inside a location, out of its walls at the height looked from)
+            let hit = self.surroundings().raycast(target_point, probe, target.y);
+            let hit = if self.inside.is_none() { hit.min(self.train_raycast(target_point, probe, eye.y)) } else { hit };
             if hit < 1.0 {
                 let clear = ((distance + WALL_CLEARANCE) * hit - WALL_CLEARANCE).max(MIN_DISTANCE);
                 let point = target_point + away / distance * clear;

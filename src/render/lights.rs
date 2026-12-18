@@ -56,8 +56,7 @@ pub struct Light {
     /// the vehicle it belongs to (an index into the game's vehicles), which casts no shadow
     /// from it
     pub owner: Option<usize>,
-    /// it lights a building's inside (the malls): it is always on, and lights the scene only
-    /// while the camera is inside too
+    /// it lights a location's inside (the malls): it is always on, whatever the time of day
     pub indoor: bool,
     /// it lights the scene itself only while the camera is nearer than this, m: `ANY_DISTANCE`,
     /// or less for a small light (see `nearby`), whose own glow is all that shows further off
@@ -114,7 +113,7 @@ impl Light {
         Light { reach: self.range * NEARBY_RANGES, ..self }
     }
 
-    /// The same light, lighting a building's inside (see `indoor`).
+    /// The same light, lighting a location's inside (see `indoor`).
     pub fn inside(self) -> Light {
         Light { indoor: true, ..self }
     }

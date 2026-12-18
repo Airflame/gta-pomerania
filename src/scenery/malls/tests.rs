@@ -75,20 +75,36 @@ fn cells_are_clipped_to_the_footprint() {
     assert!((pieces[0].0.distance(pieces[0].1) - 10.0).abs() < 1e-2, "half the segment is inside");
 }
 
-/// Each plan builds on a stand-in footprint, and its interior can be walked: in on the ground
-/// floor, up an escalator, and along the upper floor.
+/// Each plan builds on a stand-in footprint: outside, with its doors closed in the walls and
+/// leading onto the ground floor inside; and inside, an interior that can be walked: up an
+/// escalator, and along the upper floor.
 #[test]
 fn plans_build_into_walkable_interiors() {
     for plan in PLANS {
         let layout = Layout::new(plan, vec![whole_grid(plan)]);
-        let (mut chunks, mut walls, mut map, mut interiors) = (Chunks::default(), Vec::new(), Map2D::default(), Vec::new());
-        build(&mut chunks, &mut walls, &mut map, &mut interiors, &layout);
-        let interior = &interiors[0];
+        let (mut chunks, mut walls, mut map, mut doorsteps) = (Chunks::default(), Vec::new(), Map2D::default(), Vec::new());
+        let doors = build_outside(&mut chunks, &mut walls, &mut map, &mut doorsteps, &layout);
         assert!(!walls.is_empty() && !map.triangles.is_empty());
+        assert_eq!(doors.len(), plan.entrances.len(), "{}: a door at each entrance", plan.name);
+        assert_eq!(doorsteps.len(), 2 * doors.len(), "{}: a landing and steps at each door", plan.name);
+        let mut inside = Chunks::new(Keep::All);
+        let interior = build_inside(&mut inside, &layout);
+
+        let base = layout.base;
+        for door in &doors {
+            let threshold = door.outside;
+            let closed = |point: Vec2| walls.iter().any(|(start, end)| geometry::closest_point_on_segment(point, *start, *end).0.distance(point) < 1e-3);
+            assert!(closed(threshold.centre), "{}: the door at {} is closed", plan.name, threshold.centre);
+            let against = threshold.centre + threshold.out * 0.4;
+            let passage = door.enter(against, base, 0.0, 0.35, -threshold.out).expect("walking into the door goes in");
+            // (the stand-in footprint reaches past the grid on some sides)
+            if layout.cell_at(0, passage.position) != Cell::Outside {
+                assert_eq!(interior.floor_height(passage.position, base), Some(base), "{}: inside the door at {}", plan.name, threshold.centre);
+            }
+        }
         let escalator = &plan.escalators[0];
         let (along, across) = escalator.climbs.direction();
         let point = |distance: f32| layout.point(escalator.foot.0 + along * distance, escalator.foot.1 + across * distance);
-        let base = layout.base;
         assert_eq!(interior.floor_height(point(-1.0), base), Some(base), "{}: the ground floor before the escalator", plan.name);
         let halfway = interior.floor_height(point(decor::ESCALATOR_RUN * 0.5), base + STOREY_HEIGHT * 0.5).unwrap();
         assert!((halfway - (base + STOREY_HEIGHT * 0.5)).abs() < 1e-3, "{}: halfway up the escalator, {halfway}", plan.name);
@@ -98,7 +114,6 @@ fn plans_build_into_walkable_interiors() {
         assert_eq!(interior.floor_height(point(decor::ESCALATOR_RUN + 1.0), top), Some(top), "{}: the upper floor after it", plan.name);
         assert_eq!(interior.storey_at(point(decor::ESCALATOR_RUN + 1.0), top), Some(1));
         assert_eq!(interior.ceiling_above(point(-1.0), base + 1.0), Some(base + ROOF), "{}: open to the roof over the void", plan.name);
-        assert!(interior.shelters(point(-1.0), base + 1.0) && !interior.shelters(point(-1.0), base + ROOF + 1.0));
     }
 }
 

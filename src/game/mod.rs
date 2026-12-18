@@ -3,6 +3,7 @@
 //!
 //! - `controls`: the keys and the mouse, the clock, the settings and tuning the radio
 //! - `on_foot`: the player on foot (walking, wading, swimming), getting in and out of vehicles
+//! - `doors`: going in and out of the locations (the malls' insides) through their doors
 //! - `person`: how a person looks and moves, and their jointed model
 //! - `pointer`: catching the mouse pointer for looking around
 //! - `vehicles`: the physics of the player's and the parked vehicles, collisions between them,
@@ -18,6 +19,7 @@
 
 mod camera;
 mod controls;
+mod doors;
 mod lights;
 mod on_foot;
 mod overlay;
@@ -47,7 +49,8 @@ use crate::vehicle::aircraft;
 use crate::vehicle::car::{GLOW_COLORS, PAINT};
 use crate::vehicle::{self, forward, Vehicle, VehicleKind};
 use crate::water::Waves;
-use crate::world::{Interior, World};
+use crate::world::locations::{Door, LoadedLocation};
+use crate::world::{Interior, Surroundings, World};
 use camera::Camera;
 use macroquad::prelude::*;
 use on_foot::OnFoot;
@@ -58,7 +61,8 @@ use trains::TrainSystem;
 /// Things further apart in height than this are on different levels (a bridge and the road
 /// under it), m.
 const SAME_LEVEL: f32 = 2.5;
-/// The player is inside a building when this far above their feet is under its roof, m.
+/// Inside a building the storey and the ceiling over the player are looked up this far above
+/// their feet, m.
 const INDOOR_PROBE: f32 = 1.0;
 /// How long a message stays on the screen, s.
 const MESSAGE_TIME: f32 = 3.0;
@@ -79,6 +83,13 @@ const PLAYER_GLOW: [f32; 3] = GLOW_COLORS[1];
 /// An aircraft started in the air flies at this share above its stall speed, at this throttle.
 const AIRBORNE_START_SPEED: f32 = 1.5;
 const AIRBORNE_START_THROTTLE: f32 = 0.6;
+
+/// The location the player is in, and the door they came in by (which places it on the map).
+#[derive(Clone, Copy, Debug)]
+struct Inside {
+    location: usize,
+    door: usize,
+}
 
 /// Inputs from the command line held all the time, for demos and screenshots.
 struct DemoInput {
@@ -136,8 +147,8 @@ pub struct Game {
     time_paused: bool,
     /// the player is in the Mielno resort (for the welcome message)
     in_resort: bool,
-    /// the mall the player is in (for its welcome message)
-    in_mall: Option<&'static str>,
+    /// the location the player is in, on foot (None: out in the world)
+    inside: Option<Inside>,
     demo: DemoInput,
     /// every frame waits until all the regions in sight are loaded (for screenshots)
     complete_world: bool,
@@ -192,7 +203,7 @@ impl Game {
             camera: Camera::new(args.camera.unwrap_or(CameraMode::Chase), args.pitch, args.zoom),
             show_map: args.map,
             railway_map: args.railway_map,
-            map_zoom: args.map_zoom,
+            map_zoom: args.map_zoom.unwrap_or_else(controls::default_map_zoom),
             map_pan: Vec2::ZERO,
             show_help: false,
             message: None,
@@ -210,7 +221,7 @@ impl Game {
             last_eye: None,
             time_paused: false,
             in_resort: false,
-            in_mall: None,
+            inside: None,
             demo: DemoInput { throttle: args.throttle, steering: args.steering, beam: args.beam },
             complete_world: args.screenshot.is_some(),
             settings,
@@ -240,8 +251,11 @@ impl Game {
             if let Some(index) = self.player_index() {
                 self.vehicles[index].is_player = false;
             }
-            let y = self.world.surface_height(position, terrain::height(position) + height);
-            self.on_foot = Some(OnFoot::new(position, y, args.yaw.unwrap_or(0.0)));
+            let (yaw, y) = (args.yaw.unwrap_or(0.0), terrain::height(position) + height);
+            if !self.walk_in_at(position, y, yaw) {
+                let y = self.world.surface_height(position, y);
+                self.on_foot = Some(OnFoot::new(position, y, yaw));
+            }
         }
         if let Some(yaw) = args.yaw {
             if let Some(index) = self.player_index() {
@@ -350,11 +364,11 @@ impl Game {
         self.advance_clock(dt);
         self.waves.update(self.weather.wind.length(), dt);
         self.greet_resort();
-        self.greet_mall();
         self.handle_spawn_keys();
         self.handle_mouse(dt);
         let arrows = controls::Arrows::read();
         self.walk(arrows, dt);
+        self.use_doors();
         self.move_vehicles(arrows, dt);
         self.update_trains(dt);
         self.run_tractor_beam(dt);
@@ -373,12 +387,27 @@ impl Game {
         self.vehicles.iter().position(|vehicle| vehicle.is_player)
     }
 
-    /// Height of the player's feet or wheels.
-    /// The building the player is inside, if any.
-    fn interior(&self) -> Option<&Interior> {
-        self.world.interior_at(self.player_pose().0, self.player_height() + INDOOR_PROBE)
+    /// The location the player is in, if any (it is drawn instead of the world).
+    fn location(&self) -> Option<&LoadedLocation> {
+        self.inside.and_then(|inside| self.world.locations.loaded(inside.location))
     }
 
+    /// The inside of the location the player is in, if any.
+    fn interior(&self) -> Option<&Interior> {
+        self.location().map(|location| &location.interior)
+    }
+
+    /// Where the player is: the location they are in, or the world.
+    fn surroundings(&self) -> Surroundings<'_> {
+        self.world.surroundings(self.inside.map(|inside| inside.location))
+    }
+
+    /// The door the player came in by, inside a location.
+    fn entry_door(&self) -> Option<&Door> {
+        self.inside.map(|inside| &self.world.locations.list[inside.location].doors[inside.door])
+    }
+
+    /// Height of the player's feet or wheels.
     fn player_height(&self) -> f32 {
         if let Some(person) = &self.on_foot {
             return person.y;
@@ -389,10 +418,14 @@ impl Game {
         self.player_index().map(|index| self.vehicles[index].y).unwrap_or(0.0)
     }
 
-    /// Where the player is, and which way they face.
+    /// Where the player is in the world, and which way they face (in a location: where it stands
+    /// behind the door they came in by).
     fn player_pose(&self) -> (Vec2, f32) {
         if let Some(person) = &self.on_foot {
-            return (person.position, person.heading);
+            return match self.entry_door() {
+                Some(door) => (door.in_world(person.position), door.heading_in_world(person.heading)),
+                None => (person.position, person.heading),
+            };
         }
         if let Some(car) = self.ridden_car() {
             return (car.position, car.heading);

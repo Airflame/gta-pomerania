@@ -170,6 +170,7 @@ impl Game {
                     }
                 }
                 if let Some(person) = self.on_foot.as_mut()
+                    && self.inside.is_none()
                     && (person.y - pose.y).abs() < SAME_LEVEL
                     && pose.contains(person.position, PERSON_CLEARANCE)
                 {

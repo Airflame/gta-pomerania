@@ -1,26 +1,24 @@
-//! The shell of a mall: the outer walls with their entrances (doors, canopies, signs, steps and
-//! bollards), the lining of the outer walls inside, the roofs with their skylights and plant, and
-//! the car park on Forum's low roof. Heights are above the ground floor.
+//! The shell of a mall, seen from outside and from inside: they are built apart, the outside for
+//! the world and the inside for the mall's location. Outside: the outer walls with their entrances
+//! (see `entrances`), the signs on them, the roofs with their glazed skylights and plant, and the
+//! car park on Forum's low roof. Inside: the lining of the outer walls, the entrances, the roofs'
+//! undersides and the skylights' frames. Heights are above the ground floor.
 
+use super::entrances::{self, entrance_size, Doorway, DOOR_TOP, ENTRANCE_WORD, LINING_INSET, SIGN_SPAN, WALL_SINK};
 use super::layout::{Cell, Layout};
 use super::plan::{Color, EntranceKind};
-use super::{ceiling_of, floor_of, Collisions, CELL, PARAPET, ROOF};
+use super::{floor_of, Collisions, BARRIER_BELOW, CELL, PARAPET, ROOF};
 use crate::geometry::{self, hash01};
-use crate::render::{shade, to_3d, Facade, Light, MeshBuilder, MATERIAL_ADDITIVE, MATERIAL_POOL};
+use crate::render::{shade, to_3d, Facade, MeshBuilder};
 use crate::scenery::buildings::{out_normal, PATTERN_FLOOR_HEIGHT};
 use crate::scenery::lettering::lettering;
-use crate::scenery::shapes::{glow_beam, neon_beam, oriented_box, oriented_box_walls, STANDARD_FLOOR_HEIGHT};
+use crate::scenery::shapes::{neon_beam, oriented_box, STANDARD_FLOOR_HEIGHT};
 use crate::terrain;
 use crate::world::indoor::Ramp;
-use crate::world::NEON_COLORS;
 use macroquad::math::{Vec2, Vec3};
 
-/// Outer walls reach this far into the ground.
-const WALL_SINK: f32 = 0.3;
 /// A point this far either side of a wall tells what is behind it, m.
 const PROBE: f32 = 0.5;
-/// The lining of the outer walls inside stands this far in from them, m.
-const LINING_INSET: f32 = 0.25;
 /// The facade's plinth, and the band at the upper floor, m above the ground floor.
 const PLINTH_TOP: f32 = 0.8;
 const BAND_BOTTOM: f32 = 5.2;
@@ -34,81 +32,6 @@ const PILASTER_ABOVE: f32 = 0.1;
 const TRIM_BELOW_TOP: f32 = 0.45;
 const TRIM_HALF_WIDTH: f32 = 0.06;
 const TRIM_OFFSET: f32 = 0.1;
-
-/// The top of the doorways, m.
-const DOOR_TOP: f32 = 3.4;
-/// Door frames: posts this thick, this far apart at most, m.
-const FRAME_HALF_WIDTH: f32 = 0.08;
-const DOOR_LEAF_WIDTH: f32 = 2.0;
-const TRANSOM_HEIGHT: f32 = 0.25;
-const FRAME_COLOR: Color = [70, 74, 86];
-/// The glass of fixed panes in the additive pass.
-const GLASS_SHEEN: Color = [26, 40, 52];
-
-/// An entrance of each kind: the width of its doorway, the depth and height of its canopy, m,
-/// and the height of its letters, m.
-fn entrance_size(kind: EntranceKind) -> (f32, f32, f32, f32) {
-    match kind {
-        EntranceKind::Main => (7.0, 4.5, 4.4, 2.2),
-        EntranceKind::Side => (4.4, 2.6, 4.0, 0.7),
-        EntranceKind::Unit => (4.0, 2.0, 4.0, 0.9),
-    }
-}
-/// Canopies are this thick, reach this far beyond the doorway either side, m.
-const CANOPY_THICKNESS: f32 = 0.45;
-const CANOPY_OVERHANG: f32 = 1.5;
-/// The light under a canopy: its strip, and the pool on the ground (radius, m).
-const CANOPY_LIGHT: Color = [255, 236, 214];
-const CANOPY_POOL: Color = [70, 60, 66];
-const CANOPY_POOL_RADIUS: f32 = 4.0;
-/// The light strip under a canopy stands this far in from its edge, this thick (half), this far
-/// under it; the canopy's edge has a neon line as thick, m.
-const CANOPY_STRIP_INSET: f32 = 0.4;
-const CANOPY_STRIP_HALF_WIDTH: f32 = 0.06;
-const CANOPY_STRIP_DROP: f32 = 0.03;
-/// The pool of light reaches this share of the canopy's depth either side of its middle, this
-/// far above the ground, m.
-const CANOPY_POOL_DEPTH_SHARE: f32 = 0.6;
-const CANOPY_POOL_LIFT: f32 = 0.05;
-/// The canopy's light: from this far under its strip (m), its colour times this bright,
-/// reaching this far (m) in a cone of this half angle (radians).
-const CANOPY_LIGHT_BELOW: f32 = 0.1;
-const CANOPY_LIGHT_BRIGHTNESS: f32 = 3.0;
-const CANOPY_LIGHT_RANGE: f32 = 12.0;
-const CANOPY_LIGHT_CONE: f32 = 1.25;
-/// Signs over the side and unit entrances span this share of the main entrance's.
-const SMALL_SIGN_SHARE: f32 = 0.4;
-/// The letters over an entrance stand this far above its canopy, m, along at most this much wall.
-const SIGN_ABOVE_CANOPY: f32 = 1.6;
-const SIGN_SPAN: f32 = 26.0;
-/// The word for "entrance" over side entrances.
-const ENTRANCE_WORD: &str = "WEJŚCIE";
-
-/// The landing outside a doorway is this deep at least, and the steps down from it rise this
-/// much per metre at most; each step rises this much at most, m.
-const LANDING_DEPTH: f32 = 2.5;
-const STEPS_SLOPE: f32 = 0.5;
-const STEP_RISE: f32 = 0.17;
-/// The landing reaches this far beyond the doorway either side, m.
-const LANDING_OVERHANG: f32 = 1.2;
-const LANDING_COLOR: Color = [196, 188, 196];
-/// Bollards keep cars from the doorway: this far beyond the landing, this big, with this much
-/// space between them (a person passes, a car does not), m.
-const BOLLARD_DISTANCE: f32 = 1.0;
-const BOLLARD_HALF_SIZE: f32 = 0.14;
-const BOLLARD_HEIGHT: f32 = 0.9;
-const BOLLARD_SPACING: f32 = 1.25;
-const BOLLARD_COLOR: Color = [92, 96, 110];
-/// Each bollard has a neon band this far under its top, standing this far out of it, m.
-const BOLLARD_BAND_DROP: f32 = 0.12;
-const BOLLARD_BAND_OVERHANG: f32 = 0.01;
-/// The band's light: from this far out in front of the bollard (m), aimed out and this much down
-/// per metre out, this bright, reaching this far (m) in a cone of this half angle (radians).
-const BOLLARD_LIGHT_OUT: f32 = 0.15;
-const BOLLARD_LIGHT_DIP: f32 = 1.2;
-const BOLLARD_LIGHT_BRIGHTNESS: f32 = 1.0;
-const BOLLARD_LIGHT_RANGE: f32 = 3.5;
-const BOLLARD_LIGHT_CONE: f32 = 1.1;
 
 /// The roofs: their membrane, the plant standing on this share of the upper roof's cells (boxes
 /// up to this big, m), and the skylights' mullions (this thick, m).
@@ -124,6 +47,9 @@ const MULLION_HALF_WIDTH: f32 = 0.07;
 const MULLION_COLOR: Color = [236, 238, 244];
 /// Skylights stand this far above the roof, m.
 const SKYLIGHT_CURB: f32 = 0.5;
+/// Seen from outside, a skylight is glazed this far under its top, m.
+const GLAZING_DROP: f32 = 0.05;
+const GLAZING_COLOR: Color = [92, 112, 140];
 
 /// A piece of an outer wall (CCW along its polygon, so `out_normal` points out).
 struct Piece {
@@ -133,20 +59,6 @@ struct Piece {
     door: Option<usize>,
     /// a glazed wall (the link)
     glass: bool,
-}
-
-/// A doorway in an outer wall.
-struct Doorway {
-    centre: Vec2,
-    /// along the wall (CCW) and out of it
-    along: Vec2,
-    normal: Vec2,
-    half_width: f32,
-    kind: EntranceKind,
-    /// the name over it (the unit's, for a unit's own entrance)
-    name: &'static str,
-    /// how far the wall it is in runs on either side of its middle, m
-    room: f32,
 }
 
 /// The nearest point to `point` on an outer wall: the polygon, the edge and the distance along it.
@@ -243,35 +155,39 @@ fn pieces(layout: &Layout) -> (Vec<Piece>, Vec<Doorway>) {
     (pieces, doorways)
 }
 
-pub(super) fn build(layout: &Layout, outside: &mut MeshBuilder, outside_glow: &mut MeshBuilder, inside: &mut MeshBuilder, walls: &mut Vec<(Vec2, Vec2)>, collisions: &mut Collisions) {
+/// Is there an upper storey behind a piece of the outer wall?
+fn has_upper(layout: &Layout, piece: &Piece) -> bool {
+    let behind = (piece.start + piece.end) * 0.5 - out_normal(piece.start, piece.end) * PROBE;
+    !matches!(layout.cell_at(1, behind), Cell::NoStorey | Cell::Outside)
+}
+
+/// The height of the roof behind a piece of the outer wall with (or without) an upper storey
+/// behind it.
+fn roof_behind(layout: &Layout, upper: bool) -> f32 {
+    if upper { ROOF } else { layout.plan.low_roof }
+}
+
+/// The shell seen from outside, with the walls of the world (the doors closed: walking into one
+/// goes through it, see `locations`) and the `ramps` up to the doors. Returns the doorways.
+pub(super) fn build_outside(layout: &Layout, outside: &mut MeshBuilder, outside_glow: &mut MeshBuilder, walls: &mut Vec<(Vec2, Vec2)>, ramps: &mut Vec<Ramp>) -> Vec<Doorway> {
     let (pieces, doorways) = pieces(layout);
     let ground = |point: Vec2| terrain::height(point) - layout.base;
     for piece in &pieces {
         let normal = out_normal(piece.start, piece.end);
-        let behind = (piece.start + piece.end) * 0.5 - normal * PROBE;
-        let upper = !matches!(layout.cell_at(1, behind), Cell::NoStorey | Cell::Outside);
-        let top = if upper { ROOF } else { layout.plan.low_roof } + PARAPET;
+        let top = roof_behind(layout, has_upper(layout, piece)) + PARAPET;
         let bottom = (ground(piece.start) - WALL_SINK, ground(piece.end) - WALL_SINK);
-        match piece.door {
-            Some(_) => {
-                facade(layout, outside, piece.start, piece.end, (DOOR_TOP, DOOR_TOP), top, piece.glass);
-                collisions.barrier(piece.start, piece.end, DOOR_TOP, top);
-            }
-            None => {
-                facade(layout, outside, piece.start, piece.end, bottom, top, piece.glass);
-                walls.push((piece.start, piece.end));
-            }
-        }
+        let bottom = if piece.door.is_some() { (DOOR_TOP, DOOR_TOP) } else { bottom };
+        facade(layout, outside, piece.start, piece.end, bottom, top, piece.glass);
+        walls.push((piece.start, piece.end));
         // the parapet's neon
         let trim = Vec3::new(normal.x, 0.0, normal.y) * TRIM_OFFSET + Vec3::Y * (top - TRIM_BELOW_TOP);
         neon_beam(outside, to_3d(piece.start, 0.0) + trim, to_3d(piece.end, 0.0) + trim, TRIM_HALF_WIDTH, layout.plan.look.trim, false);
         if piece.door.is_none() && !piece.glass {
             oriented_box(outside, piece.start + normal * PILASTER_DEPTH * 0.5, (piece.end - piece.start).normalize_or_zero(), PILASTER_HALF_WIDTH, PILASTER_DEPTH * 0.5, bottom.0, top + PILASTER_ABOVE, layout.plan.look.band, None);
         }
-        lining(layout, inside, piece, upper);
     }
     for doorway in &doorways {
-        entrance(layout, outside, outside_glow, inside, walls, collisions, doorway);
+        entrances::outside(layout, outside, outside_glow, walls, ramps, doorway);
     }
     for sign in layout.plan.signs {
         let point = layout.point(sign.at.0, sign.at.1);
@@ -285,6 +201,26 @@ pub(super) fn build(layout: &Layout, outside: &mut MeshBuilder, outside_glow: &m
         lettering(outside, outside_glow, start + direction * (middle - half_span), start + direction * (middle + half_span), sign.height, sign.letter_height, sign.text, sign.color);
     }
     roofs(layout, outside, outside_glow);
+    doorways
+}
+
+/// The shell seen from inside: the lining of the outer walls and the walls along it, the
+/// entrances, and the roofs over the rooms.
+pub(super) fn build_inside(layout: &Layout, inside: &mut MeshBuilder, collisions: &mut Collisions) {
+    let (pieces, doorways) = pieces(layout);
+    for piece in &pieces {
+        let upper = has_upper(layout, piece);
+        let roof = roof_behind(layout, upper);
+        lining(layout, inside, piece, upper, roof);
+        if piece.door.is_none() {
+            let inset = out_normal(piece.start, piece.end) * LINING_INSET;
+            collisions.barrier(piece.start - inset, piece.end - inset, -BARRIER_BELOW, roof);
+        }
+    }
+    for doorway in &doorways {
+        entrances::inside(layout, inside, collisions, doorway);
+    }
+    roofs_inside(layout, inside);
 }
 
 /// The outside of a wall piece from `bottom` (at its two ends) to `top`: plinth, walls, the band
@@ -313,91 +249,18 @@ fn facade(layout: &Layout, mesh: &mut MeshBuilder, start: Vec2, end: Vec2, botto
 }
 
 /// The lining of a wall piece inside, on each storey there is behind it (none in a doorway on
-/// the ground floor), in the colour of the room behind it.
-fn lining(layout: &Layout, mesh: &mut MeshBuilder, piece: &Piece, upper: bool) {
+/// the ground floor), in the colour of the room behind it: up to the next storey's floor, and on
+/// the top storey up to the `roof`, so that it closes the space over the ceilings too.
+fn lining(layout: &Layout, mesh: &mut MeshBuilder, piece: &Piece, upper: bool, roof: f32) {
     let normal = out_normal(piece.start, piece.end);
     let (start, end) = (piece.start - normal * LINING_INSET, piece.end - normal * LINING_INSET);
     let behind = (start + end) * 0.5 - normal * PROBE;
-    for storey in 0..if upper { 2 } else { 1 } {
+    let storeys = if upper { 2 } else { 1 };
+    for storey in 0..storeys {
         let color = super::rooms::wall_color(layout, layout.cell_at(storey, behind));
         let bottom = if storey == 0 && piece.door.is_some() { DOOR_TOP } else { floor_of(storey) };
-        mesh.quad([to_3d(start, bottom), to_3d(end, bottom), to_3d(end, ceiling_of(storey)), to_3d(start, ceiling_of(storey))], shade(color, -Vec3::new(normal.x, 0.0, normal.y)));
-    }
-}
-
-/// An entrance: the door frames, the canopy and its light, the name over it, the landing and
-/// steps down to the ground, and the bollards.
-fn entrance(layout: &Layout, outside: &mut MeshBuilder, outside_glow: &mut MeshBuilder, inside: &mut MeshBuilder, walls: &mut Vec<(Vec2, Vec2)>, collisions: &mut Collisions, doorway: &Doorway) {
-    let look = &layout.plan.look;
-    let (_, canopy_depth, canopy_height, letter_height) = entrance_size(doorway.kind);
-    let (along, normal, centre, half_width) = (doorway.along, doorway.normal, doorway.centre, doorway.half_width);
-    let ground = |point: Vec2| terrain::height(point) - layout.base;
-    // door frames: posts between the leaves, a transom, a soffit in the reveal
-    let leaves = ((2.0 * half_width) / DOOR_LEAF_WIDTH).round().max(1.0) as usize;
-    for post in 0..=leaves {
-        let point = centre + along * (-half_width + 2.0 * half_width * post as f32 / leaves as f32);
-        oriented_box(outside, point, along, FRAME_HALF_WIDTH, FRAME_HALF_WIDTH, 0.0, DOOR_TOP, FRAME_COLOR, None);
-    }
-    oriented_box(outside, centre, along, half_width, FRAME_HALF_WIDTH * 2.0, DOOR_TOP - TRANSOM_HEIGHT, DOOR_TOP, FRAME_COLOR, None);
-    let reveal = [centre - along * half_width, centre + along * half_width, centre + along * half_width - normal * LINING_INSET, centre - along * half_width - normal * LINING_INSET];
-    inside.flat_quad(reveal[0], reveal[1], reveal[2], reveal[3], DOOR_TOP, look.ceiling);
-    // the sliding leaves stand open: a sheen of glass fades up the doorway
-    outside_glow.quad_with_corner_colors(
-        [to_3d(centre - along * half_width, 0.0), to_3d(centre + along * half_width, 0.0), to_3d(centre + along * half_width, DOOR_TOP), to_3d(centre - along * half_width, DOOR_TOP)].map(|corner| corner - Vec3::new(normal.x, 0.0, normal.y) * (LINING_INSET * 0.5)),
-        [GLASS_SHEEN, GLASS_SHEEN, [0, 0, 0], [0, 0, 0]],
-        MATERIAL_ADDITIVE,
-    );
-    // the canopy, its light and the pool of light under it
-    let canopy_half_width = half_width + CANOPY_OVERHANG;
-    oriented_box(outside, centre + normal * (canopy_depth * 0.5), along, canopy_half_width, canopy_depth * 0.5, canopy_height, canopy_height + CANOPY_THICKNESS, look.band, None);
-    let strip = centre + normal * (canopy_depth - CANOPY_STRIP_INSET);
-    let strip_y = canopy_height - CANOPY_STRIP_DROP;
-    glow_beam(outside, to_3d(strip - along * canopy_half_width, strip_y), to_3d(strip + along * canopy_half_width, strip_y), CANOPY_STRIP_HALF_WIDTH, CANOPY_LIGHT);
-    let edge_glow = centre + normal * canopy_depth;
-    neon_beam(outside, to_3d(edge_glow - along * canopy_half_width, canopy_height + CANOPY_THICKNESS * 0.5), to_3d(edge_glow + along * canopy_half_width, canopy_height + CANOPY_THICKNESS * 0.5), CANOPY_STRIP_HALF_WIDTH, look.trim, false);
-    let pool = centre + normal * (canopy_depth * 0.5);
-    outside_glow.glow_fan(to_3d(pool, ground(pool).max(0.0) + CANOPY_POOL_LIFT), Vec3::new(along.x, 0.0, along.y) * CANOPY_POOL_RADIUS, Vec3::new(normal.x, 0.0, normal.y) * (canopy_depth * CANOPY_POOL_DEPTH_SHARE), CANOPY_POOL, MATERIAL_POOL);
-    outside_glow.light(Light::downward(to_3d(strip, strip_y - CANOPY_LIGHT_BELOW), CANOPY_LIGHT, CANOPY_LIGHT_BRIGHTNESS, CANOPY_LIGHT_RANGE, CANOPY_LIGHT_CONE));
-    // the name over it
-    let sign_y = canopy_height + CANOPY_THICKNESS + SIGN_ABOVE_CANOPY + letter_height * 0.5;
-    let span = half_width.max(SIGN_SPAN * 0.5 * if doorway.kind == EntranceKind::Main { 1.0 } else { SMALL_SIGN_SHARE }).min(doorway.room);
-    let color = match doorway.kind {
-        EntranceKind::Main => look.trim,
-        _ => NEON_COLORS[(hash01(centre.x, centre.y, 41) * NEON_COLORS.len() as f32) as usize % NEON_COLORS.len()],
-    };
-    lettering(outside, outside_glow, centre - along * span, centre + along * span, sign_y, letter_height, &doorway.name.to_uppercase(), color);
-    // the landing and the steps down from it, and what walks on them
-    let landing_half_width = half_width + LANDING_OVERHANG;
-    let foot_ground = |depth: f32| ground(centre + normal * depth).min(ground(centre + normal * depth - along * landing_half_width)).min(ground(centre + normal * depth + along * landing_half_width));
-    let drop = (-foot_ground(LANDING_DEPTH)).max(0.0);
-    let flat = LANDING_DEPTH * 0.5;
-    let depth = LANDING_DEPTH.max(flat + drop / STEPS_SLOPE);
-    let steps = (drop / STEP_RISE).ceil().max(1.0) as usize;
-    let low = foot_ground(depth).min(0.0) - WALL_SINK;
-    oriented_box(outside, centre + normal * (flat * 0.5), along, landing_half_width, flat * 0.5, low, 0.0, LANDING_COLOR, None);
-    for step in 0..steps {
-        let (near, far) = (flat + (depth - flat) * step as f32 / steps as f32, flat + (depth - flat) * (step + 1) as f32 / steps as f32);
-        let top = -drop * step as f32 / steps as f32;
-        oriented_box(outside, centre + normal * ((near + far) * 0.5), along, landing_half_width, (far - near) * 0.5, low, top, LANDING_COLOR, None);
-    }
-    let ramp = |near: f32, far: f32, far_height: f32| Ramp { centre: centre + normal * ((near + far) * 0.5), axis: -normal, half_length: (far - near) * 0.5, half_width: landing_half_width, start_height: far_height, end_height: 0.0, conveyor: 0.0 };
-    collisions.ramps.push(ramp(0.0, flat, 0.0));
-    collisions.ramps.push(ramp(flat, depth, -drop));
-    // bollards across the way in
-    let row = centre + normal * (depth + BOLLARD_DISTANCE);
-    let count = ((2.0 * landing_half_width) / BOLLARD_SPACING).ceil() as usize + 1;
-    for index in 0..count {
-        let point = row + along * (-landing_half_width + 2.0 * landing_half_width * index as f32 / (count - 1) as f32);
-        let foot = ground(point);
-        oriented_box(outside, point, along, BOLLARD_HALF_SIZE, BOLLARD_HALF_SIZE, foot - WALL_SINK, foot + BOLLARD_HEIGHT, BOLLARD_COLOR, None);
-        let band = to_3d(point, foot + BOLLARD_HEIGHT - BOLLARD_BAND_DROP);
-        let half = Vec3::new(along.x, 0.0, along.y) * BOLLARD_HALF_SIZE;
-        glow_beam(outside, band - half, band + half, BOLLARD_HALF_SIZE + BOLLARD_BAND_OVERHANG, look.trim);
-        // the band's light on the paving before the bollard
-        let out = Vec3::new(normal.x, 0.0, normal.y);
-        let lamp = band + out * (BOLLARD_HALF_SIZE + BOLLARD_LIGHT_OUT);
-        outside.light(Light::aimed(lamp, out + Vec3::NEG_Y * BOLLARD_LIGHT_DIP, look.trim, BOLLARD_LIGHT_BRIGHTNESS, BOLLARD_LIGHT_RANGE, BOLLARD_LIGHT_CONE).nearby());
-        oriented_box_walls(walls, point, along, BOLLARD_HALF_SIZE, BOLLARD_HALF_SIZE);
+        let top = if storey + 1 < storeys { floor_of(storey + 1) } else { roof };
+        mesh.quad([to_3d(start, bottom), to_3d(end, bottom), to_3d(end, top), to_3d(start, top)], shade(color, -Vec3::new(normal.x, 0.0, normal.y)));
     }
 }
 
@@ -417,6 +280,12 @@ fn roofs(layout: &Layout, mesh: &mut MeshBuilder, glow: &mut MeshBuilder) {
             let parking = low && layout.plan.roof_parking;
             if layout.skylight(column, row) {
                 skylight(layout, mesh, column, row, height);
+                let glazing = height + SKYLIGHT_CURB - GLAZING_DROP;
+                for piece in &pieces {
+                    for triangle in geometry::triangulate(piece, &[]) {
+                        mesh.triangle(to_3d(triangle[0], glazing), to_3d(triangle[1], glazing), to_3d(triangle[2], glazing), shade(GLAZING_COLOR, Vec3::Y));
+                    }
+                }
             } else {
                 let color = if parking { super::deck::ASPHALT } else { ROOF_COLOR };
                 for piece in &pieces {
@@ -434,22 +303,61 @@ fn roofs(layout: &Layout, mesh: &mut MeshBuilder, glow: &mut MeshBuilder) {
                     super::deck::bay(layout, mesh, glow, column, row, height);
                 }
             }
-            // steps up to the higher roof of a neighbour (east and south; the others look back)
-            for (step_column, step_row, edge) in [(1i64, 0i64, 1usize), (0, 1, 2)] {
-                let (next_column, next_row) = (column as i64 + step_column, row as i64 + step_row);
-                if next_column as usize >= grid.columns || next_row as usize >= grid.rows || layout.clip_cell(next_column as usize, next_row as usize).is_empty() {
-                    continue;
-                }
-                let next_height = layout.roof_height(next_column as usize, next_row as usize);
-                if (next_height - height).abs() < 1e-3 {
-                    continue;
-                }
-                let corners = layout.corners(column, row);
-                let (edge_start, edge_end) = (corners[edge], corners[(edge + 1) % 4]);
+            for (start, end, next_height) in roof_steps(layout, column, row) {
                 let (bottom, top) = (height.min(next_height), height.max(next_height) + PARAPET);
-                for (start, end) in layout.clip_segment(edge_start, edge_end) {
-                    facade(layout, mesh, start, end, (bottom, bottom), top, false);
+                facade(layout, mesh, start, end, (bottom, bottom), top, false);
+            }
+        }
+    }
+}
+
+/// The steps from the roof over a cell to the roof of a different height over a neighbour (east
+/// and south; the others look back): the pieces of their edge, and the neighbour's roof height.
+fn roof_steps(layout: &Layout, column: usize, row: usize) -> Vec<(Vec2, Vec2, f32)> {
+    let grid = layout.grid;
+    let height = layout.roof_height(column, row);
+    let mut steps = Vec::new();
+    for (step_column, step_row, edge) in [(1i64, 0i64, 1usize), (0, 1, 2)] {
+        let (next_column, next_row) = (column as i64 + step_column, row as i64 + step_row);
+        if next_column as usize >= grid.columns || next_row as usize >= grid.rows || layout.clip_cell(next_column as usize, next_row as usize).is_empty() {
+            continue;
+        }
+        let next_height = layout.roof_height(next_column as usize, next_row as usize);
+        if (next_height - height).abs() < 1e-3 {
+            continue;
+        }
+        let corners = layout.corners(column, row);
+        let (edge_start, edge_end) = (corners[edge], corners[(edge + 1) % 4]);
+        steps.extend(layout.clip_segment(edge_start, edge_end).into_iter().map(|(start, end)| (start, end, next_height)));
+    }
+    steps
+}
+
+/// The roofs seen from inside: their undersides (in the colour of the ceilings), the walls between
+/// roofs of two heights, and the skylights' frames and curbs, open to the sky.
+fn roofs_inside(layout: &Layout, mesh: &mut MeshBuilder) {
+    let grid = layout.grid;
+    let color = layout.plan.look.ceiling;
+    for row in 0..grid.rows {
+        for column in 0..grid.columns {
+            let pieces = layout.clip_cell(column, row);
+            if pieces.is_empty() {
+                continue;
+            }
+            let height = layout.roof_height(column, row);
+            if layout.skylight(column, row) {
+                skylight(layout, mesh, column, row, height);
+            } else {
+                for piece in &pieces {
+                    for triangle in geometry::triangulate(piece, &[]) {
+                        mesh.triangle(to_3d(triangle[0], height), to_3d(triangle[1], height), to_3d(triangle[2], height), shade(color, -Vec3::Y));
+                    }
                 }
+            }
+            for (start, end, next_height) in roof_steps(layout, column, row) {
+                // (facing the side of the higher roof, from under which it is seen)
+                let facing = if height > next_height { -out_normal(start, end) } else { out_normal(start, end) };
+                super::rooms::upright(mesh, start, end, height.min(next_height), height.max(next_height), color, facing);
             }
         }
     }

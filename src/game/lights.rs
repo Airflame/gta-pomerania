@@ -1,12 +1,14 @@
 //! The lights near the camera that light the scene themselves (see `render::lights`): the
-//! world's lights (street lamps, park lanterns, floodlights, the malls' lights inside, ...), the
-//! cars' headlights, tail lights and underglow, the saucers' tractor beams, the trains' head lamps
-//! and the crossings' flashing lights; and their shadow maps.
+//! world's lights (street lamps, park lanterns, floodlights, ...), the cars' headlights, tail
+//! lights and underglow, the saucers' tractor beams, the trains' head lamps and the crossings'
+//! flashing lights; inside a location, only its own (the malls' lights inside); and their shadow
+//! maps.
 
 use super::Game;
 use super::shadows::{VEHICLE_HEIGHT, VEHICLE_REACH};
 use crate::render::{Light, Mover, CITY_LIGHTS, MAX_LIGHT_MAPS_PER_FRAME};
 use crate::vehicle::{aircraft, car};
+use crate::world::LightGroup;
 use macroquad::prelude::*;
 
 /// Lamps are looked for this far past the fog's end (their light reaches what shows from a little
@@ -25,7 +27,8 @@ impl Game {
     pub(super) fn draw_light_shadows(&mut self) {
         let candidates = self.lights_near_camera();
         let movers = self.movers();
-        let changed = self.world.streaming.take_changes();
+        let mut changed = self.world.streaming.take_changes();
+        changed.extend(self.world.locations.take_changes());
         // (a screenshot draws them all at once)
         let budget = (!self.complete_world).then_some(MAX_LIGHT_MAPS_PER_FRAME);
         let to_draw = self.renderer.begin_lights(&candidates, &movers, &changed, budget);
@@ -47,13 +50,17 @@ impl Game {
         let camera = Vec2::new(renderer.camera_position.x, renderer.camera_position.z);
         let reach = renderer.fog_end + LAMP_SEARCH_MARGIN + MOVER_SEARCH_MARGIN;
         let mut movers = Vec::new();
-        for vehicle in self.vehicles.iter().filter(|vehicle| vehicle.position.distance(camera) < reach) {
+        // (inside a location the vehicles and the trains are elsewhere)
+        let outdoors = self.inside.is_none();
+        for vehicle in self.vehicles.iter().filter(|vehicle| outdoors && vehicle.position.distance(camera) < reach) {
             if vehicle.velocity.length() > STILL_SPEED || vehicle.vertical_speed.abs() > STILL_SPEED {
                 let centre = Vec3::new(vehicle.position.x, vehicle.y + VEHICLE_HEIGHT * 0.5, vehicle.position.y);
                 movers.push(Mover { centre, radius: VEHICLE_REACH });
             }
         }
-        self.trains.movers(&self.world, camera, reach, &mut movers);
+        if outdoors {
+            self.trains.movers(&self.world, camera, reach, &mut movers);
+        }
         if let Some(person) = &self.on_foot {
             movers.push(Mover { centre: Vec3::new(person.position.x, person.y + PERSON_REACH, person.position.y), radius: PERSON_REACH });
         }
@@ -67,19 +74,26 @@ impl Game {
         let city_lights = renderer.environment.light_levels[CITY_LIGHTS];
         let reach = renderer.fog_end + LAMP_SEARCH_MARGIN;
         let mut lights = Vec::new();
-        // the lights inside a building are on all day, and light only its inside
-        let indoors = self.world.interior_at(camera, renderer.camera_position.y).is_some();
-        // the chunks' lights in sight, a chunk at a time
+        // the chunks' lights in sight, a chunk at a time (inside a location, its own); the lights
+        // indoors are on all day
         let eye = renderer.camera_position;
-        let groups = self.world.streaming.lights_near(camera, reach).filter(|group| {
+        let location = self.location();
+        let groups: Box<dyn Iterator<Item = &LightGroup>> = match location {
+            Some(location) => Box::new(location.lights().iter()),
+            None => Box::new(self.world.streaming.lights_near(camera, reach)),
+        };
+        let groups = groups.filter(|group| {
             let distance = group.distance(eye);
             distance < reach && distance < group.reach && renderer.is_visible(group.min, group.max)
         });
         let lamps = groups.flat_map(|group| &group.lights).filter(|lamp| Vec2::new(lamp.position.x, lamp.position.z).distance(camera) < reach);
-        lights.extend(lamps.filter(|lamp| (lamp.indoor && indoors) || (!lamp.indoor && city_lights > 0.0)).map(|lamp| Light {
+        lights.extend(lamps.filter(|lamp| lamp.indoor || city_lights > 0.0).map(|lamp| Light {
             color: if lamp.indoor { lamp.color } else { lamp.color.map(|channel| channel * city_lights) },
             ..*lamp
         }));
+        if location.is_some() {
+            return lights;
+        }
         self.trains.lights(&self.world, camera, reach, city_lights, &mut lights);
         for (index, vehicle) in self.vehicles.iter().enumerate().filter(|(_, vehicle)| vehicle.position.distance(camera) < reach) {
             if vehicle.kind.flies() {

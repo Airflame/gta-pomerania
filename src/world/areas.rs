@@ -2,7 +2,8 @@
 //! parallel parts that are joined in order.
 
 use super::chunks::{Chunks, Keep};
-use super::indoor::Interior;
+use super::indoor::Ramp;
+use super::locations::Location;
 use super::map2d::Map2D;
 use super::ribbons::conformed_in_chunks;
 use super::roads::{RoadKind, Roads};
@@ -25,8 +26,9 @@ pub(super) struct AreasPart {
     pub(super) map: Map2D,
     /// land use for the 2D map: (layer height, triangle, colour)
     pub(super) ground: Vec<(f32, [Vec2; 3], [u8; 3])>,
-    /// buildings that can be walked into
-    pub(super) interiors: Vec<Interior>,
+    /// the insides of buildings, and the landings and steps outside their doors
+    pub(super) locations: Vec<Location>,
+    pub(super) doorsteps: Vec<Ramp>,
     pub(super) building_count: usize,
     pub(super) tree_count: usize,
     /// bushes, clumps of reeds and grass, hay bales
@@ -41,7 +43,8 @@ impl AreasPart {
         self.map.lines.extend(part.map.lines);
         self.map.outlines.extend(part.map.outlines);
         self.ground.extend(part.ground);
-        self.interiors.extend(part.interiors);
+        self.locations.extend(part.locations);
+        self.doorsteps.extend(part.doorsteps);
         self.building_count += part.building_count;
         self.tree_count += part.tree_count;
         self.plant_count += part.plant_count;
@@ -241,7 +244,7 @@ fn area_feature(part: &mut AreasPart, area: &Area, sub_layer_lift: f32, site: &S
     let chunks = &mut part.chunks;
     if area.tags.contains_key("building") {
         part.building_count += 1;
-        let built_as_landmark = malls::try_build(chunks, area, &mut part.walls, &mut part.map, &mut part.interiors, &hints.malls)
+        let built_as_landmark = malls::try_build(chunks, area, &mut part.walls, &mut part.map, &mut part.locations, &mut part.doorsteps, &hints.malls)
             || park::try_build(chunks, area, &mut part.walls, &mut part.map)
             || campus::try_build(chunks, area, &mut part.walls, &mut part.map)
             || landmarks::try_build(chunks, area, &mut part.walls, &mut part.map, hints);

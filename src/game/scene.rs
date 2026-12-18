@@ -1,10 +1,10 @@
 //! Drawing the 3D world: the sky and the light of the time of day, the season and the weather,
 //! the fog, the ground, the city and the vehicles, the water over them, their lights, and the rain
-//! and snow.
+//! and snow. Inside a location only the location and the player are drawn, under the sky.
 
 use super::person::PLAYER_LOOK;
 use super::{CameraMode, Game};
-use crate::render::SurfaceKind;
+use crate::render::{GpuMesh, Renderer, SurfaceKind};
 use crate::scenery::mielno;
 use crate::terrain;
 use crate::vehicle::Vehicle;
@@ -54,6 +54,7 @@ impl Game {
     /// Draws the scene from `eye` looking at `target`.
     pub(super) fn draw_world(&mut self, eye: Vec3, target: Vec3, up: Vec3) {
         let player = self.player_index().filter(|_| self.on_foot.is_none());
+        let indoors = self.location().is_some();
         let renderer = &mut self.renderer;
         renderer.set_time_of_day(self.time_of_day, self.calendar.declination());
         // the colours of the season, then the weather's sky, light and ground
@@ -82,7 +83,7 @@ impl Game {
         // made of layers a few centimetres apart, which a near plane at 0.8 m can only keep
         // apart for a few hundred metres (they flicker beyond); from up high that is all of it.
         // 0.5 keeps everything in the view frustum that is at least 2 x near away behind it.
-        let free = eye.y - terrain::highest_near(eye_point, FREE_SPACE_RADIUS) - self.world.skyline.tallest_near(eye_point, FREE_SPACE_RADIUS) - FREE_SPACE_MARGIN;
+        let free = if indoors { 0.0 } else { eye.y - terrain::highest_near(eye_point, FREE_SPACE_RADIUS) - self.world.skyline.tallest_near(eye_point, FREE_SPACE_RADIUS) - FREE_SPACE_MARGIN };
         let mut near = (NEAR_PLANE_SHARE * free.min(MAX_FREE_SPACE)).max(MIN_NEAR_PLANE);
         // The player's vehicle may be closer than that: then it gets a pass of its own.
         let mut overlay = None;
@@ -103,7 +104,6 @@ impl Game {
         let time = get_time();
         renderer.time = time as f32;
         // rain and snow falling around the camera (not indoors)
-        let indoors = self.world.interior_at(Vec2::new(eye.x, eye.z), eye.y).is_some();
         let precipitation = if indoors { Vec::new() } else { self.weather.precipitation(eye, self.camera_velocity, &renderer.environment, (time % PRECIPITATION_TIME_WRAP) as f32) };
 
         // Depth in two parts, the far one drawn first and the near one over it on a cleared depth
@@ -131,7 +131,9 @@ impl Game {
                 self.renderer.begin_overlay();
             }
             self.draw_opaque(overlay);
-            self.draw_water();
+            if !indoors {
+                self.draw_water();
+            }
             if overlap != 1.0 {
                 self.renderer.set_camera(eye, target, up, field_of_view, aspect, range_near, range_far);
             }
@@ -162,32 +164,32 @@ impl Game {
         }
     }
 
-    /// The opaque scene (all but vehicle `overlay`), for the renderer's camera.
+    /// The opaque scene (all but vehicle `overlay`), for the renderer's camera: the world, or
+    /// the location the player is in.
     fn draw_opaque(&self, overlay: Option<usize>) {
         let renderer = &self.renderer;
         let camera = Vec2::new(renderer.camera_position.x, renderer.camera_position.z);
-        for ground in self.world.streaming.ground() {
-            if renderer.is_visible(ground.min, ground.max) {
-                renderer.draw(ground, Mat4::IDENTITY, [1.0; 3]);
-            }
-        }
-        for chunk in self.world.streaming.opaque() {
-            if renderer.is_visible(chunk.min, chunk.max) {
-                renderer.draw(chunk, Mat4::IDENTITY, [1.0; 3]);
-            }
+        let location = self.location();
+        if let Some(location) = location {
+            draw_visible(renderer, location.opaque());
+        } else {
+            draw_visible(renderer, self.world.streaming.ground());
+            draw_visible(renderer, self.world.streaming.opaque());
         }
         // vehicles, their shadows and the player stay clean of snow
         renderer.set_surface(SurfaceKind::Vehicle);
-        for (index, vehicle) in self.vehicles.iter().enumerate() {
-            if vehicle.position.distance(camera) > renderer.fog_end {
-                continue;
+        if location.is_none() {
+            for (index, vehicle) in self.vehicles.iter().enumerate() {
+                if vehicle.position.distance(camera) > renderer.fog_end {
+                    continue;
+                }
+                self.aircraft.draw_shadow(renderer, &self.world, vehicle);
+                if overlay != Some(index) {
+                    self.draw_vehicle(vehicle);
+                }
             }
-            self.aircraft.draw_shadow(renderer, &self.world, vehicle);
-            if overlay != Some(index) {
-                self.draw_vehicle(vehicle);
-            }
+            self.trains.draw_opaque(renderer, &self.world, camera, renderer.fog_end);
         }
-        self.trains.draw_opaque(renderer, &self.world, camera, renderer.fog_end);
         // (not when looking through the player's eyes)
         if let Some(person) = self.on_foot.as_ref().filter(|_| self.camera.mode != CameraMode::Hood) {
             self.person_model.draw(renderer, &person.pose(self.camera.pitch), &PLAYER_LOOK);
@@ -208,22 +210,21 @@ impl Game {
         }
     }
 
-    /// Additive lights: lamp pools and halos, the lights inside the malls (hidden behind their
-    /// walls), headlights, underglow (all but vehicle `overlay`).
+    /// Additive lights: lamp pools and halos, the lights of the malls (hidden behind their walls),
+    /// headlights, underglow (all but vehicle `overlay`); inside a location, its own.
     fn draw_glow(&self, overlay: Option<usize>) {
         let renderer = &self.renderer;
         let camera = Vec2::new(renderer.camera_position.x, renderer.camera_position.z);
-        for chunk in self.world.streaming.glow() {
-            if renderer.is_visible(chunk.min, chunk.max) {
-                renderer.draw(chunk, Mat4::IDENTITY, [1.0; 3]);
-            }
+        if let Some(location) = self.location() {
+            draw_visible(renderer, location.glow());
+            renderer.begin_occluded_glow();
+            draw_visible(renderer, location.occluded_glow());
+            renderer.end_occluded_glow();
+            return;
         }
+        draw_visible(renderer, self.world.streaming.glow());
         renderer.begin_occluded_glow();
-        for chunk in self.world.streaming.occluded_glow() {
-            if renderer.is_visible(chunk.min, chunk.max) {
-                renderer.draw(chunk, Mat4::IDENTITY, [1.0; 3]);
-            }
-        }
+        draw_visible(renderer, self.world.streaming.occluded_glow());
         renderer.end_occluded_glow();
         self.trains.draw_glow(renderer, &self.world, camera, renderer.fog_end);
         for (index, vehicle) in self.vehicles.iter().enumerate() {
@@ -250,5 +251,14 @@ impl Game {
         let renderer = &self.renderer;
         renderer.draw(&self.models[vehicle.kind.index()], vehicle.body_transform(), vehicle.color);
         self.aircraft.draw_parts(renderer, vehicle);
+    }
+}
+
+/// Draws the meshes in view of the renderer's camera.
+pub(super) fn draw_visible<'a>(renderer: &Renderer, meshes: impl IntoIterator<Item = &'a GpuMesh>) {
+    for mesh in meshes {
+        if renderer.is_visible(mesh.min, mesh.max) {
+            renderer.draw(mesh, Mat4::IDENTITY, [1.0; 3]);
+        }
     }
 }

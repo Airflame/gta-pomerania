@@ -60,7 +60,8 @@
   * mostly broadleaf trees and few palms. The city's oldest tree, a maple that is a natural monument, is a big
     spreading tree, like the other natural-monument trees.
 * **The shopping malls** (see `src/scenery/malls/`), on their real OSM footprints, can be walked into through their
-  entrances. Their two storeys are laid out after the real ones, with the anchors and shops of the tenant lists, and
+  entrances: their insides are locations of their own, loaded as the player comes near and drawn without the world
+  around them. Their two storeys are laid out after the real ones, with the anchors and shops of the tenant lists, and
   given a mallsoft look inside: pastel checkered floors, neon coves and balustrades, palms, glowing fountains, classical
   busts in pink light and orb lamps floating over the voids, all in their own soft light whatever the time of day.
   * **Forum Koszalin** (ul. Paderewskiego 1, opened 2008 as Atrium Koszalin): a long gallery under skylights from the

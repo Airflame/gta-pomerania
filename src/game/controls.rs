@@ -54,6 +54,8 @@ const RESORT_DEPARTURE: f32 = 0.3;
 const MAP_ZOOM_STEP: f32 = 1.2;
 const MIN_MAP_ZOOM: f32 = 0.8;
 const MAX_MAP_ZOOM: f32 = 48.0;
+/// The map starts this many notches zoomed in from the whole map: about the city of Koszalin.
+const DEFAULT_MAP_ZOOM_NOTCHES: i32 = 16;
 /// Each notch of the mouse wheel moves the camera this factor nearer, within these limits.
 const CAMERA_ZOOM_STEP: f32 = 0.88;
 const MIN_CAMERA_ZOOM: f32 = 0.4;
@@ -65,6 +67,11 @@ const LOOK_PER_PIXEL: f32 = 0.0012;
 /// is let go, in a vehicle once the mouse has stood still this long (s).
 const ORBIT_RETURN_RATE: f32 = 1.5;
 const ORBIT_RETURN_DELAY: f32 = 1.5;
+
+/// The map's zoom at the start of the game.
+pub(super) fn default_map_zoom() -> f32 {
+    MAP_ZOOM_STEP.powi(DEFAULT_MAP_ZOOM_NOTCHES)
+}
 
 impl Game {
     /// Map (and R on it: the railway map), help, camera mode, getting in and out, weather,
@@ -179,16 +186,6 @@ impl Game {
         }
     }
 
-    /// A message when the player walks into a mall.
-    pub(super) fn greet_mall(&mut self) {
-        let mall = self.interior().map(|interior| (interior.name, interior.greeting));
-        if let Some((name, greeting)) = mall
-            && self.in_mall != Some(name)
-        {
-            self.show_message(greeting);
-        }
-        self.in_mall = mall.map(|(name, _)| name);
-    }
 
     /// R: back to the road (not on the map, where it shows the railway), N: the car menu, J: the
     /// aircraft menu.

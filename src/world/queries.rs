@@ -1,7 +1,7 @@
 //! What the game asks the world: collisions, the height of what is under a vehicle, lines of
-//! sight, the interiors, and the names of streets and places.
+//! sight, and the names of streets and places. (Inside a location the game asks its interior
+//! instead, see `Surroundings`.)
 
-use super::indoor::Interior;
 use super::lines::{Surface, SurfaceSegment};
 use super::places::place_at;
 use super::World;
@@ -26,55 +26,60 @@ const CARRY_ON_WIDTH_TOLERANCE: f32 = 0.5;
 const STREET_NAME_REACH: f32 = 30.0;
 const SIDE_ROAD_NAME_PENALTY: f32 = 8.0;
 
+/// Pushes a circle out of the walls that `walls_near` hands over: called with the corners of a
+/// box (`min`, `max`), it visits each wall that may reach into it. Returns the accumulated push
+/// normal (zero if none).
+pub(super) fn push_circle(centre: &mut Vec2, radius: f32, walls_near: impl Fn(Vec2, Vec2, &mut dyn FnMut(Vec2, Vec2))) -> Vec2 {
+    let mut total = Vec2::ZERO;
+    for _ in 0..COLLISION_PASSES {
+        let start = *centre;
+        // (penetration, push direction) of the deepest wall
+        let mut deepest: Option<(f32, Vec2)> = None;
+        let mut test = |wall_start: Vec2, wall_end: Vec2| {
+            let (closest, _) = geometry::closest_point_on_segment(start, wall_start, wall_end);
+            let away = start - closest;
+            let distance = away.length();
+            if distance < radius {
+                let normal = if distance > 1e-4 {
+                    away / distance
+                } else {
+                    Vec2::new(wall_end.y - wall_start.y, wall_start.x - wall_end.x).normalize_or_zero()
+                };
+                let penetration = radius - distance;
+                if deepest.is_none_or(|(deepest_penetration, _)| penetration > deepest_penetration) {
+                    deepest = Some((penetration, normal));
+                }
+            }
+        };
+        walls_near(start - Vec2::splat(radius), start + Vec2::splat(radius), &mut test);
+        let Some((penetration, normal)) = deepest else { break };
+        *centre += normal * (penetration + COLLISION_SLACK);
+        total += normal;
+    }
+    total.normalize_or_zero()
+}
+
 impl World {
-    /// Push a circle at height `y` out of building walls and the barriers (and walls inside
-    /// buildings) at that height.
+    /// Push a circle at height `y` out of building walls and the barriers at that height.
     /// Returns accumulated push normal (zero if none).
     pub fn collide_circle(&self, centre: &mut Vec2, radius: f32, y: f32) -> Vec2 {
-        let mut total = Vec2::ZERO;
-        for _ in 0..COLLISION_PASSES {
-            let start = *centre;
-            // (penetration, push direction) of the deepest wall
-            let mut deepest: Option<(f32, Vec2)> = None;
-            let mut test = |wall_start: Vec2, wall_end: Vec2| {
-                let (closest, _) = geometry::closest_point_on_segment(start, wall_start, wall_end);
-                let away = start - closest;
-                let distance = away.length();
-                if distance < radius {
-                    let normal = if distance > 1e-4 {
-                        away / distance
-                    } else {
-                        Vec2::new(wall_end.y - wall_start.y, wall_start.x - wall_end.x).normalize_or_zero()
-                    };
-                    let penetration = radius - distance;
-                    if deepest.is_none_or(|(deepest_penetration, _)| penetration > deepest_penetration) {
-                        deepest = Some((penetration, normal));
-                    }
-                }
-            };
-            self.wall_grid.query(start - Vec2::splat(radius), start + Vec2::splat(radius), |index| {
+        push_circle(centre, radius, |min, max, test| {
+            self.wall_grid.query(min, max, |index| {
                 let (wall_start, wall_end) = self.walls[index as usize];
                 test(wall_start, wall_end);
             });
-            self.barrier_grid.query(start - Vec2::splat(radius), start + Vec2::splat(radius), |index| {
+            self.barrier_grid.query(min, max, |index| {
                 let barrier = &self.barriers[index as usize];
                 if y >= barrier.bottom && y <= barrier.top {
                     test(barrier.start, barrier.end);
                 }
             });
-            for interior in &self.interiors {
-                interior.barriers_at(start - Vec2::splat(radius), start + Vec2::splat(radius), y, &mut test);
-            }
-            let Some((penetration, normal)) = deepest else { break };
-            *centre += normal * (penetration + COLLISION_SLACK);
-            total += normal;
-        }
-        total.normalize_or_zero()
+        })
     }
 
     /// Height of what can be stood or driven on at `point`, for something now at height `y`:
     /// the ground, or a bridge or ramp at most a step above `y` (so the road under a bridge
-    /// stays under it), or a floor or escalator inside a building.
+    /// stays under it), or the landing and steps at a building's door.
     ///
     /// A segment's surface also covers a round cap past its ends, at the height of the end. That
     /// fills the corners of bends, but on a slope the cap of a segment further on (higher up a
@@ -140,7 +145,7 @@ impl World {
         // a platform or a ramp up to one, where it is no higher than a step
         let platform = self.railway.standing_height(point).filter(|top| *top <= y + MAX_STEP_UP);
         let outdoors = platform.map_or(outdoors, |top| outdoors.max(top));
-        self.interiors.iter().filter_map(|interior| interior.floor_height(point, y)).fold(outdoors, f32::max)
+        self.doorsteps.iter().filter_map(|ramp| ramp.height_at(point)).filter(|height| *height <= y + MAX_STEP_UP).fold(outdoors, f32::max)
     }
 
     /// Fraction along `from`-`to` of the first building wall hit (1.0 if none).
@@ -151,25 +156,6 @@ impl World {
             nearest = nearest.min(ray_fraction(from, to, wall_start, wall_end));
         });
         nearest
-    }
-
-    /// As `raycast`, also stopped by the walls inside buildings that stand at height `y`.
-    pub fn raycast_at(&self, from: Vec2, to: Vec2, y: f32) -> f32 {
-        let mut nearest = self.raycast(from, to);
-        for interior in &self.interiors {
-            interior.barriers_at(from.min(to), from.max(to), y, |wall_start, wall_end| nearest = nearest.min(ray_fraction(from, to, wall_start, wall_end)));
-        }
-        nearest
-    }
-
-    /// The building that `point` at height `y` is inside, under its roof.
-    pub fn interior_at(&self, point: Vec2, y: f32) -> Option<&Interior> {
-        self.interiors.iter().find(|interior| interior.shelters(point, y))
-    }
-
-    /// How fast an escalator under `point` at height `y` carries what stands on it.
-    pub fn conveyor(&self, point: Vec2, y: f32) -> Vec2 {
-        self.interiors.iter().filter(|interior| interior.near(point, 0.0)).map(|interior| interior.conveyor(point, y)).sum()
     }
 
     /// The name of the street at `point`.
@@ -205,7 +191,7 @@ impl World {
 
 /// Fraction along the ray `from`-`to` where it crosses the wall `wall_start`-`wall_end` (1.0 if it
 /// does not).
-fn ray_fraction(from: Vec2, to: Vec2, wall_start: Vec2, wall_end: Vec2) -> f32 {
+pub(super) fn ray_fraction(from: Vec2, to: Vec2, wall_start: Vec2, wall_end: Vec2) -> f32 {
     let (ray, wall) = (to - from, wall_end - wall_start);
     let denominator = ray.perp_dot(wall);
     if denominator.abs() < 1e-9 {

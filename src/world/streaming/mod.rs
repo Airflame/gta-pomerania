@@ -33,17 +33,44 @@ const REQUIRED_DISTANCE: f32 = 400.0;
 /// waits for the regions anyway.
 const UPLOAD_VERTICES_PER_FRAME: usize = 1_500_000;
 
+/// The meshes of a region's chunks (or a location's) on the GPU, and their lights.
+#[derive(Default)]
+pub struct LoadedMeshes {
+    pub opaque: Vec<GpuMesh>,
+    pub glow: Vec<GpuMesh>,
+    pub occluded_glow: Vec<GpuMesh>,
+    pub water: Vec<GpuMesh>,
+    /// the lamps that light the scene near the camera
+    pub lights: Vec<LightGroup>,
+}
+
+impl LoadedMeshes {
+    /// Uploads the meshes of `chunks`.
+    pub(in crate::world) fn upload(renderer: &Renderer, chunks: &Chunks) -> LoadedMeshes {
+        let upload_all = |meshes: &HashMap<_, MeshBuilder>| meshes.values().filter_map(|mesh| renderer.upload(mesh)).collect::<Vec<_>>();
+        LoadedMeshes {
+            opaque: upload_all(&chunks.opaque),
+            glow: upload_all(&chunks.glow),
+            occluded_glow: upload_all(&chunks.occluded_glow),
+            water: upload_all(&chunks.water),
+            lights: lights::light_groups(chunks),
+        }
+    }
+
+    /// Frees the meshes on the GPU.
+    pub(in crate::world) fn free(self, renderer: &Renderer) {
+        for mesh in self.opaque.into_iter().chain(self.glow).chain(self.occluded_glow).chain(self.water) {
+            renderer.free(mesh);
+        }
+    }
+}
+
 /// A region's meshes on the GPU.
 #[derive(Default)]
 struct LoadedRegion {
-    opaque: Vec<GpuMesh>,
-    glow: Vec<GpuMesh>,
-    occluded_glow: Vec<GpuMesh>,
-    water: Vec<GpuMesh>,
+    meshes: LoadedMeshes,
     /// the full grid of the terrain (empty off the grid, where the coarse ground stays)
     ground: Vec<GpuMesh>,
-    /// the lamps that light the scene near the camera
-    lights: Vec<LightGroup>,
 }
 
 /// What stands in a region may reach this far past its edge (a builder puts an object into the
@@ -165,7 +192,8 @@ impl Streaming {
         for key in far {
             if let Some(region) = self.loaded.remove(&key) {
                 self.changes.push(region_area(key));
-                for mesh in region.opaque.into_iter().chain(region.glow).chain(region.occluded_glow).chain(region.water).chain(region.ground) {
+                region.meshes.free(renderer);
+                for mesh in region.ground {
                     renderer.free(mesh);
                 }
             }
@@ -230,16 +258,8 @@ impl Streaming {
             crate::parallel::drop_later(region.chunks);
             return;
         }
-        let upload_all = |meshes: &HashMap<_, MeshBuilder>| meshes.values().filter_map(|mesh| renderer.upload(mesh)).collect::<Vec<_>>();
-        let chunks = &region.chunks;
-        let loaded = LoadedRegion {
-            opaque: upload_all(&chunks.opaque),
-            glow: upload_all(&chunks.glow),
-            occluded_glow: upload_all(&chunks.occluded_glow),
-            water: upload_all(&chunks.water),
-            ground: region.ground.iter().filter_map(|mesh| renderer.upload(mesh)).collect(),
-            lights: lights::light_groups(chunks),
-        };
+        let meshes = LoadedMeshes::upload(renderer, &region.chunks);
+        let loaded = LoadedRegion { meshes, ground: region.ground.iter().filter_map(|mesh| renderer.upload(mesh)).collect() };
         self.loaded.insert(region.key, loaded);
         self.changes.push(region_area(region.key));
         // the CPU copies are no longer needed
@@ -262,32 +282,32 @@ impl Streaming {
     /// The lights of the loaded regions within `radius` of `point` (and some a little further),
     /// in groups.
     pub fn lights_near(&self, point: Vec2, radius: f32) -> impl Iterator<Item = &LightGroup> {
-        self.loaded.iter().filter(move |(key, _)| distance_to(**key, point) <= radius).flat_map(|(_, region)| &region.lights)
+        self.loaded.iter().filter(move |(key, _)| distance_to(**key, point) <= radius).flat_map(|(_, region)| &region.meshes.lights)
     }
 
     /// The opaque chunks of the loaded regions.
     pub fn opaque(&self) -> impl Iterator<Item = &GpuMesh> {
-        self.loaded.values().flat_map(|region| &region.opaque)
+        self.loaded.values().flat_map(|region| &region.meshes.opaque)
     }
 
     /// The opaque chunks of the loaded regions within `radius` of `point` (in plan, m).
     pub fn opaque_near(&self, point: Vec2, radius: f32) -> impl Iterator<Item = &GpuMesh> {
-        self.loaded.iter().filter(move |(key, _)| distance_to(**key, point) <= radius).flat_map(|(_, region)| &region.opaque)
+        self.loaded.iter().filter(move |(key, _)| distance_to(**key, point) <= radius).flat_map(|(_, region)| &region.meshes.opaque)
     }
 
     /// Lakes, ponds and rivers, drawn in the water pass.
     pub fn water(&self) -> impl Iterator<Item = &GpuMesh> {
-        self.loaded.values().flat_map(|region| &region.water)
+        self.loaded.values().flat_map(|region| &region.meshes.water)
     }
 
     /// Additive light geometry (lamp pools, halos), drawn after the opaque chunks.
     pub fn glow(&self) -> impl Iterator<Item = &GpuMesh> {
-        self.loaded.values().flat_map(|region| &region.glow)
+        self.loaded.values().flat_map(|region| &region.meshes.glow)
     }
 
-    /// Additive lights that nearer geometry hides (the malls' lights), drawn with them.
+    /// Additive lights that nearer geometry hides (the malls' signs and canopies), drawn with them.
     pub fn occluded_glow(&self) -> impl Iterator<Item = &GpuMesh> {
-        self.loaded.values().flat_map(|region| &region.occluded_glow)
+        self.loaded.values().flat_map(|region| &region.meshes.occluded_glow)
     }
 }
 

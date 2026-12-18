@@ -2,14 +2,16 @@
 //! a drivable road graph and lookup structures (street names, districts, the names of lakes and
 //! rivers). `build` is the global
 //! pass at startup, which works out everything but the meshes; the meshes are built a region at
-//! a time as the camera comes near (`streaming`). `testing` builds a small world without the GPU
-//! for unit tests. `railway` works out the tracks, stations and train services.
+//! a time as the camera comes near (`streaming`); the insides of buildings are `locations` of their
+//! own, loaded as the player comes near their doors. `testing` builds a small world without the
+//! GPU for unit tests. `railway` works out the tracks, stations and train services.
 
 mod areas;
 mod chunks;
 pub mod elevation;
 pub mod indoor;
 mod lines;
+pub mod locations;
 mod map2d;
 mod places;
 mod polyline;
@@ -23,6 +25,7 @@ mod street_lamps;
 mod streaming;
 mod structures;
 mod style;
+mod surroundings;
 #[cfg(test)]
 mod testing;
 mod vegetation;
@@ -36,7 +39,7 @@ use crate::water::SEA_LEVEL;
 use crate::scenery::{landmarks, mielno, props, stations};
 use crate::terrain;
 use areas::Site;
-use chunks::{region_at, region_bounds, Keep, RegionKey};
+use chunks::{region_at, region_bounds, RegionKey};
 use lines::{Density, LinesContext, LinesPart, StreetNames};
 use macroquad::math::Vec2;
 use map2d::build_labels;
@@ -44,8 +47,9 @@ use railway::Railway;
 use streaming::{RegionSource, Streaming};
 use style::{map_area_color, WATER_COLOR};
 
-pub use chunks::Chunks;
+pub use chunks::{Chunks, Keep};
 pub use indoor::Interior;
+pub use locations::{Location, Locations};
 pub use lines::{Surface, SurfaceSegment, TUNNEL_LIGHT_COLOR};
 pub use map2d::{join_chains, Map2D, MapLine, StreetLabel};
 pub use places::{Place, PlaceKind};
@@ -53,8 +57,10 @@ pub use polyline::{perp, point_at, polyline_length};
 pub use road_graph::{Edge, RoadGraph};
 pub use roads::{road_style, RoadKind, RoadSegment, RoadStyle, Roads};
 pub use skyline::Skyline;
+pub use streaming::LightGroup;
 pub use structures::Barrier;
 pub use style::{divide_color, parse_color, parse_number, pick, scale_color, NEON_COLORS};
+pub use surroundings::Surroundings;
 pub use vegetation::{palm, palm_trunk};
 pub use water_names::{LakeName, RiverName, WaterNames};
 
@@ -69,8 +75,10 @@ pub struct World {
     /// parapets and guard rails on bridges and ramps (they only stop what is at their height)
     barriers: Vec<Barrier>,
     barrier_grid: Grid,
-    /// buildings that can be walked into (the shopping malls)
-    pub interiors: Vec<Interior>,
+    /// the insides of buildings, reached through their doors (the shopping malls)
+    pub locations: Locations,
+    /// the landings and steps outside the doors of the locations
+    doorsteps: Vec<indoor::Ramp>,
     /// raised roads and railways (bridges, ramps): what vehicles can drive on above the ground
     surfaces: Vec<Surface>,
     surface_segments: Vec<SurfaceSegment>,
@@ -141,7 +149,7 @@ fn coarse_ground(renderer: &Renderer, bounds_min: Vec2, bounds_max: Vec2) -> Vec
 }
 
 /// The global pass: everything but the meshes (collision, the road graph, the 2D map, the
-/// labels, the malls' interiors), for the whole map. The builders run as they would for the
+/// labels, the locations and their doors), for the whole map. The builders run as they would for the
 /// meshes, but keep none (see `Keep::Nothing`); then the worker that builds the regions' meshes
 /// takes over the data.
 pub fn build(mut data: MapData, sea_triangles: &[[Vec2; 3]], renderer: &Renderer) -> World {
@@ -176,7 +184,8 @@ pub fn build(mut data: MapData, sea_triangles: &[[Vec2; 3]], renderer: &Renderer
     let all_areas: Vec<u32> = (0..data.areas.len() as u32).collect();
     let (areas, _) = areas::area_features(&data, &all_areas, &lifts, &site, &hints, keep);
     let mut walls = areas.walls;
-    let interiors = areas.interiors;
+    let locations = Locations::new(areas.locations);
+    let doorsteps = areas.doorsteps;
     let building_count = areas.building_count;
     // Map: the sea, areas by layer, then the buildings on top
     let mut ground = areas.ground;
@@ -254,7 +263,8 @@ pub fn build(mut data: MapData, sea_triangles: &[[Vec2; 3]], renderer: &Renderer
         wall_grid,
         barriers,
         barrier_grid,
-        interiors,
+        locations,
+        doorsteps,
         surfaces,
         surface_segments,
         surface_grid,
@@ -279,5 +289,14 @@ impl World {
     /// (see `Streaming::update`); with `complete` it waits for all of them.
     pub fn stream(&mut self, renderer: &Renderer, camera: Vec2, radius: f32, complete: bool) {
         self.streaming.update(renderer, &mut self.skyline, camera, radius, complete);
+    }
+
+    /// Where something in location `inside` (None: out in the world) is: the location's interior,
+    /// if it is loaded, else the world.
+    pub fn surroundings(&self, inside: Option<usize>) -> Surroundings<'_> {
+        match inside.and_then(|index| self.locations.loaded(index)) {
+            Some(location) => Surroundings::Indoors(&location.interior),
+            None => Surroundings::Outdoors(self),
+        }
     }
 }

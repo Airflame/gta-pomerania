@@ -188,12 +188,12 @@ impl Game {
         self.hud.text(ATTRIBUTION, attribution_x, screen_h - ATTRIBUTION_ABOVE_BOTTOM, ATTRIBUTION_SIZE, ATTRIBUTION_COLOR);
     }
 
-    /// District and street, right-aligned to `right` upwards from `baseline`. Returns the
-    /// baseline above them.
+    /// District and street (in a location: its name and the floor), right-aligned to `right`
+    /// upwards from `baseline`. Returns the baseline above them.
     fn draw_location(&mut self, point: Vec2, right: f32, baseline: f32) -> f32 {
-        // in a mall: its name and the floor
-        if let Some(interior) = self.interior() {
-            let (name, storey) = (interior.name, interior.storey_at(point, self.player_height() + INDOOR_PROBE).unwrap_or(0));
+        if let (Some(inside), Some(interior), Some(person)) = (self.inside, self.interior(), &self.on_foot) {
+            let name = self.world.locations.list[inside.location].name;
+            let storey = interior.storey_at(person.position, self.player_height() + INDOOR_PROBE).unwrap_or(0);
             let floor = if storey == 0 { "parter".to_string() } else { format!("piętro {storey}") };
             self.hud.neon_right(name, right, baseline, DISTRICT_SIZE, CYAN);
             self.hud.neon_right(&floor, right, baseline - DISTRICT_SPACING, STREET_SIZE, PINK);

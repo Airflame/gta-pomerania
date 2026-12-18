@@ -41,7 +41,8 @@ impl Game {
     /// AI traffic: each car follows its route and stops for what is in front of it.
     pub(super) fn drive_traffic(&mut self, dt: f32) {
         let others: Vec<(Vec2, Vec2, bool, f32)> = self.vehicles.iter().map(|vehicle| (vehicle.position, forward(vehicle.heading), vehicle.altitude() < AIRBORNE, vehicle.y)).collect();
-        let person = self.on_foot.as_ref().map(|person| (person.position, person.y));
+        // (not the player inside a location)
+        let person = self.on_foot.as_ref().filter(|_| self.inside.is_none()).map(|person| (person.position, person.y));
         // trains, and the level crossings closed for them
         let obstacles = self.train_obstacles();
         // slower in the rain, the snow and the fog

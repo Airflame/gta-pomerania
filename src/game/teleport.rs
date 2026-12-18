@@ -53,6 +53,8 @@ impl Game {
         let right = Vec2::new(-heading.sin(), heading.cos());
         let position = node_position + right * lane;
         let y = self.world.surface_height(position, node.y);
+        // (out of any location, onto the road)
+        self.inside = None;
         // clear traffic near the destination
         self.vehicles.retain(|vehicle| vehicle.is_player || vehicle.position.distance(node_position) > CLEARED_RADIUS);
         // off a train, on foot

@@ -29,11 +29,11 @@ pub struct Args {
     pub loading: bool,
     /// start at this landmark (`--at`, numbered like the keys: 1-9, then 0 for the tenth)
     pub landmark: Option<usize>,
-    /// start with the full-screen map open (`--map`, or `--map railway` for the railway map), at
-    /// this zoom
+    /// start with the full-screen map open (`--map`, or `--map railway` for the railway map); and
+    /// the map's zoom (`--map-zoom`, 1: the whole map fits the screen; none: the game's default)
     pub map: bool,
     pub railway_map: bool,
-    pub map_zoom: f32,
+    pub map_zoom: Option<f32>,
     /// start with a menu open (`--menu`, or `--menu settings` on its settings page,
     /// `--menu cars` / `--menu aircraft` for a spawn menu)
     pub menu: Option<StartMenu>,
@@ -107,7 +107,7 @@ pub fn parse_args() -> Args {
         landmark: None,
         map: false,
         railway_map: false,
-        map_zoom: 1.0,
+        map_zoom: None,
         menu: None,
         camera: None,
         yaw: None,
@@ -163,7 +163,7 @@ pub fn parse_args() -> Args {
                 took_value = page.is_some();
                 args.menu = Some(page.unwrap_or(StartMenu::Main));
             }
-            "--map-zoom" => args.map_zoom = number(1.0),
+            "--map-zoom" => args.map_zoom = Some(number(1.0)),
             "--throttle" => args.throttle = number(1.0),
             "--steer" => args.steering = number(0.0),
             "--zoom" => args.zoom = number(1.0),
