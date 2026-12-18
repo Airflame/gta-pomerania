@@ -1,0 +1,100 @@
+# Tests every push and pull request; a pushed tag `v*` also builds the Windows release zip and
+# publishes it as a GitHub release. "Run workflow" on the Actions tab builds the zip without
+# releasing it (it is kept as a workflow artifact).
+name: CI
+
+on:
+  push:
+    branches: [master]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+# A newer push to the same branch cancels the run still going for the older one.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      # The build, the tests and clippy must all stay free of warnings.
+      - name: Build
+        run: cargo build --release --locked
+        env:
+          RUSTFLAGS: -D warnings
+
+      - name: Test
+        run: cargo test --release --locked
+        env:
+          RUSTFLAGS: -D warnings
+
+      - name: Clippy
+        run: cargo clippy --release --locked -- -D warnings
+
+  package:
+    needs: test
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    permissions:
+      contents: write # to create the release
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      # The C runtime linked in statically, so the exe runs without the Visual C++ redistributable.
+      - name: Build
+        run: cargo build --release --locked
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $version = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { "dev-$($env:GITHUB_SHA.Substring(0, 7))" }
+          $name = "gta-pomerania-$version-windows-x64"
+          $folder = "dist/$name"
+          New-Item -ItemType Directory -Force "$folder/assets" | Out-Null
+
+          Copy-Item target/release/gta-pomerania.exe $folder
+          # The map (split into parts) and the elevation model; loading.png is compiled into the exe.
+          Copy-Item assets/koszalin*.json, assets/koszalin_dem.bin, assets/loading-credits.md "$folder/assets"
+          Copy-Item README.md $folder
+
+          # The zip holds one top-level folder, so it unpacks tidily.
+          Push-Location dist
+          7z a -tzip -mx=9 "$name.zip" $name
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+
+          "ZIP_NAME=$name" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ZIP_NAME }}
+          path: dist/${{ env.ZIP_NAME }}.zip
+          compression-level: 0 # already a zip
+          retention-days: 14
+
+      - name: Create GitHub release
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create $env:GITHUB_REF_NAME "dist/$env:ZIP_NAME.zip" --title $env:GITHUB_REF_NAME --generate-notes
