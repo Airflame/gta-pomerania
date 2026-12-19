@@ -141,8 +141,8 @@ impl Renderer {
     fn draw_water(&self, bindings: &Bindings, index_count: i32, model: Mat4, kind: WaterKind, bed_offset: f32, waves: &Waves) {
         let gl = unsafe { get_internal_gl() };
         let context = gl.quad_context;
-        let [sun_atlas, light_atlas, light_tiles, light_data] = self.scene_images();
-        context.apply_bindings_from_slice(&bindings.vertex_buffers, bindings.index_buffer, &[self.water.map, sun_atlas, light_atlas, light_tiles, light_data]);
+        let [sun_atlas, far_atlas, light_atlas, light_tiles, light_data] = self.scene_images();
+        context.apply_bindings_from_slice(&bindings.vertex_buffers, bindings.index_buffer, &[self.water.map, sun_atlas, far_atlas, light_atlas, light_tiles, light_data]);
         let water_uniforms = WaterUniforms {
             mvp: self.camera_relative_view_projection,
             model,

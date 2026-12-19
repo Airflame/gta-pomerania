@@ -37,8 +37,8 @@ const RADIO_VOLUME_STEP: f32 = 0.05;
 pub struct Settings {
     /// how far the scene reaches at street level, m (from up high it reaches further)
     pub render_distance: f32,
-    /// how far from the camera the lamps, signs and headlights light the scene, m (never further
-    /// than the scene itself reaches); `None`: as far as the scene reaches
+    /// how far from the camera the lamps, signs and headlights light the scene, and shadows show,
+    /// m (never further than the scene itself reaches); `None`: as far as the scene reaches
     pub light_distance: Option<f32>,
     /// how fast moving the mouse turns the camera (and the player on foot), a share of the usual
     /// (the files of older versions call it `mouse_look`)

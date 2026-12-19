@@ -165,7 +165,7 @@ void main() {
     vec3 lamp_glint = vec3(0.0);
     vec3 lamplight = vec3(0.0);
 #ifdef HAS_DERIVATIVES
-    if (key_light.y > 0.0) key_lit = key_light_reaching(to_fragment, vec3(0.0, 1.0, 0.0), key_light.y, view_distance);
+    if (key_light.y > 0.0) key_lit = key_light_reaching(to_fragment, vec3(0.0, 1.0, 0.0), key_light.y, view_distance, true);
     if (lights.x > 0.0) lamplight = lights_reaching(to_fragment, normal, view_direction, WATER_GLINT, daylight, lamp_glint);
 #endif
     glitter *= key_lit;

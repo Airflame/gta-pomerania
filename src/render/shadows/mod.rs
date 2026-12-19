@@ -3,10 +3,12 @@
 //! (`shadows.glsl`). While a shadow map is being drawn, `Renderer::draw` draws into it, so the
 //! same code draws the scene and its shadows.
 //!
-//! - `sun`: the key light's cascades (the sun by day, the moon by night)
+//! - `sun`: the key light's cascades near the camera (the sun by day, the moon by night)
+//! - `far`: its shadows beyond them, in maps kept from frame to frame
 //! - `spot`: the other lights' shadow maps, each down its light's cone
 //! - `squares`: which square of the light atlas holds which light's map, kept from frame to frame
 
+mod far;
 mod spot;
 mod squares;
 mod sun;
@@ -14,6 +16,7 @@ mod sun;
 pub use sun::{CASCADE_COUNT as SUN_CASCADE_COUNT, SUN_SHADOW_DISTANCE};
 pub use squares::{ChangedArea, Mover};
 pub(super) use sun::SunShadows;
+use far::{FarShadows, FAR_MAPS_ACROSS, FAR_MAP_COUNT};
 use squares::LightSquares;
 use sun::{CASCADES_ACROSS, CASCADE_COUNT};
 
@@ -24,6 +27,10 @@ use macroquad::prelude::{get_internal_gl, Mat4, Vec3};
 
 /// The sun atlas is this many texels across; it holds the cascades in a grid.
 const SUN_ATLAS_SIZE: u32 = 4096;
+/// The atlas of the key light's far maps is this many texels across; it holds them in a grid.
+const FAR_ATLAS_SIZE: u32 = 4096;
+/// The key light's shadows fade out over this last share of the distance they are seen from.
+const SUN_FADE_SHARE: f32 = 0.2;
 /// Self-lit geometry this near a light (m) is its own fixture (the lamp head, the neon tube, the
 /// sign it shines from), and casts no shadow from it; further off it casts like anything else.
 const FIXTURE_REACH: f32 = 1.5;
@@ -35,8 +42,15 @@ const CASTER_DEPTH_OFFSET: f32 = 4.0;
 /// The shadow pass's pipeline and the depth maps it draws into.
 pub(super) struct ShadowMaps {
     pipeline: Pipeline,
+    /// for the far maps: without the casters' depth offset, which over texels metres wide would
+    /// take the shadows of whole houses (the shader keeps the acne off instead)
+    far_pipeline: Pipeline,
     sun_atlas: TextureId,
     sun_pass: RenderPass,
+    far_atlas: TextureId,
+    far_pass: RenderPass,
+    /// what the far atlas holds
+    pub(super) far: FarShadows,
     light_atlas: TextureId,
     light_pass: RenderPass,
     /// what the light atlas's squares hold
@@ -53,6 +67,8 @@ pub(super) struct Casting {
     /// xyz: the light's position relative to the camera, w: how near it self-lit geometry casts
     /// no shadow (its own fixture; 0 for the sun and the moon), m
     pub fixture: [f32; 4],
+    /// how far from the camera casters are drawn, m (see `Renderer::is_visible`)
+    pub sight: f32,
 }
 
 /// What the shadow shader gets per draw (`shadow.vert`).
@@ -89,12 +105,20 @@ pub(super) struct SceneShadows {
     pub sun_shadow: [f32; 4],
     pub sun_cascades: [[f32; 4]; CASCADE_COUNT],
     pub sun_cascade_depths: [[f32; 4]; CASCADE_COUNT],
+    /// see `FarShadows::uniforms`
+    pub far_shadows: [[f32; 4]; FAR_MAP_COUNT * 3],
 }
 
 impl SceneShadows {
     /// No shadows (the map, or before the first shadow pass).
     pub fn none() -> SceneShadows {
-        SceneShadows { sun_shadow_view: Mat4::IDENTITY, sun_shadow: [0.0; 4], sun_cascades: [[0.0; 4]; CASCADE_COUNT], sun_cascade_depths: [[0.0; 4]; CASCADE_COUNT] }
+        SceneShadows {
+            sun_shadow_view: Mat4::IDENTITY,
+            sun_shadow: [0.0; 4],
+            sun_cascades: [[0.0; 4]; CASCADE_COUNT],
+            sun_cascade_depths: [[0.0; 4]; CASCADE_COUNT],
+            far_shadows: [[0.0; 4]; FAR_MAP_COUNT * 3],
+        }
     }
 }
 
@@ -105,6 +129,7 @@ pub(super) fn scene_shadow_uniforms() -> Vec<UniformDesc> {
         UniformDesc::new("sun_shadow", UniformType::Float4),
         UniformDesc::new("sun_cascades", UniformType::Float4).array(CASCADE_COUNT),
         UniformDesc::new("sun_cascade_depths", UniformType::Float4).array(CASCADE_COUNT),
+        UniformDesc::new("far_shadows", UniformType::Float4).array(FAR_MAP_COUNT * 3),
     ]
 }
 
@@ -150,14 +175,27 @@ impl ShadowMaps {
             ..Default::default()
         };
         let pipeline = context.new_pipeline(&[BufferLayout::default()], attributes, shader, params);
+        let far_pipeline = context.new_pipeline(&[BufferLayout::default()], attributes, shader, PipelineParams { depth_write_offset: None, ..params });
         let (sun_atlas, sun_pass) = depth_target(context, SUN_ATLAS_SIZE);
+        let (far_atlas, far_pass) = depth_target(context, FAR_ATLAS_SIZE);
         let (light_atlas, light_pass) = depth_target(context, LIGHT_ATLAS_SIZE);
-        ShadowMaps { pipeline, sun_atlas, sun_pass, light_atlas, light_pass, light_squares: LightSquares::new() }
+        ShadowMaps {
+            pipeline,
+            far_pipeline,
+            sun_atlas,
+            sun_pass,
+            far_atlas,
+            far_pass,
+            far: FarShadows::new(),
+            light_atlas,
+            light_pass,
+            light_squares: LightSquares::new(),
+        }
     }
 
-    /// The shadow maps: the sun's, the lights'.
-    pub(super) fn images(&self) -> [TextureId; 2] {
-        [self.sun_atlas, self.light_atlas]
+    /// The shadow maps: the sun's, its far ones, the lights'.
+    pub(super) fn images(&self) -> [TextureId; 3] {
+        [self.sun_atlas, self.far_atlas, self.light_atlas]
     }
 }
 
@@ -178,10 +216,11 @@ fn begin_depth_pass(context: &mut dyn RenderingBackend, pass: RenderPass, clear:
 
 impl Renderer {
     /// Starts the key light's shadow maps for a camera at `eye` looking at `target` (vertical
-    /// field of view `field_of_view`, radians, and width:height `aspect`). Returns false, with
-    /// the shadows off for the frame, when the key light casts none; else draw the casters of
-    /// each cascade (`begin_cascade`), then `end_shadows`.
-    pub fn begin_sun_shadows(&mut self, eye: Vec3, target: Vec3, field_of_view: f32, aspect: f32) -> bool {
+    /// field of view `field_of_view`, radians, and width:height `aspect`), its shadows seen up to
+    /// `distance` (m) from the camera. Returns false, with the shadows off for the frame, when the
+    /// key light casts none; else draw the casters of each cascade (`begin_cascade`), then
+    /// `end_shadows`, then the far maps (`begin_far_shadows`).
+    pub fn begin_sun_shadows(&mut self, eye: Vec3, target: Vec3, field_of_view: f32, aspect: f32, distance: f32) -> bool {
         let strength = self.environment.shadows[0];
         self.scene_shadows = SceneShadows::none();
         self.sun_shadows = None;
@@ -193,12 +232,14 @@ impl Renderer {
         let forward = (target - eye).normalize_or(Vec3::NEG_Z);
         let shadows = SunShadows::new(eye, forward, field_of_view, aspect, key_light, tile_size);
         let (sun_cascades, sun_cascade_depths) = shadows.uniforms();
-        let (fade_start, fade_end) = SunShadows::fade();
+        let fade_end = distance.max(SUN_SHADOW_DISTANCE);
+        let fade_start = fade_end * (1.0 - SUN_FADE_SHARE);
         self.scene_shadows = SceneShadows {
             sun_shadow_view: shadows.view,
             sun_shadow: [strength, 1.0 / SUN_ATLAS_SIZE as f32, fade_start, fade_end],
             sun_cascades,
             sun_cascade_depths,
+            ..SceneShadows::none()
         };
         self.sun_shadows = Some(shadows);
         self.camera_position = eye;
@@ -226,7 +267,45 @@ impl Renderer {
         gl.quad_context.apply_scissor_rect(column * tile_size, row * tile_size, tile_size, tile_size);
         let clip = shadows.clip(index);
         self.view_projection = clip * Mat4::from_translation(-self.camera_position);
-        self.casting.set(Some(Casting { clip, ground: false, fixture: [0.0; 4] }));
+        self.casting.set(Some(Casting { clip, ground: false, fixture: [0.0; 4], sight: self.fog_end }));
+    }
+
+    /// Starts the key light's far shadow maps (after its cascades, if it casts shadows), seen up to
+    /// `distance` (m) from the camera, `changed` being what has changed in the world since the
+    /// last frame. Returns the maps to be drawn this frame (with `complete` all those out of date):
+    /// draw the casters of each (`begin_far_map`), then `end_shadows`. With none, nothing is to be
+    /// drawn (and `end_shadows` is not needed).
+    pub fn begin_far_shadows(&mut self, distance: f32, changed: &[ChangedArea], complete: bool) -> Vec<usize> {
+        self.shadows.far.change(changed);
+        if self.sun_shadows.is_none() {
+            return Vec::new();
+        }
+        let key_light = Vec3::from_slice(&self.environment.key_light[..3]);
+        let tile_size = (FAR_ATLAS_SIZE / FAR_MAPS_ACROSS as u32) as f32;
+        let to_draw = self.shadows.far.update(self.camera_position, key_light, distance, SUN_SHADOW_DISTANCE, tile_size, complete);
+        self.scene_shadows.far_shadows = self.shadows.far.uniforms(self.camera_position);
+        if !to_draw.is_empty() {
+            let gl = unsafe { get_internal_gl() };
+            begin_depth_pass(gl.quad_context, self.shadows.far_pass, false);
+            gl.quad_context.apply_pipeline(&self.shadows.far_pipeline);
+        }
+        to_draw
+    }
+
+    /// Draws into the far map `index` from now on (cleared): `draw` draws shadow casters, and
+    /// `is_visible` culls against the map.
+    pub fn begin_far_map(&mut self, index: usize) {
+        let tile_size = (FAR_ATLAS_SIZE / FAR_MAPS_ACROSS as u32) as i32;
+        let (x, y) = ((index % FAR_MAPS_ACROSS) as i32 * tile_size, (index / FAR_MAPS_ACROSS) as i32 * tile_size);
+        let gl = unsafe { get_internal_gl() };
+        gl.quad_context.apply_viewport(x, y, tile_size, tile_size);
+        // (the scissor keeps the clearing to the map's square)
+        gl.quad_context.apply_scissor_rect(x, y, tile_size, tile_size);
+        gl.quad_context.clear(None, Some(1.0), None);
+        let clip = self.shadows.far.clip(index);
+        self.view_projection = clip * Mat4::from_translation(-self.camera_position);
+        // (it outlasts the frame, and the fog may have drawn back by the next)
+        self.casting.set(Some(Casting { clip, ground: false, fixture: [0.0; 4], sight: f32::INFINITY }));
     }
 
     /// Whether the ground layers drawn from now on cast shadows (the ground itself does; the
@@ -283,7 +362,7 @@ impl Renderer {
         let clip = light_clip(&chosen.light, self.camera_position);
         self.view_projection = clip * Mat4::from_translation(-self.camera_position);
         let fixture = (chosen.light.position - self.camera_position).extend(FIXTURE_REACH).to_array();
-        self.casting.set(Some(Casting { clip, ground: false, fixture }));
+        self.casting.set(Some(Casting { clip, ground: false, fixture, sight: self.fog_end }));
     }
 
     /// Ends the shadow pass: `is_visible` culls against the camera's view again.

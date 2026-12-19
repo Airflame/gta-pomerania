@@ -6,7 +6,7 @@
 
 use super::Game;
 use super::shadows::{VEHICLE_HEIGHT, VEHICLE_REACH};
-use crate::render::{Light, Mover, ALL_ROUND_DISTANCE, CITY_LIGHTS, MAX_LIGHT_MAPS_PER_FRAME};
+use crate::render::{ChangedArea, Light, Mover, ALL_ROUND_DISTANCE, CITY_LIGHTS, MAX_LIGHT_MAPS_PER_FRAME};
 use crate::vehicle::{aircraft, car};
 use crate::world::LightGroup;
 use macroquad::prelude::*;
@@ -23,15 +23,14 @@ const STILL_SPEED: f32 = 0.01;
 const PERSON_REACH: f32 = 1.2;
 
 impl Game {
-    /// Picks the lights of the frame and draws their shadow maps (call with the camera set).
-    pub(super) fn draw_light_shadows(&mut self) {
+    /// Picks the lights of the frame and draws their shadow maps (call with the camera set),
+    /// `changed` being what has changed in the world since the last frame.
+    pub(super) fn draw_light_shadows(&mut self, changed: &[ChangedArea]) {
         let candidates = self.lights_near_camera();
         let movers = self.movers();
-        let mut changed = self.world.streaming.take_changes();
-        changed.extend(self.world.locations.take_changes());
         // (a screenshot draws them all at once)
         let budget = (!self.complete_world).then_some(MAX_LIGHT_MAPS_PER_FRAME);
-        let to_draw = self.renderer.begin_lights(&candidates, &movers, &changed, budget);
+        let to_draw = self.renderer.begin_lights(&candidates, &movers, changed, budget);
         if to_draw.is_empty() {
             return;
         }

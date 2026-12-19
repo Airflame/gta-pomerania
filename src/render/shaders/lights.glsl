@@ -40,10 +40,6 @@ const float LIGHT_DATA_ROWS = LIGHT_ROWS + BINS / LIGHT_DATA_WIDTH;
 const float LIST_TEXTURE_WIDTH = 1024.0;
 // A list is searched by halving it at most this many times (it holds at most `MAX_LIGHTS`).
 const int MAX_HALVINGS = 15;
-// A light casts shadows up to this many times its range from the camera (`SHADOW_RANGES` in
-// render/lights.rs); they fade out over the last part of that, from this share of it on.
-const float LIGHT_SHADOW_RANGES = 40.0;
-const float LIGHT_SHADOW_FADE_FROM = 0.75;
 // A light's shadow map starts this far from it, m (`NEAR_PLANE` in shadows/spot.rs).
 const float LIGHT_NEAR_PLANE = 0.08;
 // A light shining this close to straight up or down takes the x axis for its shadow map's up
@@ -148,11 +144,8 @@ void add_light(float index, vec3 position, vec3 normal, vec3 view_direction, flo
     vec4 colored = light_field(index, 1.0);
     float share = distance_to_light / placed.w;
     float falloff = (1.0 - share * share) * (1.0 - share * share) / (1.0 + shape.x * share * share);
-    // its shadow, fading out with the light's distance from the camera (a square with no side: the
-    // light has no map)
-    float shadow = 1.0 - smoothstep(LIGHT_SHADOW_FADE_FROM, 1.0, length(placed.xyz) / (placed.w * LIGHT_SHADOW_RANGES));
-    float lit = 1.0;
-    if (colored.w > 0.0 && shadow > 0.0) lit = mix(1.0, light_passing(position, normal, to_light, distance_to_light, placed, cone, shape, colored.w), shadow);
+    // its shadow (a square with no side: the light has no map)
+    float lit = colored.w > 0.0 ? light_passing(position, normal, to_light, distance_to_light, placed, cone, shape, colored.w) : 1.0;
     vec3 arriving = colored.rgb * (falloff * spot * lit);
     total += arriving * facing;
     if (glossy > 0.0) {

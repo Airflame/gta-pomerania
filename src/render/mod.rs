@@ -4,9 +4,9 @@
 //! lit by caustics,
 //! plus an additive pass for light pools, halos, headlight beams and underglow.
 //! The key light (the sun by day, the moon by night) casts shadows from cascaded shadow maps
-//! (`shadows`); the lamps, neon, signs, lit windows, headlights and other lights in sight (up to
+//! near the camera and from maps kept from frame to frame further off (`shadows`); the lamps, neon, signs, lit windows, headlights and other lights in sight (up to
 //! 16384, out to the fog's end or the light distance of the settings) light the scene per pixel,
-//! in colour, and the nearer ones cast shadows of their own (`lights`). Their data goes to the
+//! in colour, and cast shadows of their own (`lights`). Their data goes to the
 //! shader in a float texture (`light_data`), and each tile of the screen lists the lights that
 //! reach into it (`light_tiles`), so a pixel goes through only those about as far off as itself.
 //! The weather and the seasons (see `weather` and `season`) add a cloud layer and lightning to the
@@ -95,7 +95,8 @@ pub struct Renderer {
     pub fog_color: [f32; 3],
     pub fog_start: f32,
     pub fog_end: f32,
-    /// the lights besides the sun and the moon light the scene up to this far from the camera, m
+    /// the lights besides the sun and the moon light the scene, and shadows show, up to this far
+    /// from the camera, m
     pub light_distance: f32,
     /// direction towards the sun
     pub sun_direction: Vec3,
@@ -128,7 +129,7 @@ pub struct Renderer {
 }
 
 /// The textures the scene shader samples, in the order of `Renderer::scene_images`.
-const SCENE_IMAGES: [&str; 4] = ["sun_shadow_map", "light_shadow_map", "light_tiles", "light_data"];
+const SCENE_IMAGES: [&str; 5] = ["sun_shadow_map", "far_shadow_map", "light_shadow_map", "light_tiles", "light_data"];
 
 /// The size of the window in physical pixels.
 fn framebuffer_size() -> (i32, i32) {
@@ -286,11 +287,12 @@ impl Renderer {
         self.camera_position = eye;
     }
 
-    /// Returns true if the box is (at least partly) within the fog distance and the view frustum.
+    /// Returns true if the box is (at least partly) within the fog distance and the view frustum
+    /// (while a shadow map is drawn: the map's).
     pub fn is_visible(&self, min: Vec3, max: Vec3) -> bool {
         let camera = self.camera_position;
         let horizontal_gap = Vec3::new((min.x - camera.x).max(0.0).max(camera.x - max.x), 0.0, (min.z - camera.z).max(0.0).max(camera.z - max.z));
-        if horizontal_gap.length() > self.fog_end {
+        if horizontal_gap.length() > self.casting.get().map_or(self.fog_end, |casting| casting.sight) {
             return false;
         }
         // outside the frustum if all 8 corners are outside one of its planes
@@ -338,9 +340,9 @@ impl Renderer {
     }
 
     /// The textures for the scene shader's bindings (see `SCENE_IMAGES`).
-    fn scene_images(&self) -> [TextureId; 4] {
-        let [sun_atlas, light_atlas] = self.shadows.images();
-        [sun_atlas, light_atlas, self.light_tiles.texture(), self.light_data.texture()]
+    fn scene_images(&self) -> [TextureId; 5] {
+        let [sun_atlas, far_atlas, light_atlas] = self.shadows.images();
+        [sun_atlas, far_atlas, light_atlas, self.light_tiles.texture(), self.light_data.texture()]
     }
 
     fn sun_uniform(&self) -> [f32; 4] {

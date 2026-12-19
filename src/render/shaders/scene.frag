@@ -169,7 +169,7 @@ void main() {
         baked = BAKED_AMBIENT + BAKED_DIFFUSE * max(dot(model_normal, BAKED_LIGHT), 0.0);
         float diffuse = BAKED_DIFFUSE * key_light.w;
         float facing_key = max(dot(normal, key_light.xyz), 0.0);
-        key_lit = facing_key > 0.0 ? key_light_reaching(v_from_camera, normal, facing_key, view_distance) : 1.0;
+        key_lit = facing_key > 0.0 ? key_light_reaching(v_from_camera, normal, facing_key, view_distance, v_uv.y < GROUND_LAYER_BELOW) : 1.0;
         // a shadow also keeps out the light the sunlit ground round it throws back
         float ambient = BAKED_AMBIENT * (1.0 - SHADOW_AMBIENT_LOSS * key_light.w * (1.0 - key_lit));
         float current = (ambient + diffuse * facing_key * key_lit) / (BAKED_AMBIENT + diffuse * max(key_light.y, 0.0)) * (BAKED_AMBIENT + BAKED_DIFFUSE * BAKED_LIGHT.y);

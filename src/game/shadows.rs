@@ -5,7 +5,7 @@
 use super::person::PLAYER_LOOK;
 use super::scene::draw_visible;
 use super::Game;
-use crate::render::{Light, SUN_CASCADE_COUNT, SUN_SHADOW_DISTANCE};
+use crate::render::{ChangedArea, Light, SUN_CASCADE_COUNT, SUN_SHADOW_DISTANCE};
 use macroquad::prelude::*;
 
 /// A vehicle reaches at most this far from its middle (half a bus, or half a wingspan), m; and
@@ -20,14 +20,26 @@ const TRAIN_CAR_REACH: f32 = 15.0;
 
 impl Game {
     /// Draws the key light's shadow maps for a camera at `eye` looking at `target`, with a
-    /// vertical field of view `field_of_view` (radians) and the width:height `aspect`.
-    pub(super) fn draw_sun_shadows(&mut self, eye: Vec3, target: Vec3, field_of_view: f32, aspect: f32) {
-        if !self.renderer.begin_sun_shadows(eye, target, field_of_view, aspect) {
+    /// vertical field of view `field_of_view` (radians) and the width:height `aspect`, `changed`
+    /// being what has changed in the world since the last frame. The shadows are seen from as far
+    /// off as the lamps' light.
+    pub(super) fn draw_sun_shadows(&mut self, eye: Vec3, target: Vec3, field_of_view: f32, aspect: f32, changed: &[ChangedArea]) {
+        // (a location is all within the cascades)
+        let distance = if self.location().is_some() { SUN_SHADOW_DISTANCE } else { self.renderer.light_sight() };
+        if self.renderer.begin_sun_shadows(eye, target, field_of_view, aspect, distance) {
+            for cascade in 0..SUN_CASCADE_COUNT {
+                self.renderer.begin_cascade(cascade);
+                self.draw_sun_casters();
+            }
+            self.renderer.end_shadows();
+        }
+        let far_maps = self.renderer.begin_far_shadows(distance, changed, self.complete_world);
+        if far_maps.is_empty() {
             return;
         }
-        for cascade in 0..SUN_CASCADE_COUNT {
-            self.renderer.begin_cascade(cascade);
-            self.draw_sun_casters();
+        for index in far_maps {
+            self.renderer.begin_far_map(index);
+            draw_visible(&self.renderer, self.world.streaming.opaque());
         }
         self.renderer.end_shadows();
     }

@@ -9,9 +9,11 @@
 //! nearer, where they show.
 //!
 //! A light casts shadows from a square of the light atlas (see `shadows`; a map is drawn again
-//! only when something near the light moved or the world around it changed) while it is near
-//! enough for them to show (`SHADOW_RANGES`). The lights further off need no map, so they shine as
-//! soon as they come into sight, however fast the camera flies and however many there are.
+//! only when something near the light moved or the world around it changed), however far off it
+//! is. Only so many maps are drawn in a frame, so a light far off shines without one until its
+//! turn comes: the lights come into sight at once, however fast the camera flies. The vehicles'
+//! own lights, which need a new map every frame, cast shadows only nearer (`MOVING_SHADOW_RANGES`),
+//! to leave the others their turns.
 
 use super::shadows::{ChangedArea, Mover};
 use super::{framebuffer_size, Renderer};
@@ -23,10 +25,9 @@ use macroquad::prelude::Vec3;
 pub const MAX_LIGHTS: usize = 16384;
 /// The most of them casting shadows: as many as the light atlas has squares.
 pub const MAX_SHADOWED_LIGHTS: usize = 7168;
-/// A light casts shadows up to this many times its range from the camera, where what it lights
-/// covers a few dozen pixels (1 km for a street lamp); they fade out on the way there (keep in sync
-/// with `LIGHT_SHADOW_RANGES` in `lights.glsl`).
-const SHADOW_RANGES: f32 = 40.0;
+/// A vehicle's light casts shadows up to this many times its range from the camera, where what it
+/// lights covers a few dozen pixels.
+const MOVING_SHADOW_RANGES: f32 = 40.0;
 /// Up to this many times its range from the camera a light with no shadow map yet waits for it
 /// unlit (shining through the walls would show); further off it shines without it meanwhile.
 const WAITING_RANGES: f32 = 10.0;
@@ -238,7 +239,8 @@ impl Renderer {
         let camera = self.camera_position;
         let (chosen, (fade_start, fade_end)) = choose(self, camera, candidates);
         let within = |light: &Light, ranges: f32| light.position.distance(camera) < light.range * ranges;
-        let shadowed: Vec<Light> = chosen.iter().map(|chosen| chosen.light).filter(|light| within(light, SHADOW_RANGES)).take(MAX_SHADOWED_LIGHTS).collect();
+        let casts_shadows = |light: &Light| light.owner.is_none() || within(light, MOVING_SHADOW_RANGES);
+        let shadowed: Vec<Light> = chosen.iter().map(|chosen| chosen.light).filter(casts_shadows).take(MAX_SHADOWED_LIGHTS).collect();
         let (squares, to_draw) = self.shadows.light_squares.assign(&shadowed, movers, changed, budget.unwrap_or(usize::MAX));
         // the lights to light the scene with: all but those near by that wait for their maps
         let mut shown_index = vec![usize::MAX; shadowed.len()];
@@ -246,7 +248,7 @@ impl Renderer {
         let mut ranked_squares = squares.into_iter().enumerate();
         for chosen in chosen {
             // (the lights casting shadows come in the same order)
-            let ranked = if within(&chosen.light, SHADOW_RANGES) { ranked_squares.next() } else { None };
+            let ranked = if casts_shadows(&chosen.light) { ranked_squares.next() } else { None };
             let square = ranked.and_then(|(_, square)| square);
             if square.is_none() && within(&chosen.light, WAITING_RANGES) {
                 continue;
