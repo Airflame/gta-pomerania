@@ -150,7 +150,7 @@ mod tests {
     #[test]
     fn maps_are_kept_until_outdated() {
         let mut shadows = FarShadows::new();
-        let mut update = |shadows: &mut FarShadows, moved: f32, light: Vec3| shadows.update(EYE + Vec3::X * moved, light, 6000.0, CASCADES_END, TILE, false);
+        let update = |shadows: &mut FarShadows, moved: f32, light: Vec3| shadows.update(EYE + Vec3::X * moved, light, 6000.0, CASCADES_END, TILE, false);
         assert_eq!(update(&mut shadows, 0.0, light()), vec![0, 1, 2, 3]);
         assert!(update(&mut shadows, 10.0, light()).is_empty());
         // past the room of the first map only
