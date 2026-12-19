@@ -9,7 +9,7 @@ use macroquad::prelude::{Mat4, Vec3};
 /// The light atlas's side, in texels.
 pub const LIGHT_ATLAS_SIZE: u32 = 4096;
 /// The squares, nearest lights first: so many squares, so many texels across. The last size
-/// takes the rest of `MAX_LIGHTS` (which fills the atlas with them).
+/// takes the rest of `MAX_SHADOWED_LIGHTS` (which fills the atlas with them).
 const TIERS: [(usize, u32); 6] = [(16, 512), (48, 256), (192, 128), (768, 64), (2048, 32), (usize::MAX, 16)];
 /// A light's shadow map starts this far from it, m: past the lamp it shines from (keep in sync
 /// with `LIGHT_NEAR_PLANE` in `lights.glsl`).
@@ -66,7 +66,7 @@ pub fn light_clip(light: &Light, camera: Vec3) -> Mat4 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render::lights::{ANY_DISTANCE, MAX_LIGHTS};
+    use crate::render::lights::{ANY_DISTANCE, MAX_SHADOWED_LIGHTS};
 
     fn lamp() -> Light {
         Light { position: Vec3::new(1200.0, 30.0, -800.0), color: [1.0; 3], range: 25.0, direction: Vec3::NEG_Y, cone: 1.2, falloff: 4.0, owner: None, indoor: false, reach: ANY_DISTANCE }
@@ -115,7 +115,7 @@ mod tests {
     fn the_squares_tile_the_atlas() {
         let smallest = TIERS[TIERS.len() - 1].1;
         let mut covered = vec![false; (LIGHT_ATLAS_SIZE / smallest).pow(2) as usize];
-        for index in 0..MAX_LIGHTS {
+        for index in 0..MAX_SHADOWED_LIGHTS {
             let (x, y, size) = square(index);
             assert!(x + size <= LIGHT_ATLAS_SIZE && y + size <= LIGHT_ATLAS_SIZE, "square {index}");
             assert_eq!(size, TIERS[tier(index)].1);

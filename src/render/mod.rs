@@ -5,10 +5,10 @@
 //! plus an additive pass for light pools, halos, headlight beams and underglow.
 //! The key light (the sun by day, the moon by night) casts shadows from cascaded shadow maps
 //! (`shadows`); the lamps, neon, signs, lit windows, headlights and other lights in sight (up to
-//! 7168, out to the fog's end) light the scene per pixel, in colour, and cast shadows of their
-//! own (`lights`); only past that many do the furthest keep their baked pools of light. Their data
-//! goes to the shader in a float texture (`light_data`), and each tile of the screen lists the
-//! lights that reach into it (`light_tiles`), so a pixel goes through only those.
+//! 16384, out to the fog's end or the light distance of the settings) light the scene per pixel,
+//! in colour, and the nearer ones cast shadows of their own (`lights`). Their data goes to the
+//! shader in a float texture (`light_data`), and each tile of the screen lists the lights that
+//! reach into it (`light_tiles`), so a pixel goes through only those about as far off as itself.
 //! The weather and the seasons (see `weather` and `season`) add a cloud layer and lightning to the
 //! sky, snow, puddles, rain ripples, lake ice and the colours of the year to the scene, and a pass
 //! of falling rain and snow around the camera. Lakes, rivers and the sea are drawn in a pass of
@@ -95,6 +95,8 @@ pub struct Renderer {
     pub fog_color: [f32; 3],
     pub fog_start: f32,
     pub fog_end: f32,
+    /// the lights besides the sun and the moon light the scene up to this far from the camera, m
+    pub light_distance: f32,
     /// direction towards the sun
     pub sun_direction: Vec3,
     /// time-of-day environment for the 3D view
@@ -222,6 +224,7 @@ impl Renderer {
             fog_color: DEFAULT_FOG_COLOR,
             fog_start: DEFAULT_FOG_START,
             fog_end: DEFAULT_FOG_END,
+            light_distance: f32::INFINITY,
             sun_direction: DUSK_SUN_DIRECTION,
             environment: crate::environment::daynight::dusk_environment(),
             map_environment: crate::environment::daynight::dusk_environment(),

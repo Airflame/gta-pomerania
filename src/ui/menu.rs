@@ -1,5 +1,6 @@
-//! The pause menu (Esc): Resume, Settings (render distance, mouse sensitivity, radio volume, season, weather), Quit; and the spawn
-//! menus, which pick a car (N) or an aircraft (J) to appear in front of the player.
+//! The pause menu (Esc): Resume, Settings (render distance, light distance, mouse sensitivity, radio
+//! volume, season, weather), Quit; and the spawn menus, which pick a car (N) or an aircraft (J) to
+//! appear in front of the player.
 //! Works with the keyboard (arrows or W / S, Enter, Left / Right, Esc) and the mouse.
 
 use crate::settings::Settings;
@@ -69,12 +70,13 @@ const RESUME_ROW: usize = 0;
 const SETTINGS_ROW: usize = 1;
 const QUIT_ROW: usize = 2;
 /// The rows of the settings page with a value to change (Back follows them).
-const SETTINGS: [&str; 5] = ["Render distance", "Mouse sensitivity", "Radio volume", "Season", "Weather"];
+const SETTINGS: [&str; 6] = ["Render distance", "Light distance", "Mouse sensitivity", "Radio volume", "Season", "Weather"];
 const RENDER_DISTANCE_ROW: usize = 0;
 /// (sliders; the other rows step through choices)
-const MOUSE_SENSITIVITY_ROW: usize = 1;
-const RADIO_VOLUME_ROW: usize = 2;
-const SEASON_ROW: usize = 3;
+const LIGHT_DISTANCE_ROW: usize = 1;
+const MOUSE_SENSITIVITY_ROW: usize = 2;
+const RADIO_VOLUME_ROW: usize = 3;
+const SEASON_ROW: usize = 4;
 /// The number keys pick a vehicle in a spawn menu straight away.
 const NUMBER_KEYS: [KeyCode; 9] = [KeyCode::Key1, KeyCode::Key2, KeyCode::Key3, KeyCode::Key4, KeyCode::Key5, KeyCode::Key6, KeyCode::Key7, KeyCode::Key8, KeyCode::Key9];
 
@@ -91,7 +93,7 @@ const ROW_GAP: f32 = 8.0;
 /// width of the value column of a settings row ("< 1100 m >"), this far in from the right end
 const VALUE_WIDTH: f32 = 240.0;
 const VALUE_INSET: f32 = 16.0;
-/// The slider in the value column: the percentage takes this much room at its right end, and the
+/// The slider in the value column: the value takes this much room at its right end, and the
 /// track leaves this much room on either side; the track's thickness, and the knob's radius and
 /// the share of it its bright core takes. The part of the track below the knob is drawn in the
 /// value's colour, the rest in this share of its alpha.
@@ -122,6 +124,7 @@ const HINT_BASELINE: f32 = 22.0;
 const HINT_COLOR: Color = Color::from_rgba(200, 180, 230, 255);
 /// A share times this is a percentage.
 const PERCENT: f32 = 100.0;
+const METRES_PER_KM: f32 = 1000.0;
 /// A speed in m/s times this, rounded, is tens of km/h.
 const TENS_OF_KMH_PER_MS: f32 = 0.36;
 
@@ -166,22 +169,34 @@ fn slider_at(row: Rect, x: f32) -> f32 {
 
 /// Is the settings row a slider?
 fn is_slider(row: usize) -> bool {
-    matches!(row, MOUSE_SENSITIVITY_ROW | RADIO_VOLUME_ROW)
+    matches!(row, LIGHT_DISTANCE_ROW | MOUSE_SENSITIVITY_ROW | RADIO_VOLUME_ROW)
 }
 
 /// Where the slider of a settings row stands (0..1).
 fn slider_value(row: usize, settings: &Settings) -> f32 {
-    if row == RADIO_VOLUME_ROW { settings.radio_volume } else { settings.sensitivity_slider() }
+    match row {
+        LIGHT_DISTANCE_ROW => settings.light_distance_slider(),
+        RADIO_VOLUME_ROW => settings.radio_volume,
+        _ => settings.sensitivity_slider(),
+    }
 }
 
 /// Moves the slider of a settings row to `share` (0..1) of the way along.
 fn set_slider(row: usize, settings: &mut Settings, share: f32) {
-    if row == RADIO_VOLUME_ROW { settings.set_radio_volume(share) } else { settings.set_sensitivity_slider(share) }
+    match row {
+        LIGHT_DISTANCE_ROW => settings.set_light_distance_slider(share),
+        RADIO_VOLUME_ROW => settings.set_radio_volume(share),
+        _ => settings.set_sensitivity_slider(share),
+    }
 }
 
 /// Moves the slider of a settings row `step` steps.
 fn step_slider(row: usize, settings: &mut Settings, step: i32) {
-    if row == RADIO_VOLUME_ROW { settings.step_radio_volume(step) } else { settings.step_mouse_sensitivity(step) }
+    match row {
+        LIGHT_DISTANCE_ROW => settings.step_light_distance(step),
+        RADIO_VOLUME_ROW => settings.step_radio_volume(step),
+        _ => settings.step_mouse_sensitivity(step),
+    }
 }
 
 impl Menu {
@@ -333,6 +348,7 @@ impl Menu {
             Page::Main => (MAIN_ROWS[row], None),
             Page::Settings => match row {
                 RENDER_DISTANCE_ROW => (SETTINGS[row], Some(format!("<  {:.0} m  >", settings.render_distance))),
+                LIGHT_DISTANCE_ROW => (SETTINGS[row], Some(format!("{:.1} km", settings.light_distance / METRES_PER_KM))),
                 MOUSE_SENSITIVITY_ROW => (SETTINGS[row], Some(format!("{:.0} %", settings.mouse_sensitivity * PERCENT))),
                 RADIO_VOLUME_ROW => (SETTINGS[row], Some(format!("{:.0} %", settings.radio_volume * PERCENT))),
                 SEASON_ROW => (SETTINGS[row], Some(format!("<  {}  >", settings.season.map_or("Auto", |season| season.name())))),

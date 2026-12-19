@@ -6,7 +6,7 @@
 //! nearest lights' first.
 
 use super::spot::tier;
-use crate::render::lights::{Light, MAX_LIGHTS};
+use crate::render::lights::{Light, MAX_SHADOWED_LIGHTS};
 use macroquad::prelude::{Vec2, Vec3};
 use std::collections::HashMap;
 
@@ -63,7 +63,7 @@ fn changes(area: &ChangedArea, light: &Light) -> bool {
 
 impl LightSquares {
     pub fn new() -> LightSquares {
-        LightSquares { held: vec![None; MAX_LIGHTS], by_view: HashMap::new() }
+        LightSquares { held: vec![None; MAX_SHADOWED_LIGHTS], by_view: HashMap::new() }
     }
 
     /// Puts `light` into `square` (its map drawn this frame, or about to be).
@@ -92,7 +92,7 @@ impl LightSquares {
             }
         }
         let keys: Vec<ViewKey> = lights.iter().map(view_key).collect();
-        let mut taken = vec![false; MAX_LIGHTS];
+        let mut taken = vec![false; MAX_SHADOWED_LIGHTS];
         let mut squares: Vec<Option<usize>> = vec![None; lights.len()];
         // the lights that keep their squares
         for (rank, key) in keys.iter().enumerate() {
@@ -106,8 +106,8 @@ impl LightSquares {
         }
         // the free squares of each size, the empty ones first (the others hold the maps of
         // lights out of sight, kept for when they come back), to pop from the end
-        let mut free: Vec<Vec<usize>> = vec![Vec::new(); tier(MAX_LIGHTS - 1) + 1];
-        for square in (0..MAX_LIGHTS).filter(|square| !taken[*square]) {
+        let mut free: Vec<Vec<usize>> = vec![Vec::new(); tier(MAX_SHADOWED_LIGHTS - 1) + 1];
+        for square in (0..MAX_SHADOWED_LIGHTS).filter(|square| !taken[*square]) {
             free[tier(square)].push(square);
         }
         for squares_of_size in &mut free {
@@ -187,7 +187,7 @@ mod tests {
     #[test]
     fn every_light_gets_its_own_square_of_its_size() {
         let mut squares = LightSquares::new();
-        let lights: Vec<Light> = (0..MAX_LIGHTS).map(|index| lamp(index as f32)).collect();
+        let lights: Vec<Light> = (0..MAX_SHADOWED_LIGHTS).map(|index| lamp(index as f32)).collect();
         squares.assign(&lights, &[], &[], usize::MAX);
         // the same lights in the reverse order: the nearest move to large squares
         let reversed: Vec<Light> = lights.iter().rev().copied().collect();
@@ -196,7 +196,7 @@ mod tests {
         let mut seen = assigned.clone();
         seen.sort();
         seen.dedup();
-        assert_eq!(seen.len(), MAX_LIGHTS);
+        assert_eq!(seen.len(), MAX_SHADOWED_LIGHTS);
         assert!(assigned.iter().enumerate().all(|(rank, square)| tier(*square) == tier(rank)));
     }
 

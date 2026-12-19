@@ -100,7 +100,7 @@ stay at ground level, the line above is raised over them and the passage under i
 | Mouse, wheel | look around the car (the camera swings back behind it when the mouse stands still), camera distance |
 | M | full map of the region (wheel: zoom, drag: pan): the city, towns and villages, and zoomed in the districts and street names; lakes and rivers; the borders of the powiats and gminas |
 | R (on the map) | railway map: only the railway lines, the stations and the trains on their way |
-| Esc | pause menu: resume, settings (render distance, mouse sensitivity, season, weather; saved to `settings.json`), quit |
+| Esc | pause menu: resume, settings (render distance, light distance, mouse sensitivity, radio volume, season, weather; saved to `settings.json`), quit |
 | N | spawn a car in front of you |
 | J | spawn a plane in front of you |
 | R | put the car back on the nearest road |

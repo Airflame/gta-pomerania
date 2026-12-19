@@ -18,7 +18,7 @@ const _: () = assert!(MAX_LIGHTS.is_multiple_of(LIGHTS_PER_ROW), "the lights fil
 const ROW_TEXELS: usize = FIELDS * LIGHTS_PER_ROW;
 /// The bins: how many, and how long each is, m (the last goes on without end); keep in sync with
 /// `lights.glsl`.
-const BINS: usize = 2048;
+const BINS: usize = 3072;
 const BIN_LENGTH: f32 = 2.0;
 const BIN_ROWS: usize = BINS / ROW_TEXELS;
 const _: () = assert!(BINS.is_multiple_of(ROW_TEXELS), "the bins fill whole rows");

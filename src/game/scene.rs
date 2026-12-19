@@ -19,7 +19,7 @@ const FOG_START_SHARE: f32 = 0.2;
 const HIGH_VIEW_HEIGHT: f32 = 20.0;
 const FOG_START_PER_HEIGHT: f32 = 1.5;
 const FOG_END_PER_HEIGHT: f32 = 5.0;
-const HIGH_VIEW_DISTANCE: f32 = 6000.0;
+pub const HIGH_VIEW_DISTANCE: f32 = 6000.0;
 /// The near clip plane: half the free space below the camera (looking this far round it for the
 /// highest ground and building, with this much to spare), up to this far, and never nearer
 /// than this.
@@ -74,6 +74,7 @@ impl Game {
         let visibility = self.weather.visibility();
         renderer.fog_start = (distance * FOG_START_SHARE + height * FOG_START_PER_HEIGHT) * visibility;
         renderer.fog_end = (distance + height * FOG_END_PER_HEIGHT).min(distance.max(HIGH_VIEW_DISTANCE)) * visibility;
+        renderer.light_distance = self.settings.light_distance;
         // the regions in sight (a screenshot waits for all of them)
         let fog_end = renderer.fog_end;
         self.world.stream(&self.renderer, eye_point, fog_end, self.complete_world);

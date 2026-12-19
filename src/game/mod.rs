@@ -33,6 +33,7 @@ mod trains;
 mod vehicles;
 
 pub use camera::CameraMode;
+pub use scene::HIGH_VIEW_DISTANCE;
 
 use crate::cli::{Args, StartMenu};
 use crate::environment::daynight;

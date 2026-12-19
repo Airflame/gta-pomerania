@@ -27,10 +27,10 @@ uniform highp sampler2D light_data;
 
 // The lights in `light_data`, and to a row of it (`MAX_LIGHTS` in render/lights.rs,
 // `LIGHTS_PER_ROW` in render/light_data.rs).
-const float MAX_LIGHTS = 7168.0;
+const float MAX_LIGHTS = 16384.0;
 const float LIGHTS_PER_ROW = 64.0;
 // The bins: how many, and how long each is, m (`BINS` and `BIN_LENGTH` in render/light_data.rs).
-const float BINS = 2048.0;
+const float BINS = 3072.0;
 const float BIN_LENGTH = 2.0;
 // The rows of `light_data` with lights, and all of them; the texels to a row.
 const float LIGHT_ROWS = MAX_LIGHTS / LIGHTS_PER_ROW;
@@ -39,7 +39,11 @@ const float LIGHT_DATA_ROWS = LIGHT_ROWS + BINS / LIGHT_DATA_WIDTH;
 // The texels to a row of `light_tiles` (`TEXTURE_WIDTH` in render/light_tiles.rs).
 const float LIST_TEXTURE_WIDTH = 1024.0;
 // A list is searched by halving it at most this many times (it holds at most `MAX_LIGHTS`).
-const int MAX_HALVINGS = 13;
+const int MAX_HALVINGS = 15;
+// A light casts shadows up to this many times its range from the camera (`SHADOW_RANGES` in
+// render/lights.rs); they fade out over the last part of that, from this share of it on.
+const float LIGHT_SHADOW_RANGES = 40.0;
+const float LIGHT_SHADOW_FADE_FROM = 0.75;
 // A light's shadow map starts this far from it, m (`NEAR_PLANE` in shadows/spot.rs).
 const float LIGHT_NEAR_PLANE = 0.08;
 // A light shining this close to straight up or down takes the x axis for its shadow map's up
@@ -100,6 +104,32 @@ float listed_light(float place) {
     return place - texel * 2.0 < 0.5 ? pair.x : pair.y;
 }
 
+// The share of a light (0..1) that its shadow map lets through to a point `position` (relative to
+// the camera) on a face with the normal `normal`, `distance_to_light` from it towards `to_light`
+// (a unit vector). `placed`, `cone` and `shape` are the light's fields 0, 2 and 3 (see
+// `light_data`), and `square_side` the side of its square (a share of the atlas's).
+float light_passing(vec3 position, vec3 normal, vec3 to_light, float distance_to_light, vec4 placed, vec4 cone, vec4 shape, float square_side) {
+    // a texel of the map is this wide at the point
+    float square_texels = square_side / lights.y;
+    float texel = distance_to_light * 2.0 * shape.y / square_texels;
+    vec3 moved = position + normal * texel * LIGHT_NORMAL_OFFSET_TEXELS + to_light * texel * LIGHT_DEPTH_BIAS_TEXELS;
+    // into the light's view, as `light_clip` in shadows/spot.rs
+    vec3 up = abs(cone.y) > VERTICAL_LIGHT ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
+    vec3 side = normalize(cross(cone.xyz, up));
+    vec3 above = cross(side, cone.xyz);
+    vec3 offset = moved - placed.xyz;
+    float ahead = dot(offset, cone.xyz);
+    if (ahead <= LIGHT_NEAR_PLANE) return 1.0;
+    vec2 device = vec2(dot(offset, side), dot(offset, above)) / (ahead * shape.y);
+    if (max(abs(device.x), abs(device.y)) >= 1.0) return 1.0;
+    float far = placed.w;
+    float depth = (far + LIGHT_NEAR_PLANE) / (far - LIGHT_NEAR_PLANE) - 2.0 * far * LIGHT_NEAR_PLANE / ((far - LIGHT_NEAR_PLANE) * ahead);
+    // the filter stays inside the square
+    vec2 across = clamp(device, -1.0 + 4.0 / square_texels, 1.0 - 4.0 / square_texels);
+    vec2 in_atlas = shape.zw + (across * 0.5 + 0.5) * square_side;
+    return filtered_light(light_shadow_map, in_atlas / lights.y, depth * 0.5 + 0.5, lights.y);
+}
+
 // Adds the light of light `index` reaching a point `position` (relative to the camera) on a face
 // with the normal `normal`, seen along `view_direction`, to `total`; and its glint off it, if it
 // is `glossy` (0..1), to `glint`.
@@ -118,29 +148,11 @@ void add_light(float index, vec3 position, vec3 normal, vec3 view_direction, flo
     vec4 colored = light_field(index, 1.0);
     float share = distance_to_light / placed.w;
     float falloff = (1.0 - share * share) * (1.0 - share * share) / (1.0 + shape.x * share * share);
-    // the shadow: a texel of the map is this wide at the point
-    float square_side = colored.w;
-    float square_texels = square_side / lights.y;
-    float texel = distance_to_light * 2.0 * shape.y / square_texels;
-    vec3 moved = position + normal * texel * LIGHT_NORMAL_OFFSET_TEXELS + to_light * texel * LIGHT_DEPTH_BIAS_TEXELS;
-    // into the light's view, as `light_clip` in shadows/spot.rs
-    vec3 up = abs(cone.y) > VERTICAL_LIGHT ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
-    vec3 side = normalize(cross(cone.xyz, up));
-    vec3 above = cross(side, cone.xyz);
-    vec3 offset = moved - placed.xyz;
-    float ahead = dot(offset, cone.xyz);
+    // its shadow, fading out with the light's distance from the camera (a square with no side: the
+    // light has no map)
+    float shadow = 1.0 - smoothstep(LIGHT_SHADOW_FADE_FROM, 1.0, length(placed.xyz) / (placed.w * LIGHT_SHADOW_RANGES));
     float lit = 1.0;
-    if (ahead > LIGHT_NEAR_PLANE) {
-        vec2 device = vec2(dot(offset, side), dot(offset, above)) / (ahead * shape.y);
-        if (max(abs(device.x), abs(device.y)) < 1.0) {
-            float far = placed.w;
-            float depth = (far + LIGHT_NEAR_PLANE) / (far - LIGHT_NEAR_PLANE) - 2.0 * far * LIGHT_NEAR_PLANE / ((far - LIGHT_NEAR_PLANE) * ahead);
-            // the filter stays inside the square
-            vec2 across = clamp(device, -1.0 + 4.0 / square_texels, 1.0 - 4.0 / square_texels);
-            vec2 in_atlas = shape.zw + (across * 0.5 + 0.5) * square_side;
-            lit = filtered_light(light_shadow_map, in_atlas / lights.y, depth * 0.5 + 0.5, lights.y);
-        }
-    }
+    if (colored.w > 0.0 && shadow > 0.0) lit = mix(1.0, light_passing(position, normal, to_light, distance_to_light, placed, cone, shape, colored.w), shadow);
     vec3 arriving = colored.rgb * (falloff * spot * lit);
     total += arriving * facing;
     if (glossy > 0.0) {

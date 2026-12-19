@@ -246,7 +246,8 @@ impl Renderer {
         for (index, chosen) in self.chosen_lights.iter().enumerate() {
             let light = &chosen.light;
             let [red, green, blue] = light.color.map(|channel| channel * chosen.weight);
-            let (x, y, size) = square(chosen.square);
+            // (no square: a side of 0)
+            let (x, y, size) = chosen.square.map_or((0, 0, 0), square);
             let atlas = LIGHT_ATLAS_SIZE as f32;
             *self.light_data.row(index) = [
                 (light.position - camera).extend(light.range).to_array(),
@@ -271,7 +272,8 @@ impl Renderer {
     /// shadow casters, and `is_visible` culls against the light's view.
     pub fn begin_light(&mut self, index: usize) {
         let Some(chosen) = self.chosen_lights.get(index) else { return };
-        let (x, y, size) = square(chosen.square);
+        let Some(held) = chosen.square else { return };
+        let (x, y, size) = square(held);
         let (x, y, size) = (x as i32, y as i32, size as i32);
         let gl = unsafe { get_internal_gl() };
         gl.quad_context.apply_viewport(x, y, size, size);

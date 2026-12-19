@@ -11,7 +11,7 @@ use crate::vehicle::{aircraft, car};
 use crate::world::LightGroup;
 use macroquad::prelude::*;
 
-/// Lamps are looked for this far past the fog's end (their light reaches what shows from a little
+/// Lamps are looked for this far past where they show (see `Renderer::light_sight`; their light reaches what shows from a little
 /// further off), m.
 const LAMP_SEARCH_MARGIN: f32 = 30.0;
 /// What moves is looked for this far past the lamps (the longest lights reach this far), m.
@@ -48,7 +48,7 @@ impl Game {
     fn movers(&self) -> Vec<Mover> {
         let renderer = &self.renderer;
         let camera = Vec2::new(renderer.camera_position.x, renderer.camera_position.z);
-        let reach = renderer.fog_end + LAMP_SEARCH_MARGIN + MOVER_SEARCH_MARGIN;
+        let reach = renderer.light_sight() + LAMP_SEARCH_MARGIN + MOVER_SEARCH_MARGIN;
         let mut movers = Vec::new();
         // (inside a location the vehicles and the trains are elsewhere)
         let outdoors = self.inside.is_none();
@@ -73,7 +73,7 @@ impl Game {
         let renderer = &self.renderer;
         let camera = Vec2::new(renderer.camera_position.x, renderer.camera_position.z);
         let city_lights = renderer.environment.light_levels[CITY_LIGHTS];
-        let reach = renderer.fog_end + LAMP_SEARCH_MARGIN;
+        let reach = renderer.light_sight() + LAMP_SEARCH_MARGIN;
         let mut lights = Vec::new();
         // the chunks' lights in sight and all round, a chunk at a time (inside a location, its own); the lights
         // indoors are on all day

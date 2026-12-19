@@ -2,35 +2,48 @@
 //! lights, neon trims and tubes, signs, LED strips, fountains, beacons, tunnel lamps, headlights,
 //! tail lights, underglow, train windows and aircraft lamps. The world's lights come with the
 //! meshes of their chunks (`MeshBuilder::light`). Each frame every light that reaches into the
-//! view, out to the fog's end, lights the scene shader's pixels itself, in its colour, casting
-//! shadows from a square of the light atlas (see `shadows`; a map is drawn again only when
-//! something near the light moved or the world around it changed). Only where more than
-//! `MAX_LIGHTS` are in sight do the furthest leave it to the pools of light drawn on the ground
-//! (`MATERIAL_POOL`) to stand in for them: the two cross over at the distance the chosen lights
-//! cover. Small lights (`Light::nearby`) have no pools and light the scene only nearer, where
-//! they show.
+//! view, out to the fog's end or the player's light distance (`Renderer::light_distance`),
+//! whichever is nearer, lights the scene shader's pixels itself, in its colour. Near the camera
+//! the pools of light drawn on the ground (`MATERIAL_POOL`) leave it to them: they fade in only
+//! where the lights end. Small lights (`Light::nearby`) have no pools and light the scene only
+//! nearer, where they show.
+//!
+//! A light casts shadows from a square of the light atlas (see `shadows`; a map is drawn again
+//! only when something near the light moved or the world around it changed) while it is near
+//! enough for them to show (`SHADOW_RANGES`). The lights further off need no map, so they shine as
+//! soon as they come into sight, however fast the camera flies and however many there are.
 
 use super::shadows::{ChangedArea, Mover};
 use super::{framebuffer_size, Renderer};
 use macroquad::prelude::get_internal_gl;
 use macroquad::prelude::Vec3;
 
-/// The most lights lighting the scene at once: as many as the light atlas has squares (keep in
-/// sync with `MAX_LIGHTS` in `lights.glsl`).
-pub const MAX_LIGHTS: usize = 7168;
+/// The most lights lighting the scene at once (keep in sync with `MAX_LIGHTS` in `lights.glsl`):
+/// twice what the whole of Koszalin shows from the air.
+pub const MAX_LIGHTS: usize = 16384;
+/// The most of them casting shadows: as many as the light atlas has squares.
+pub const MAX_SHADOWED_LIGHTS: usize = 7168;
+/// A light casts shadows up to this many times its range from the camera, where what it lights
+/// covers a few dozen pixels (1 km for a street lamp); they fade out on the way there (keep in sync
+/// with `LIGHT_SHADOW_RANGES` in `lights.glsl`).
+const SHADOW_RANGES: f32 = 40.0;
+/// Up to this many times its range from the camera a light with no shadow map yet waits for it
+/// unlit (shining through the walls would show); further off it shines without it meanwhile.
+const WAITING_RANGES: f32 = 10.0;
 /// The `reach` of a light that lights the scene at any distance it is seen from.
 pub const ANY_DISTANCE: f32 = f32::INFINITY;
-/// At most this many lights new to the view have their shadow maps drawn in a frame, the nearest
-/// first (the others wait, unlit, for the next frames: they are far off, and come in a few frames
-/// later); a light whose map is out of date keeps the old one meanwhile.
+/// At most this many shadow maps are drawn in a frame, the nearest lights' first (the others wait
+/// for the next frames, see `WAITING_RANGES`); a light whose map is out of date keeps the old one
+/// meanwhile.
 pub const MAX_LIGHT_MAPS_PER_FRAME: usize = 96;
 /// The lights this near the camera are chosen whether they are in view or not, m: as the camera
 /// turns, their order (and with it the size of their shadow maps) stays the same, and none comes
 /// into view still waiting for its map.
 pub const ALL_ROUND_DISTANCE: f32 = 420.0;
-/// The lights fade out, and their pools in, over this distance before the reach of the chosen
-/// lights, m.
+/// The lights fade out, and their pools in, over this distance past the fog's end, m; and where
+/// they end in plain sight, at the player's light distance, over this share of it.
 const CROSSOVER: f32 = 25.0;
+const DISTANCE_FADE: f32 = 0.2;
 /// A small light (see `Light::nearby`) lights the scene itself up to this many times its range
 /// from the camera, fading out over this share of that distance.
 const NEARBY_RANGES: f32 = 7.0;
@@ -73,8 +86,8 @@ pub(super) struct ChosenLight {
     pub light: Light,
     /// how much of it shows (1 inside the crossover, falling to 0 at its end)
     pub weight: f32,
-    /// the square of the light atlas with its shadow map
-    pub square: usize,
+    /// the square of the light atlas with its shadow map, if it has one
+    pub square: Option<usize>,
 }
 
 /// What the scene shader gets of the lights with every draw (see `lights.glsl`; the lights
@@ -171,11 +184,17 @@ impl SceneLights {
     }
 }
 
-/// From `candidates`, the lights that reach into the view of `renderer` (short of the fog's end)
-/// or stand within `ALL_ROUND_DISTANCE`, nearest to `camera` first, at most `MAX_LIGHTS`; and the
-/// distance from the camera they cover.
-fn choose(renderer: &Renderer, camera: Vec3, candidates: &[Light]) -> (Vec<ChosenLight>, f32) {
-    let sight = renderer.fog_end;
+/// Where the lights fade out (from, to: distances from the camera, m), seeing as far as `fog_end`
+/// with the lights shown up to `light_distance`.
+fn crossover(fog_end: f32, light_distance: f32) -> (f32, f32) {
+    (fog_end.min(light_distance * (1.0 - DISTANCE_FADE)), (fog_end + CROSSOVER).min(light_distance))
+}
+
+/// From `candidates`, the lights that reach into the view of `renderer` (short of the fog's end
+/// and the light distance) or stand within `ALL_ROUND_DISTANCE`, nearest to `camera` first, at
+/// most `MAX_LIGHTS`; and where they fade out (see `crossover`).
+fn choose(renderer: &Renderer, camera: Vec3, candidates: &[Light]) -> (Vec<ChosenLight>, (f32, f32)) {
+    let sight = renderer.light_sight();
     let mut in_reach: Vec<(f32, &Light)> = candidates
         .iter()
         .map(|light| (light.position.distance(camera), light))
@@ -183,22 +202,32 @@ fn choose(renderer: &Renderer, camera: Vec3, candidates: &[Light]) -> (Vec<Chose
         .filter(|(distance, light)| *distance < ALL_ROUND_DISTANCE || renderer.is_visible(light.position - light.range, light.position + light.range))
         .collect();
     in_reach.sort_by(|(distance_a, _), (distance_b, _)| distance_a.total_cmp(distance_b));
-    let cover = in_reach.get(MAX_LIGHTS).map_or(sight + CROSSOVER, |(distance, _)| distance.clamp(MIN_COVER, sight + CROSSOVER));
+    let (mut fade_start, mut fade_end) = crossover(renderer.fog_end, renderer.light_distance);
+    if let Some((distance, _)) = in_reach.get(MAX_LIGHTS) {
+        fade_end = fade_end.min(distance.max(MIN_COVER));
+        fade_start = fade_start.min(fade_end - CROSSOVER);
+    }
     let chosen = in_reach
         .iter()
         .take(MAX_LIGHTS)
         .map(|(distance, light)| {
-            // (a small light fades out by its own reach, sooner)
-            let end = cover.min(light.reach);
-            let weight = 1.0 - crate::geometry::smoothstep(end - CROSSOVER.min(end * NEARBY_FADE), end, *distance);
-            ChosenLight { light: **light, weight, square: 0 }
+            // (a small light fades out by its own reach too, sooner)
+            let shown = |start: f32, end: f32| 1.0 - crate::geometry::smoothstep(start, end, *distance);
+            let own = if light.reach.is_finite() { shown(light.reach - CROSSOVER.min(light.reach * NEARBY_FADE), light.reach) } else { 1.0 };
+            ChosenLight { light: **light, weight: shown(fade_start, fade_end) * own, square: None }
         })
         .filter(|chosen| chosen.weight > 0.0)
         .collect();
-    (chosen, cover)
+    (chosen, (fade_start, fade_end))
 }
 
 impl Renderer {
+    /// How far from the camera lights are looked for, m: as far as the fog or the player's light
+    /// distance lets them show.
+    pub fn light_sight(&self) -> f32 {
+        self.fog_end.min(self.light_distance)
+    }
+
     /// Picks the lights of the frame from `candidates` (for the camera set last) and starts their
     /// shadow maps, `movers` being what moves and casts shadows near them, and `changed` what has
     /// changed in the world since the last frame; drawing at most `budget` maps (all of them with
@@ -207,17 +236,25 @@ impl Renderer {
     /// `end_shadows` is not needed).
     pub fn begin_lights(&mut self, candidates: &[Light], movers: &[Mover], changed: &[ChangedArea], budget: Option<usize>) -> Vec<usize> {
         let camera = self.camera_position;
-        let (chosen, cover) = choose(self, camera, candidates);
-        let lights: Vec<Light> = chosen.iter().map(|chosen| chosen.light).collect();
-        let (squares, to_draw) = self.shadows.light_squares.assign(&lights, movers, changed, budget.unwrap_or(usize::MAX));
-        // the lights with a shadow map to light the scene with (the others wait for theirs)
-        let mut shown_index = vec![usize::MAX; chosen.len()];
+        let (chosen, (fade_start, fade_end)) = choose(self, camera, candidates);
+        let within = |light: &Light, ranges: f32| light.position.distance(camera) < light.range * ranges;
+        let shadowed: Vec<Light> = chosen.iter().map(|chosen| chosen.light).filter(|light| within(light, SHADOW_RANGES)).take(MAX_SHADOWED_LIGHTS).collect();
+        let (squares, to_draw) = self.shadows.light_squares.assign(&shadowed, movers, changed, budget.unwrap_or(usize::MAX));
+        // the lights to light the scene with: all but those near by that wait for their maps
+        let mut shown_index = vec![usize::MAX; shadowed.len()];
         let mut shown = Vec::with_capacity(chosen.len());
-        for ((rank, chosen), square) in chosen.into_iter().enumerate().zip(squares) {
-            if let Some(square) = square {
-                shown_index[rank] = shown.len();
-                shown.push(ChosenLight { square, ..chosen });
+        let mut ranked_squares = squares.into_iter().enumerate();
+        for chosen in chosen {
+            // (the lights casting shadows come in the same order)
+            let ranked = if within(&chosen.light, SHADOW_RANGES) { ranked_squares.next() } else { None };
+            let square = ranked.and_then(|(_, square)| square);
+            if square.is_none() && within(&chosen.light, WAITING_RANGES) {
+                continue;
             }
+            if let Some((rank, _)) = ranked {
+                shown_index[rank] = shown.len();
+            }
+            shown.push(ChosenLight { square, ..chosen });
         }
         let to_draw: Vec<usize> = to_draw.into_iter().map(|rank| shown_index[rank]).collect();
         {
@@ -228,8 +265,8 @@ impl Renderer {
         }
         self.chosen_lights = shown;
         self.scene_lights = SceneLights::none();
-        self.scene_lights.lights[2] = cover - CROSSOVER;
-        self.scene_lights.lights[3] = cover;
+        self.scene_lights.lights[2] = fade_start;
+        self.scene_lights.lights[3] = fade_end;
         self.scene_lights.light_tiling = self.light_tiles.tiling();
         self.begin_light_shadows(!to_draw.is_empty());
         to_draw
@@ -238,5 +275,25 @@ impl Renderer {
     /// The chosen light `index` (whose map is being drawn).
     pub fn chosen_light(&self, index: usize) -> Option<&Light> {
         self.chosen_lights.get(index).map(|chosen| &chosen.light)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lights_fade_out_in_the_fog_or_at_the_light_distance() {
+        // seeing less far than the lights reach: they last to the fog's end
+        assert_eq!(crossover(1100.0, 6000.0), (1100.0, 1100.0 + CROSSOVER));
+        // further: they fade out over the last part of their distance
+        assert_eq!(crossover(6000.0, 1000.0), (800.0, 1000.0));
+        // and the way from one to the other, as the camera climbs, has no jump
+        let (mut last_start, mut last_end) = crossover(700.0, 1000.0);
+        for metres in 701..1100 {
+            let (start, end) = crossover(metres as f32, 1000.0);
+            assert!(start < end && start - last_start <= 1.0 && end - last_end <= 1.0);
+            (last_start, last_end) = (start, end);
+        }
     }
 }

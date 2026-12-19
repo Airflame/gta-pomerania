@@ -1,8 +1,9 @@
-//! Player settings (render distance, mouse sensitivity, radio volume and station, season,
+//! Player settings (render distance, light distance, mouse sensitivity, radio volume and station, season,
 //! weather), kept in `settings.json` between runs.
 
 use crate::environment::season::Season;
 use crate::environment::weather::WeatherKind;
+use crate::game::HIGH_VIEW_DISTANCE;
 use serde::{Deserialize, Serialize};
 
 const SETTINGS_FILE: &str = "settings.json";
@@ -11,6 +12,14 @@ const SETTINGS_FILE: &str = "settings.json";
 /// (from up high it reaches further, see `Game::draw_world`).
 pub const RENDER_DISTANCES: [f32; 7] = [600.0, 800.0, 1100.0, 1600.0, 2400.0, 3200.0, 4500.0];
 const DEFAULT_RENDER_DISTANCE: f32 = 1100.0;
+/// How far the lamps, signs and headlights light the scene, m: within these limits, at first the
+/// most (as far as the view ever reaches, see `Game::draw_world`). The menu's slider runs between
+/// the limits on a logarithmic scale, the arrow keys move it by this share of its length, and the
+/// value is kept to this precision (m).
+const MIN_LIGHT_DISTANCE: f32 = 500.0;
+const MAX_LIGHT_DISTANCE: f32 = HIGH_VIEW_DISTANCE;
+const LIGHT_DISTANCE_STEP: f32 = 0.1;
+const LIGHT_DISTANCE_PRECISION: f32 = 100.0;
 /// Mouse sensitivity, a share of the usual: within these limits, at first this. The menu's slider
 /// runs between the limits on a logarithmic scale (the usual is its middle), the arrow keys move
 /// it by this share of its length, and the value is kept to this precision.
@@ -27,6 +36,9 @@ const RADIO_VOLUME_STEP: f32 = 0.05;
 #[serde(default)]
 pub struct Settings {
     pub render_distance: f32,
+    /// how far from the camera the lights at night light the scene, m (never further than the
+    /// scene itself reaches)
+    pub light_distance: f32,
     /// how fast moving the mouse turns the camera (and the player on foot), a share of the usual
     /// (the files of older versions call it `mouse_look`)
     #[serde(alias = "mouse_look")]
@@ -47,6 +59,7 @@ impl Default for Settings {
     fn default() -> Settings {
         Settings {
             render_distance: DEFAULT_RENDER_DISTANCE,
+            light_distance: MAX_LIGHT_DISTANCE,
             mouse_sensitivity: DEFAULT_MOUSE_SENSITIVITY,
             season: None,
             weather: None,
@@ -55,6 +68,21 @@ impl Default for Settings {
             radio_off: false,
         }
     }
+}
+
+/// Where `value` is along a logarithmic slider running from `low` (0) to `high` (1).
+fn log_slider(value: f32, low: f32, high: f32) -> f32 {
+    ((value / low).ln() / (high / low).ln()).clamp(0.0, 1.0)
+}
+
+/// The value at `slider` (0..1) along a logarithmic slider running from `low` to `high`.
+fn log_slider_value(slider: f32, low: f32, high: f32) -> f32 {
+    low * (high / low).powf(slider.clamp(0.0, 1.0))
+}
+
+/// The place `step` steps of `step_length` on along a slider from the step nearest to `slider`.
+fn step_slider(slider: f32, step: i32, step_length: f32) -> f32 {
+    ((slider / step_length).round() + step as f32) * step_length
 }
 
 /// Index of the value in `choices` nearest to `value`.
@@ -86,6 +114,8 @@ impl Settings {
     pub fn load() -> Settings {
         let mut settings: Settings = std::fs::read_to_string(SETTINGS_FILE).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
         settings.render_distance = RENDER_DISTANCES[settings.distance_index()];
+        let light_distance = settings.light_distance;
+        settings.set_light_distance(if light_distance.is_finite() { light_distance } else { MAX_LIGHT_DISTANCE });
         let sensitivity = settings.mouse_sensitivity;
         settings.set_mouse_sensitivity(if sensitivity.is_finite() { sensitivity } else { DEFAULT_MOUSE_SENSITIVITY });
         let volume = settings.radio_volume;
@@ -112,6 +142,27 @@ impl Settings {
         self.render_distance = RENDER_DISTANCES[index as usize];
     }
 
+    /// Sets the light distance, kept within its limits and rounded to its precision.
+    fn set_light_distance(&mut self, distance: f32) {
+        self.light_distance = ((distance / LIGHT_DISTANCE_PRECISION).round() * LIGHT_DISTANCE_PRECISION).clamp(MIN_LIGHT_DISTANCE, MAX_LIGHT_DISTANCE);
+    }
+
+    /// Where the light distance is along the menu's slider, from 0 (the least) to 1 (the most).
+    pub fn light_distance_slider(&self) -> f32 {
+        log_slider(self.light_distance, MIN_LIGHT_DISTANCE, MAX_LIGHT_DISTANCE)
+    }
+
+    /// Sets the light distance from a place along the menu's slider (0..1).
+    pub fn set_light_distance_slider(&mut self, slider: f32) {
+        self.set_light_distance(log_slider_value(slider, MIN_LIGHT_DISTANCE, MAX_LIGHT_DISTANCE));
+    }
+
+    /// Moves the menu's light distance slider `step` steps up (or down, when negative), from the
+    /// step nearest to where it is.
+    pub fn step_light_distance(&mut self, step: i32) {
+        self.set_light_distance_slider(step_slider(self.light_distance_slider(), step, LIGHT_DISTANCE_STEP));
+    }
+
     /// Sets the mouse sensitivity, kept within its limits and rounded to its precision.
     fn set_mouse_sensitivity(&mut self, sensitivity: f32) {
         let sensitivity = sensitivity.clamp(MIN_MOUSE_SENSITIVITY, MAX_MOUSE_SENSITIVITY);
@@ -120,19 +171,18 @@ impl Settings {
 
     /// Where the mouse sensitivity is along the menu's slider, from 0 (the least) to 1 (the most).
     pub fn sensitivity_slider(&self) -> f32 {
-        ((self.mouse_sensitivity / MIN_MOUSE_SENSITIVITY).ln() / (MAX_MOUSE_SENSITIVITY / MIN_MOUSE_SENSITIVITY).ln()).clamp(0.0, 1.0)
+        log_slider(self.mouse_sensitivity, MIN_MOUSE_SENSITIVITY, MAX_MOUSE_SENSITIVITY)
     }
 
     /// Sets the mouse sensitivity from a place along the menu's slider (0..1).
     pub fn set_sensitivity_slider(&mut self, slider: f32) {
-        self.set_mouse_sensitivity(MIN_MOUSE_SENSITIVITY * (MAX_MOUSE_SENSITIVITY / MIN_MOUSE_SENSITIVITY).powf(slider.clamp(0.0, 1.0)));
+        self.set_mouse_sensitivity(log_slider_value(slider, MIN_MOUSE_SENSITIVITY, MAX_MOUSE_SENSITIVITY));
     }
 
     /// Moves the menu's mouse sensitivity slider `step` steps up (or down, when negative), from
     /// the step nearest to where it is.
     pub fn step_mouse_sensitivity(&mut self, step: i32) {
-        let nearest = (self.sensitivity_slider() / SENSITIVITY_STEP).round();
-        self.set_sensitivity_slider((nearest + step as f32) * SENSITIVITY_STEP);
+        self.set_sensitivity_slider(step_slider(self.sensitivity_slider(), step, SENSITIVITY_STEP));
     }
 
     /// Sets the radio's volume (kept within 0..1, rounded to the slider's steps); it is also
@@ -206,10 +256,29 @@ mod tests {
     }
 
     #[test]
+    fn light_distance_slides_and_stops_at_its_limits() {
+        let mut settings = Settings::default();
+        assert_eq!((settings.light_distance, settings.light_distance_slider()), (MAX_LIGHT_DISTANCE, 1.0));
+        // each step changes it, all the way down
+        let mut last = settings.light_distance;
+        while settings.light_distance > MIN_LIGHT_DISTANCE {
+            settings.step_light_distance(-1);
+            assert!(settings.light_distance < last);
+            last = settings.light_distance;
+        }
+        settings.step_light_distance(-1);
+        assert_eq!(settings.light_distance, MIN_LIGHT_DISTANCE);
+        settings.step_light_distance(1);
+        assert!(settings.light_distance > MIN_LIGHT_DISTANCE);
+        settings.set_light_distance_slider(2.0);
+        assert_eq!(settings.light_distance, MAX_LIGHT_DISTANCE);
+    }
+
+    #[test]
     fn old_settings_files_still_load() {
         let settings: Settings = serde_json::from_str(r#"{ "render_distance": 1600.0 }"#).unwrap();
         assert_eq!((settings.render_distance, settings.season, settings.weather), (1600.0, None, None));
-        assert_eq!(settings.mouse_sensitivity, DEFAULT_MOUSE_SENSITIVITY);
+        assert_eq!((settings.mouse_sensitivity, settings.light_distance), (DEFAULT_MOUSE_SENSITIVITY, MAX_LIGHT_DISTANCE));
         let settings: Settings = serde_json::from_str(r#"{ "mouse_look": 1.6 }"#).unwrap();
         assert_eq!(settings.mouse_sensitivity, 1.6);
         let settings: Settings = serde_json::from_str(r#"{ "season": "winter", "weather": "storm" }"#).unwrap();
