@@ -24,6 +24,10 @@ pub const ANY_DISTANCE: f32 = f32::INFINITY;
 /// first (the others wait, unlit, for the next frames: they are far off, and come in a few frames
 /// later); a light whose map is out of date keeps the old one meanwhile.
 pub const MAX_LIGHT_MAPS_PER_FRAME: usize = 96;
+/// The lights this near the camera are chosen whether they are in view or not, m: as the camera
+/// turns, their order (and with it the size of their shadow maps) stays the same, and none comes
+/// into view still waiting for its map.
+pub const ALL_ROUND_DISTANCE: f32 = 420.0;
 /// The lights fade out, and their pools in, over this distance before the reach of the chosen
 /// lights, m.
 const CROSSOVER: f32 = 25.0;
@@ -167,18 +171,20 @@ impl SceneLights {
     }
 }
 
-/// From `candidates`, the lights that reach into the view of `renderer` (short of the fog's end),
-/// nearest to `camera` first, at most `MAX_LIGHTS`; and the distance from the camera they cover.
+/// From `candidates`, the lights that reach into the view of `renderer` (short of the fog's end)
+/// or stand within `ALL_ROUND_DISTANCE`, nearest to `camera` first, at most `MAX_LIGHTS`; and the
+/// distance from the camera they cover.
 fn choose(renderer: &Renderer, camera: Vec3, candidates: &[Light]) -> (Vec<ChosenLight>, f32) {
     let sight = renderer.fog_end;
-    let mut in_view: Vec<(f32, &Light)> = candidates
+    let mut in_reach: Vec<(f32, &Light)> = candidates
         .iter()
         .map(|light| (light.position.distance(camera), light))
-        .filter(|(distance, light)| *distance < light.reach && *distance < sight + light.range && renderer.is_visible(light.position - light.range, light.position + light.range))
+        .filter(|(distance, light)| *distance < light.reach && *distance < sight + light.range)
+        .filter(|(distance, light)| *distance < ALL_ROUND_DISTANCE || renderer.is_visible(light.position - light.range, light.position + light.range))
         .collect();
-    in_view.sort_by(|(distance_a, _), (distance_b, _)| distance_a.total_cmp(distance_b));
-    let cover = in_view.get(MAX_LIGHTS).map_or(sight + CROSSOVER, |(distance, _)| distance.clamp(MIN_COVER, sight + CROSSOVER));
-    let chosen = in_view
+    in_reach.sort_by(|(distance_a, _), (distance_b, _)| distance_a.total_cmp(distance_b));
+    let cover = in_reach.get(MAX_LIGHTS).map_or(sight + CROSSOVER, |(distance, _)| distance.clamp(MIN_COVER, sight + CROSSOVER));
+    let chosen = in_reach
         .iter()
         .take(MAX_LIGHTS)
         .map(|(distance, light)| {

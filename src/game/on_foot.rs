@@ -202,11 +202,11 @@ impl Game {
         let ahead = forward(person.heading);
         let right = Vec2::new(-ahead.y, ahead.x);
         person.walking = ahead * velocity.x + right * velocity.y;
-        person.position += person.walking * dt;
+        let mut position = person.position + person.walking * dt;
         person.gait.advance(velocity, dt);
         // escalators carry those standing on them
-        person.position += surroundings.conveyor(person.position, person.y) * dt;
-        surroundings.collide_circle(&mut person.position, PERSON_RADIUS, person.y + COLLISION_HEIGHT);
+        position += surroundings.conveyor(position, person.y) * dt;
+        person.position = surroundings.walk(person.position, position, PERSON_RADIUS, person.y + COLLISION_HEIGHT);
         let (water, floor, depth) = water_at(&surroundings, &self.waves, person.position, person.y);
         match water {
             Some(water) if depth > 0.0 => {

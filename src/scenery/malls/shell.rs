@@ -5,6 +5,7 @@
 //! undersides and the skylights' frames. Heights are above the ground floor.
 
 use super::entrances::{self, entrance_size, Doorway, DOOR_TOP, ENTRANCE_WORD, LINING_INSET, SIGN_SPAN, WALL_SINK};
+use super::fronts::subtract;
 use super::layout::{Cell, Layout};
 use super::plan::{Color, EntranceKind};
 use super::{floor_of, Collisions, BARRIER_BELOW, CELL, PARAPET, ROOF};
@@ -15,10 +16,15 @@ use crate::scenery::lettering::lettering;
 use crate::scenery::shapes::{neon_beam, oriented_box, STANDARD_FLOOR_HEIGHT};
 use crate::terrain;
 use crate::world::indoor::Ramp;
+use crate::world::ray_fraction;
 use macroquad::math::{Vec2, Vec3};
 
-/// A point this far either side of a wall tells what is behind it, m.
+/// A point this far behind a wall tells what is there, m.
 const PROBE: f32 = 0.5;
+/// A wall with another part of the building this near outside it is a joint between the two, m.
+const JOINT_PROBE: f32 = 0.05;
+/// A wall goes straight on into the next one if their directions agree to this cosine.
+const STRAIGHT_ON: f32 = 0.999;
 /// The facade's plinth, and the band at the upper floor, m above the ground floor.
 const PLINTH_TOP: f32 = 0.8;
 const BAND_BOTTOM: f32 = 5.2;
@@ -68,7 +74,7 @@ fn nearest_wall(layout: &Layout, point: Vec2) -> Option<(usize, usize, f32)> {
         for edge in 0..polygon.len() {
             let (start, end) = (polygon[edge], polygon[(edge + 1) % polygon.len()]);
             let (closest, _) = geometry::closest_point_on_segment(point, start, end);
-            if is_joint(layout, polygon_index, closest + out_normal(start, end) * PROBE) {
+            if is_joint(layout, polygon_index, closest + out_normal(start, end) * JOINT_PROBE) {
                 continue;
             }
             let distance = closest.distance(point);
@@ -82,8 +88,35 @@ fn nearest_wall(layout: &Layout, point: Vec2) -> Option<(usize, usize, f32)> {
 
 /// Is a point just outside a wall of polygon `polygon_index` inside another of the polygons (so
 /// the wall is a joint between two parts of the building)?
-fn is_joint(layout: &Layout, polygon_index: usize, outside: Vec2) -> bool {
+pub(super) fn is_joint(layout: &Layout, polygon_index: usize, outside: Vec2) -> bool {
     layout.polygons.iter().enumerate().any(|(index, polygon)| index != polygon_index && geometry::point_in_polygon(outside, polygon))
+}
+
+/// The stretches of the wall `start`-`end` of polygon `polygon_index` that are no joints (see
+/// `is_joint`), as distances along it.
+fn outer_stretches(layout: &Layout, polygon_index: usize, start: Vec2, end: Vec2) -> Vec<(f32, f32)> {
+    let length = start.distance(end);
+    let direction = (end - start) / length;
+    let probe = out_normal(start, end) * JOINT_PROBE;
+    // where the line just outside the wall enters and leaves the other polygons, taken back along
+    // their edges onto the wall
+    let mut cuts = vec![0.0, length];
+    for (_, polygon) in layout.polygons.iter().enumerate().filter(|(index, _)| *index != polygon_index) {
+        for edge in 0..polygon.len() {
+            let (edge_start, edge_end) = (polygon[edge], polygon[(edge + 1) % polygon.len()]);
+            if ray_fraction(start + probe, end + probe, edge_start, edge_end) < 1.0 {
+                let along_edge = edge_end - edge_start;
+                cuts.push(((edge_start - start).perp_dot(along_edge) / direction.perp_dot(along_edge)).clamp(0.0, length));
+            }
+        }
+    }
+    cuts.sort_by(f32::total_cmp);
+    let joints: Vec<(f32, f32)> = cuts
+        .windows(2)
+        .map(|pair| (pair[0], pair[1]))
+        .filter(|(from, to)| is_joint(layout, polygon_index, start + direction * ((from + to) * 0.5) + probe))
+        .collect();
+    subtract(length, &joints)
 }
 
 /// The pieces of the outer walls and the doorways in them.
@@ -127,16 +160,16 @@ fn pieces(layout: &Layout) -> (Vec<Piece>, Vec<Doorway>) {
             let mut edge_gaps: Vec<(f32, f32, usize)> = gaps.iter().filter(|gap| gap.0 == polygon_index && gap.1 == edge).map(|gap| (gap.2, gap.3, gap.4)).collect();
             edge_gaps.sort_by(|(start_a, ..), (start_b, ..)| start_a.total_cmp(start_b));
             let mut position = 0.0;
+            let stretches = outer_stretches(layout, polygon_index, start, end);
             let solid = |from: f32, to: f32, pieces: &mut Vec<Piece>| {
-                let count = ((to - from) / CELL).ceil().max(1.0) as usize;
-                for index in 0..count {
-                    let (piece_start, piece_end) = (from + (to - from) * index as f32 / count as f32, from + (to - from) * (index + 1) as f32 / count as f32);
-                    if piece_end - piece_start < 1e-3 {
-                        continue;
-                    }
-                    let (piece_start, piece_end) = (start + direction * piece_start, start + direction * piece_end);
-                    if !is_joint(layout, polygon_index, (piece_start + piece_end) * 0.5 + out_normal(start, end) * PROBE) {
-                        pieces.push(Piece { start: piece_start, end: piece_end, door: None, glass });
+                for (from, to) in stretches.iter().map(|(stretch_start, stretch_end)| (from.max(*stretch_start), to.min(*stretch_end))).filter(|(from, to)| to > from) {
+                    let count = ((to - from) / CELL).ceil().max(1.0) as usize;
+                    for index in 0..count {
+                        let (piece_start, piece_end) = (from + (to - from) * index as f32 / count as f32, from + (to - from) * (index + 1) as f32 / count as f32);
+                        if piece_end - piece_start < 1e-3 {
+                            continue;
+                        }
+                        pieces.push(Piece { start: start + direction * piece_start, end: start + direction * piece_end, door: None, glass });
                     }
                 }
             };
@@ -211,10 +244,13 @@ pub(super) fn build_inside(layout: &Layout, inside: &mut MeshBuilder, collisions
     for piece in &pieces {
         let upper = has_upper(layout, piece);
         let roof = roof_behind(layout, upper);
-        lining(layout, inside, piece, upper, roof);
-        if piece.door.is_none() {
-            let inset = out_normal(piece.start, piece.end) * LINING_INSET;
-            collisions.barrier(piece.start - inset, piece.end - inset, -BARRIER_BELOW, roof);
+        lining(layout, inside, &pieces, piece, upper, roof);
+        // (a doorway is closed by `entrances`, the wall over it stands on the storey above)
+        let bottom = if piece.door.is_some() { DOOR_TOP } else { -BARRIER_BELOW };
+        let inset = out_normal(piece.start, piece.end) * LINING_INSET;
+        collisions.barrier(piece.start - inset, piece.end - inset, bottom, roof);
+        for (corner, _) in corners(&pieces, piece) {
+            collisions.barrier(corner - inset, corner, bottom, roof);
         }
     }
     for doorway in &doorways {
@@ -248,10 +284,27 @@ fn facade(layout: &Layout, mesh: &mut MeshBuilder, start: Vec2, end: Vec2, botto
     }
 }
 
-/// The lining of a wall piece inside, on each storey there is behind it (none in a doorway on
-/// the ground floor), in the colour of the room behind it: up to the next storey's floor, and on
-/// the top storey up to the `roof`, so that it closes the space over the ceilings too.
-fn lining(layout: &Layout, mesh: &mut MeshBuilder, piece: &Piece, upper: bool, roof: f32) {
+/// The ends of `piece` where no other of the `pieces` goes straight on, each with the direction
+/// along the wall past it. The lining turns back to the wall there: where a corner juts into the
+/// building the linings of its two walls, standing in from them, do not meet.
+fn corners(pieces: &[Piece], piece: &Piece) -> Vec<(Vec2, Vec2)> {
+    let direction = (piece.end - piece.start).normalize_or_zero();
+    let goes_on = |next: &Piece, corner: Vec2, next_corner: Vec2| corner.distance(next_corner) < 1e-3 && (next.end - next.start).normalize_or_zero().dot(direction) > STRAIGHT_ON;
+    let mut corners = Vec::new();
+    if !pieces.iter().any(|next| goes_on(next, piece.start, next.end)) {
+        corners.push((piece.start, -direction));
+    }
+    if !pieces.iter().any(|next| goes_on(next, piece.end, next.start)) {
+        corners.push((piece.end, direction));
+    }
+    corners
+}
+
+/// The lining of one of the wall `pieces` inside, on each storey there is behind it (none in a
+/// doorway on the ground floor), in the colour of the room behind it: up to the next storey's
+/// floor, and on the top storey up to the `roof`, so that it closes the space over the ceilings
+/// too.
+fn lining(layout: &Layout, mesh: &mut MeshBuilder, pieces: &[Piece], piece: &Piece, upper: bool, roof: f32) {
     let normal = out_normal(piece.start, piece.end);
     let (start, end) = (piece.start - normal * LINING_INSET, piece.end - normal * LINING_INSET);
     let behind = (start + end) * 0.5 - normal * PROBE;
@@ -260,7 +313,10 @@ fn lining(layout: &Layout, mesh: &mut MeshBuilder, piece: &Piece, upper: bool, r
         let color = super::rooms::wall_color(layout, layout.cell_at(storey, behind));
         let bottom = if storey == 0 && piece.door.is_some() { DOOR_TOP } else { floor_of(storey) };
         let top = if storey + 1 < storeys { floor_of(storey + 1) } else { roof };
-        mesh.quad([to_3d(start, bottom), to_3d(end, bottom), to_3d(end, top), to_3d(start, top)], shade(color, -Vec3::new(normal.x, 0.0, normal.y)));
+        super::rooms::upright(mesh, start, end, bottom, top, color, -normal);
+        for (corner, past) in corners(pieces, piece) {
+            super::rooms::upright(mesh, corner - normal * LINING_INSET, corner, bottom, top, color, past);
+        }
     }
 }
 

@@ -1,24 +1,29 @@
 //! Which of the chosen lights may light which part of the screen. The screen is cut into tiles,
-//! and each tile lists the lights whose reach shows in it, nearest first, in a small texture (two
-//! bytes per light, two lights to a texel, a square block of texels per tile; see `lights.glsl`):
-//! each pixel then goes through the lights of its tile rather than through all of them. A tile
-//! with more lights than its list holds keeps the nearest.
+//! and each tile lists the lights whose reach shows in it, nearest first: each pixel then goes
+//! through the lights of its tile (and of those, the ones about as far from the camera as itself,
+//! see `light_data`) rather than through all of them. The lists are as long as they need to be:
+//! down a mall's gallery a tile sees hundreds of lights one behind another, and leaving any out
+//! would darken the walls at its end, in squares that move with the camera.
+//!
+//! They lie packed in one texture: first where each tile's list starts, then the lists one after
+//! the other, two bytes per light (see `lights.glsl`).
 
 use super::lights::{Light, MAX_LIGHTS};
 use macroquad::miniquad::{FilterMode, RenderingBackend, TextureFormat, TextureId, TextureParams, TextureWrap};
 use macroquad::prelude::{Mat4, Vec3, Vec4};
 
-/// A tile is this many pixels square (keep in sync with `lights.glsl`, which gets it as a
-/// uniform).
+/// A tile is this many pixels square (the shader gets it as a uniform).
 const TILE_PIXELS: usize = 32;
-/// A tile's list takes a block of this many texels square, two lights to a texel (keep in sync
-/// with `TILE_BLOCK` in `lights.glsl`).
-const TILE_BLOCK: usize = 8;
+/// The texture is this many texels wide (keep in sync with `LIST_TEXTURE_WIDTH` in `lights.glsl`).
+const TEXTURE_WIDTH: usize = 1024;
+const BYTES_PER_TEXEL: usize = 4;
+const BYTES_PER_ROW: usize = TEXTURE_WIDTH * BYTES_PER_TEXEL;
+/// Lights to a texel of the lists (keep in sync with `lights.glsl`).
 const LIGHTS_PER_TEXEL: usize = 2;
-const TILE_LIGHTS: usize = TILE_BLOCK * TILE_BLOCK * LIGHTS_PER_TEXEL;
-/// The number that ends a tile's list, its bytes both 255 (keep in sync with `lights.glsl`).
-const END_OF_LIST: u16 = u16::MAX;
-const _: () = assert!(MAX_LIGHTS < END_OF_LIST as usize, "every light needs a number of its own");
+const BYTES_PER_LIGHT: usize = BYTES_PER_TEXEL / LIGHTS_PER_TEXEL;
+/// At most this many lights in all the lists together; past that the furthest lights are left out.
+const MAX_LISTED: usize = 4 << 20;
+const _: () = assert!(MAX_LIGHTS <= u16::MAX as usize, "a light's number fits two bytes");
 /// The part of a light's bounds behind this plane, this far in front of the camera (m), is cut
 /// off (it does not show).
 const NEAR_CAMERA: f32 = 0.05;
@@ -28,9 +33,58 @@ const WIDEST_BOUNDED_CONE: f32 = 1.5;
 /// The tiles' texture and what is written into it.
 pub(super) struct LightTiles {
     texture: TextureId,
+    /// the rows the texture has room for
+    texture_rows: usize,
+    /// the tiles across the screen, and the first row of the texture that holds lists
     columns: usize,
-    rows: usize,
+    lists_row: usize,
     texels: Vec<u8>,
+}
+
+/// The lists of the tiles one after the other: tile `index` lists the lights
+/// `listed[starts[index]..starts[index + 1]]`.
+struct Lists {
+    starts: Vec<u32>,
+    listed: Vec<u16>,
+}
+
+/// The tiles a light shows in: the first and last column, the first and last row.
+type Covered = (usize, usize, usize, usize);
+
+/// Lists the lights in the tiles they show in (`covered`: per light, None when it is off the
+/// screen), in their order, on a screen of `columns` by `rows` tiles.
+fn list(covered: &[Option<Covered>], columns: usize, rows: usize) -> Lists {
+    // how many lights each tile lists, counted one tile on, so that adding them up gives the starts
+    let mut starts = vec![0u32; columns * rows + 1];
+    let mut total = 0;
+    let mut fitting = 0;
+    for tiles in covered {
+        if let Some((first_column, last_column, first_row, last_row)) = *tiles {
+            total += (last_column - first_column + 1) * (last_row - first_row + 1);
+            if total > MAX_LISTED {
+                break;
+            }
+            for row in first_row..=last_row {
+                starts[row * columns + first_column + 1..=row * columns + last_column + 1].iter_mut().for_each(|count| *count += 1);
+            }
+        }
+        fitting += 1;
+    }
+    for tile in 1..starts.len() {
+        starts[tile] += starts[tile - 1];
+    }
+    let mut listed = vec![0u16; starts[columns * rows] as usize];
+    let mut next = starts.clone();
+    for (index, tiles) in covered[..fitting].iter().enumerate() {
+        let Some((first_column, last_column, first_row, last_row)) = *tiles else { continue };
+        for row in first_row..=last_row {
+            for slot in &mut next[row * columns + first_column..=row * columns + last_column] {
+                listed[*slot as usize] = index as u16;
+                *slot += 1;
+            }
+        }
+    }
+    Lists { starts, listed }
 }
 
 /// The corners of a box round the part of `light` that it lights (a cone cut off at its range),
@@ -53,7 +107,7 @@ fn bounds(light: &Light, camera: Vec3) -> (Vec3, Vec3) {
 /// The tiles (first and last column and row) that the box from `low` to `high` (camera-relative)
 /// covers on a screen of `columns` by `rows` tiles seen through `view_projection`; None when it
 /// lies off the screen.
-fn tiles_covered(low: Vec3, high: Vec3, view_projection: Mat4, columns: usize, rows: usize, pixels: (f32, f32)) -> Option<(usize, usize, usize, usize)> {
+fn tiles_covered(low: Vec3, high: Vec3, view_projection: Mat4, columns: usize, rows: usize, pixels: (f32, f32)) -> Option<Covered> {
     let corners: [Vec4; 8] = std::array::from_fn(|corner| {
         let point = Vec3::new(if corner & 1 == 0 { low.x } else { high.x }, if corner & 2 == 0 { low.y } else { high.y }, if corner & 4 == 0 { low.z } else { high.z });
         view_projection * point.extend(1.0)
@@ -93,18 +147,17 @@ fn tiles_covered(low: Vec3, high: Vec3, view_projection: Mat4, columns: usize, r
 
 impl LightTiles {
     pub fn new(context: &mut dyn RenderingBackend) -> LightTiles {
-        let texels = vec![u8::MAX; TILE_BLOCK * TILE_BLOCK * 4];
-        LightTiles { texture: new_texture(context, 1, 1, &texels), columns: 1, rows: 1, texels }
+        LightTiles { texture: new_texture(context, 1), texture_rows: 1, columns: 1, lists_row: 0, texels: Vec::new() }
     }
 
     pub fn texture(&self) -> TextureId {
         self.texture
     }
 
-    /// The uniform `light_tiling` of `lights.glsl`: x: the pixels across a tile, y: the texels
-    /// across a tile's block, zw: 1 / the texture's width and height in texels.
+    /// The uniform `light_tiling` of `lights.glsl`: x: the pixels across a tile, y: the tiles
+    /// across the screen, z: the first row of the texture that holds lists, w: 1 / its rows.
     pub fn tiling(&self) -> [f32; 4] {
-        [TILE_PIXELS as f32, TILE_BLOCK as f32, 1.0 / (self.columns * TILE_BLOCK) as f32, 1.0 / (self.rows * TILE_BLOCK) as f32]
+        [TILE_PIXELS as f32, self.columns as f32, self.lists_row as f32, 1.0 / self.texture_rows as f32]
     }
 
     /// Lists `lights` (in the order the shader gets them) in the tiles of a screen `pixels` wide
@@ -112,53 +165,47 @@ impl LightTiles {
     /// space), and uploads the lists.
     pub fn update(&mut self, context: &mut dyn RenderingBackend, lights: &[Light], camera: Vec3, view_projection: Mat4, pixels: (i32, i32)) {
         let (columns, rows) = ((pixels.0.max(1) as usize).div_ceil(TILE_PIXELS), (pixels.1.max(1) as usize).div_ceil(TILE_PIXELS));
-        if (columns, rows) != (self.columns, self.rows) {
-            context.delete_texture(self.texture);
-            self.texels = vec![u8::MAX; columns * rows * TILE_BLOCK * TILE_BLOCK * 4];
-            self.texture = new_texture(context, columns, rows, &self.texels);
-            (self.columns, self.rows) = (columns, rows);
-        }
-        self.texels.fill(u8::MAX);
-        let mut counts = vec![0usize; columns * rows];
         let size = (pixels.0 as f32, pixels.1 as f32);
-        let texture_width = columns * TILE_BLOCK;
-        for (index, light) in lights.iter().enumerate() {
-            let (low, high) = bounds(light, camera);
-            let Some((first_column, last_column, first_row, last_row)) = tiles_covered(low, high, view_projection, columns, rows, size) else { continue };
-            let [high_byte, low_byte] = (index as u16).to_be_bytes();
-            for row in first_row..=last_row {
-                for column in first_column..=last_column {
-                    let tile = row * columns + column;
-                    let slot = counts[tile];
-                    if slot == TILE_LIGHTS {
-                        continue;
-                    }
-                    counts[tile] += 1;
-                    let texel = slot / LIGHTS_PER_TEXEL;
-                    let (texel_x, texel_y) = (column * TILE_BLOCK + texel % TILE_BLOCK, row * TILE_BLOCK + texel / TILE_BLOCK);
-                    let byte = (texel_y * texture_width + texel_x) * 4 + slot % LIGHTS_PER_TEXEL * 2;
-                    self.texels[byte] = high_byte;
-                    self.texels[byte + 1] = low_byte;
-                }
-            }
+        let covered: Vec<Option<Covered>> = lights
+            .iter()
+            .map(|light| {
+                let (low, high) = bounds(light, camera);
+                tiles_covered(low, high, view_projection, columns, rows, size)
+            })
+            .collect();
+        let Lists { starts, listed } = list(&covered, columns, rows);
+        self.columns = columns;
+        self.lists_row = starts.len().div_ceil(TEXTURE_WIDTH);
+        let used_rows = self.lists_row + listed.len().div_ceil(TEXTURE_WIDTH * LIGHTS_PER_TEXEL);
+        if used_rows > self.texture_rows {
+            context.delete_texture(self.texture);
+            self.texture_rows = used_rows.next_power_of_two();
+            self.texture = new_texture(context, self.texture_rows);
         }
-        context.texture_update(self.texture, &self.texels);
+        self.texels.resize(used_rows * BYTES_PER_ROW, 0);
+        let (heads, lists) = self.texels.split_at_mut(self.lists_row * BYTES_PER_ROW);
+        for (texel, start) in heads.as_chunks_mut::<BYTES_PER_TEXEL>().0.iter_mut().zip(&starts) {
+            *texel = start.to_be_bytes();
+        }
+        for (bytes, index) in lists.as_chunks_mut::<BYTES_PER_LIGHT>().0.iter_mut().zip(&listed) {
+            *bytes = index.to_be_bytes();
+        }
+        context.texture_update_part(self.texture, 0, 0, TEXTURE_WIDTH as i32, used_rows as i32, &self.texels);
     }
 }
 
-/// The tiles' texture, `columns` tiles by `rows`, holding `texels` (all bytes 255: every list
-/// ends at once).
-fn new_texture(context: &mut dyn RenderingBackend, columns: usize, rows: usize, texels: &[u8]) -> TextureId {
+/// An empty texture for the tiles, with `rows` rows of texels.
+fn new_texture(context: &mut dyn RenderingBackend, rows: usize) -> TextureId {
     let params = TextureParams {
         format: TextureFormat::RGBA8,
         wrap: TextureWrap::Clamp,
         min_filter: FilterMode::Nearest,
         mag_filter: FilterMode::Nearest,
-        width: (columns * TILE_BLOCK) as u32,
-        height: (rows * TILE_BLOCK) as u32,
+        width: TEXTURE_WIDTH as u32,
+        height: rows as u32,
         ..Default::default()
     };
-    context.new_texture_from_data_and_format(texels, params)
+    context.new_texture_from_data_and_format(&vec![0; rows * BYTES_PER_ROW], params)
 }
 
 #[cfg(test)]
@@ -173,5 +220,23 @@ mod tests {
         let spread = 10.0 * 0.5f32.tan();
         assert!((low - Vec3::new(10.0 - spread, -2.0, -spread)).abs().max_element() < 1e-4, "{low:?}");
         assert!((high - Vec3::new(10.0 + spread, 8.0, spread)).abs().max_element() < 1e-4, "{high:?}");
+    }
+
+    #[test]
+    fn every_tile_lists_all_its_lights_nearest_first() {
+        // 3 x 2 tiles; more lights over the whole screen than any fixed list would hold, one off
+        // the screen, and one in the last tile
+        const EVERYWHERE: usize = 700;
+        let mut covered = vec![Some((0, 2, 0, 1)); EVERYWHERE];
+        covered.push(None);
+        covered.push(Some((2, 2, 1, 1)));
+        let Lists { starts, listed } = list(&covered, 3, 2);
+        let tile = |index: usize| &listed[starts[index] as usize..starts[index + 1] as usize];
+        let everywhere: Vec<u16> = (0..EVERYWHERE as u16).collect();
+        for index in 0..5 {
+            assert_eq!(tile(index), everywhere, "tile {index}");
+        }
+        assert_eq!(tile(5).len(), EVERYWHERE + 1);
+        assert_eq!(tile(5).last(), Some(&(EVERYWHERE as u16 + 1)));
     }
 }

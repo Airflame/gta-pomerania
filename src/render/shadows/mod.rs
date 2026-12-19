@@ -255,6 +255,7 @@ impl Renderer {
                 [light.falloff * light.falloff, tan_half_view(light), x as f32 / atlas, y as f32 / atlas],
             ];
         }
+        self.light_data.set_reaches(self.chosen_lights.iter().map(|chosen| (chosen.light.position.distance(camera), chosen.light.range)));
         let mut gl = unsafe { get_internal_gl() };
         gl.flush();
         self.light_data.upload(self.chosen_lights.len());
@@ -283,9 +284,10 @@ impl Renderer {
         self.casting.set(Some(Casting { clip, ground: false, fixture }));
     }
 
-    /// Ends the shadow pass (set the camera again before drawing the scene).
+    /// Ends the shadow pass: `is_visible` culls against the camera's view again.
     pub fn end_shadows(&mut self) {
         self.casting.set(None);
+        self.view_projection = self.camera_view_projection;
         let gl = unsafe { get_internal_gl() };
         gl.quad_context.end_render_pass();
     }

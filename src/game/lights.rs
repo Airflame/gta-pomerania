@@ -6,7 +6,7 @@
 
 use super::Game;
 use super::shadows::{VEHICLE_HEIGHT, VEHICLE_REACH};
-use crate::render::{Light, Mover, CITY_LIGHTS, MAX_LIGHT_MAPS_PER_FRAME};
+use crate::render::{Light, Mover, ALL_ROUND_DISTANCE, CITY_LIGHTS, MAX_LIGHT_MAPS_PER_FRAME};
 use crate::vehicle::{aircraft, car};
 use crate::world::LightGroup;
 use macroquad::prelude::*;
@@ -67,14 +67,15 @@ impl Game {
         movers
     }
 
-    /// The lights that may light what the camera sees.
+    /// The lights that may light what the camera sees, and those all round it (see
+    /// `ALL_ROUND_DISTANCE`).
     fn lights_near_camera(&self) -> Vec<Light> {
         let renderer = &self.renderer;
         let camera = Vec2::new(renderer.camera_position.x, renderer.camera_position.z);
         let city_lights = renderer.environment.light_levels[CITY_LIGHTS];
         let reach = renderer.fog_end + LAMP_SEARCH_MARGIN;
         let mut lights = Vec::new();
-        // the chunks' lights in sight, a chunk at a time (inside a location, its own); the lights
+        // the chunks' lights in sight and all round, a chunk at a time (inside a location, its own); the lights
         // indoors are on all day
         let eye = renderer.camera_position;
         let location = self.location();
@@ -84,7 +85,7 @@ impl Game {
         };
         let groups = groups.filter(|group| {
             let distance = group.distance(eye);
-            distance < reach && distance < group.reach && renderer.is_visible(group.min, group.max)
+            distance < reach && distance < group.reach && (distance < ALL_ROUND_DISTANCE || renderer.is_visible(group.min, group.max))
         });
         let lamps = groups.flat_map(|group| &group.lights).filter(|lamp| Vec2::new(lamp.position.x, lamp.position.z).distance(camera) < reach);
         lights.extend(lamps.filter(|lamp| lamp.indoor || city_lights > 0.0).map(|lamp| Light {

@@ -212,9 +212,13 @@ impl Interior {
         });
     }
 
-    /// Pushes a circle at height `y` out of the walls inside (see `World::collide_circle`).
-    pub fn collide_circle(&self, centre: &mut Vec2, radius: f32, y: f32) -> Vec2 {
-        push_circle(centre, radius, |min, max, visit| self.barriers_at(min, max, y, visit))
+    /// Where a circle at height `y` ends up that moves from `from` to `to`: pushed out of the walls
+    /// inside (see `World::collide_circle`). It stays where it was when that would take it through
+    /// a wall, as in a sharp corner, where one wall pushes it through the other.
+    pub fn walk(&self, from: Vec2, to: Vec2, radius: f32, y: f32) -> Vec2 {
+        let mut end = to;
+        push_circle(&mut end, radius, |min, max, visit| self.barriers_at(min, max, y, visit));
+        if self.raycast(from, end, y) < 1.0 { from } else { end }
     }
 
     /// Fraction along `from`-`to` of the first wall inside standing at height `y` (1.0 if none).
@@ -270,9 +274,33 @@ mod tests {
         interior.barriers_at(Vec2::new(-3.0, -1.0), Vec2::new(-1.0, 1.0), 6.5, |_, _| upstairs = true);
         interior.barriers_at(Vec2::new(-3.0, -1.0), Vec2::new(-1.0, 1.0), 0.5, |_, _| downstairs = true);
         assert!(upstairs && !downstairs, "the wall stands on the upper floor only");
-        let mut centre = Vec2::new(-2.2, 0.0);
-        interior.collide_circle(&mut centre, 0.35, 6.5);
-        assert!((centre.x + 2.0).abs() > 0.34, "pushed off the wall upstairs: {centre}");
+        let start = Vec2::new(-2.6, 0.0);
+        let end = interior.walk(start, Vec2::new(-2.2, 0.0), 0.35, 6.5);
+        assert!(end.x < -2.34, "pushed off the wall upstairs: {end}");
         assert!(interior.raycast(Vec2::new(-3.0, 0.0), Vec2::new(-1.0, 0.0), 6.5) < 1.0 && interior.raycast(Vec2::new(-3.0, 0.0), Vec2::new(-1.0, 0.0), 0.5) == 1.0);
+    }
+
+    /// Running on into the sharp corner between two walls, whichever way, never leads out of it,
+    /// however slow the frames are.
+    #[test]
+    fn a_sharp_corner_holds() {
+        let wall = |end: Vec2| Barrier { start: Vec2::ZERO, end, bottom: 0.0, top: 5.0 };
+        let grid = CellGrid { frame: Frame { centre: Vec2::ZERO, axis: Vec2::X, across: Vec2::Y }, origin: Vec2::ZERO, cell: 4.0, columns: 1, rows: 1 };
+        let footprint = vec![Vec2::new(-10.0, -10.0), Vec2::new(10.0, -10.0), Vec2::new(10.0, 10.0), Vec2::new(-10.0, 10.0)];
+        let (upper, lower) = (Vec2::new(8.0, 1.5), Vec2::new(8.0, -1.5));
+        let interior = Interior::new(vec![footprint], grid, Vec::new(), Vec::new(), Vec::new(), vec![wall(upper), wall(lower)]);
+        /// A sprint's step in the longest frame, m.
+        const LONGEST_STEP: f32 = 0.4;
+        for direction in 0..72 {
+            let step = Vec2::from_angle((direction as f32 * 5.0).to_radians()) * LONGEST_STEP;
+            let mut position = Vec2::new(5.0, 0.0);
+            for _ in 0..200 {
+                position = interior.walk(position, position + step, 0.35, 1.0);
+                if position.x > 7.5 {
+                    break;
+                }
+                assert!(position.x > 0.0 && position.y.abs() < position.x * upper.y / upper.x, "walking along {step} led to {position}");
+            }
+        }
     }
 }

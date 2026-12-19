@@ -24,7 +24,7 @@ mod shadows;
 mod uniforms;
 mod water;
 
-pub use lights::{Light, ANY_DISTANCE, LAMP_FALLOFF, MAX_LIGHT_MAPS_PER_FRAME};
+pub use lights::{Light, ALL_ROUND_DISTANCE, ANY_DISTANCE, LAMP_FALLOFF, MAX_LIGHT_MAPS_PER_FRAME};
 pub use mesh::*;
 pub use precipitation::{Precipitation, MAX_PRECIPITATION_PARTICLES};
 pub use shadows::{ChangedArea, Mover, SUN_CASCADE_COUNT, SUN_SHADOW_DISTANCE};
@@ -82,8 +82,10 @@ pub struct Renderer {
     precipitation_particles: Bindings,
     /// lakes, rivers and the sea, blended over the scene
     water: water::WaterPass,
-    /// world to clip space: for culling and the sky (see `set_camera`)
+    /// world to clip space: for culling and the sky (see `set_camera`; a shadow map's while one is
+    /// drawn), and the camera's, to go back to after the shadow maps
     pub view_projection: Mat4,
+    camera_view_projection: Mat4,
     /// camera-relative positions to clip space, for drawing
     camera_relative_view_projection: Mat4,
     pub time: f32,
@@ -212,6 +214,7 @@ impl Renderer {
             precipitation_particles,
             water,
             view_projection: Mat4::IDENTITY,
+            camera_view_projection: Mat4::IDENTITY,
             camera_relative_view_projection: Mat4::IDENTITY,
             time: 0.0,
             camera_position: Vec3::ZERO,
@@ -273,6 +276,7 @@ impl Renderer {
     pub fn set_camera(&mut self, eye: Vec3, target: Vec3, up: Vec3, fov: f32, aspect: f32, near: f32, far: f32) {
         let projection = Mat4::perspective_rh_gl(fov, aspect, near, far);
         self.view_projection = projection * Mat4::look_at_rh(eye, target, up);
+        self.camera_view_projection = self.view_projection;
         // built around the camera itself, not as view_projection * translation(eye): that product
         // would cancel the large translations in f32 and keep the rounding
         self.camera_relative_view_projection = projection * Mat4::look_at_rh(Vec3::ZERO, target - eye, up);

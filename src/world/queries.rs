@@ -191,7 +191,7 @@ impl World {
 
 /// Fraction along the ray `from`-`to` where it crosses the wall `wall_start`-`wall_end` (1.0 if it
 /// does not).
-pub(super) fn ray_fraction(from: Vec2, to: Vec2, wall_start: Vec2, wall_end: Vec2) -> f32 {
+pub fn ray_fraction(from: Vec2, to: Vec2, wall_start: Vec2, wall_end: Vec2) -> f32 {
     let (ray, wall) = (to - from, wall_end - wall_start);
     let denominator = ray.perp_dot(wall);
     if denominator.abs() < 1e-9 {

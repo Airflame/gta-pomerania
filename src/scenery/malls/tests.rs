@@ -6,6 +6,9 @@ use macroquad::math::Vec2;
 
 const PLANS: [&Plan; 2] = [&forum::PLAN, &emka::PLAN];
 
+/// People's collisions are tested this high above their feet, m.
+const CHEST_HEIGHT: f32 = 0.5;
+
 /// The character of a plan's grid at a point of its frame (u, v) on a storey.
 fn character_at(plan: &Plan, storey: usize, u: f32, v: f32) -> char {
     let column = ((u - plan.origin.0) / CELL).floor() as usize;
@@ -110,6 +113,13 @@ fn plans_build_into_walkable_interiors() {
         assert!((halfway - (base + STOREY_HEIGHT * 0.5)).abs() < 1e-3, "{}: halfway up the escalator, {halfway}", plan.name);
         let conveyor = interior.conveyor(point(decor::ESCALATOR_RUN * 0.5), halfway);
         assert!(conveyor.length() > 0.0, "{}: the escalator carries people", plan.name);
+        // the ride up is clear, and there is no walking in under the low end
+        let chest = |distance: f32| base + STOREY_HEIGHT * (distance / decor::ESCALATOR_RUN).clamp(0.0, 1.0) + CHEST_HEIGHT;
+        for step in 0..=decor::ESCALATOR_RUN as usize {
+            let distance = step as f32;
+            assert_eq!(interior.raycast(point(distance - 1.0), point(distance), chest(distance)), 1.0, "{}: the escalator is clear {distance} m up", plan.name);
+        }
+        assert!(interior.raycast(point(decor::ESCALATOR_RUN), point(0.5), base + CHEST_HEIGHT) < 1.0, "{}: the escalator is closed from below", plan.name);
         let top = base + floor_of(1);
         assert_eq!(interior.floor_height(point(decor::ESCALATOR_RUN + 1.0), top), Some(top), "{}: the upper floor after it", plan.name);
         assert_eq!(interior.storey_at(point(decor::ESCALATOR_RUN + 1.0), top), Some(1));
@@ -132,4 +142,55 @@ fn cells_outside_the_footprint_are_outside() {
     let layout = Layout::new(&emka::PLAN, vec![whole_grid(&emka::PLAN)]);
     assert_eq!(layout.cell(0, -1, 0), Cell::Outside);
     assert_eq!(layout.cell(1, 0, layout.grid.rows as i64), Cell::Outside);
+}
+
+/// A rectangle from `low` to `high`, CCW.
+fn rectangle(low: Vec2, high: Vec2) -> Vec<Vec2> {
+    vec![low, Vec2::new(high.x, low.y), high, Vec2::new(low.x, high.y)]
+}
+
+/// The outer walls stop people all the way round, on every floor there is: over the doorways and
+/// right up to the link between two parts of the building, which itself stays open.
+#[test]
+fn outer_walls_hold_on_both_storeys() {
+    // stand-in footprints whose walls cut through the plans' floors (the link ends partway along a
+    // piece of the second one's wall)
+    let forum_footprint = vec![rectangle(Vec2::new(-150.0, -60.0), Vec2::new(150.0, 60.0))];
+    let emka_footprint = vec![rectangle(Vec2::new(-54.0, -41.0), Vec2::new(54.0, 41.0)), rectangle(Vec2::new(58.0, -43.0), Vec2::new(150.0, 43.0))];
+    for (plan, footprint) in [(&forum::PLAN, forum_footprint), (&emka::PLAN, emka_footprint)] {
+        const SPACING: f32 = 0.25;
+        let layout = Layout::new(plan, footprint);
+        assert_eq!(layout.link_index.is_some(), plan.link.is_some());
+        let interior = build_inside(&mut Chunks::new(Keep::All), &layout);
+        let doorways = shell::build_outside(&layout, &mut MeshBuilder::new(), &mut MeshBuilder::new(), &mut Vec::new(), &mut Vec::new());
+        let mut over_doorways = 0;
+        for (polygon_index, polygon) in layout.polygons.iter().enumerate() {
+            for edge in 0..polygon.len() {
+                let (start, end) = (polygon[edge], polygon[(edge + 1) % polygon.len()]);
+                let normal = crate::scenery::buildings::out_normal(start, end);
+                let samples = (start.distance(end) / SPACING) as usize;
+                for sample in 1..samples {
+                    let point = start.lerp(end, sample as f32 / samples as f32);
+                    let (inside, outside) = (point - normal, point + normal * 0.1);
+                    if shell::is_joint(&layout, polygon_index, outside) || !interior.contains(inside) {
+                        continue;
+                    }
+                    for storey in 0..2 {
+                        if matches!(layout.cell_at(storey, inside), Cell::Outside | Cell::NoStorey | Cell::Void) {
+                            continue;
+                        }
+                        let y = layout.base + floor_of(storey) + CHEST_HEIGHT;
+                        assert!(interior.raycast(inside, outside, y) < 1.0, "{}: a way out through the wall at {:?} (storey {storey})", plan.name, layout.grid.frame.local(point));
+                        over_doorways += (storey == 1 && doorways.iter().any(|doorway| doorway.centre.distance(point) < doorway.half_width)) as usize;
+                    }
+                }
+            }
+        }
+        assert!(over_doorways > 0, "{}: there is a floor over some doorway", plan.name);
+        if let Some((along, start, end)) = plan.link {
+            let across = (start + end) * 0.5;
+            let way = interior.raycast(layout.point(along - CELL, across), layout.point(along + CELL, across), layout.base + CHEST_HEIGHT);
+            assert_eq!(way, 1.0, "{}: the link is open", plan.name);
+        }
+    }
 }

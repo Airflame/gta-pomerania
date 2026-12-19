@@ -196,7 +196,7 @@ pub(super) const PLAN: Plan = Plan {
     entrances: ENTRANCES,
     decor: DECOR,
     signs: SIGNS,
-    link: Some((60.0, 6.0, 14.0)),
+    link: Some((56.0, 6.0, 14.0)),
     low_roof: 7.0,
     roof_parking: false,
     look: Look {

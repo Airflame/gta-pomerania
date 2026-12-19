@@ -18,11 +18,16 @@ impl Surroundings<'_> {
         matches!(self, Surroundings::Outdoors(_))
     }
 
-    /// Pushes a circle at height `y` out of the walls (see `World::collide_circle`).
-    pub fn collide_circle(&self, centre: &mut Vec2, radius: f32, y: f32) -> Vec2 {
+    /// Where a person, a circle of `radius` at height `y`, ends up who walks from `from` to `to`:
+    /// pushed out of the walls.
+    pub fn walk(&self, from: Vec2, to: Vec2, radius: f32, y: f32) -> Vec2 {
         match self {
-            Surroundings::Outdoors(world) => world.collide_circle(centre, radius, y),
-            Surroundings::Indoors(interior) => interior.collide_circle(centre, radius, y),
+            Surroundings::Outdoors(world) => {
+                let mut end = to;
+                world.collide_circle(&mut end, radius, y);
+                end
+            }
+            Surroundings::Indoors(interior) => interior.walk(from, to, radius, y),
         }
     }
 

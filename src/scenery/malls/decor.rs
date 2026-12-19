@@ -21,6 +21,8 @@ const CONVEYOR_SPEED: f32 = 0.6;
 /// The truss under the treads is this deep; the balustrades this high, m.
 const TRUSS_DEPTH: f32 = 1.0;
 const ESCALATOR_RAIL_HEIGHT: f32 = 1.0;
+/// People walk under an escalator as far as its truss is this high over the floor, m.
+const ESCALATOR_HEADROOM: f32 = 2.1;
 /// Lines across the treads this far apart, this thick (half), this far above them, m.
 const TREAD_LINE_SPACING: f32 = 0.4;
 const TREAD_LINE_HALF_WIDTH: f32 = 0.03;
@@ -145,7 +147,7 @@ fn footprint(kind: DecorKind) -> (f32, f32) {
 }
 
 /// An escalator: treads on a truss between glass balustrades with black handrails and neon along
-/// their feet; a ramp that carries people, and walls along its sides.
+/// their feet; a ramp that carries people, and walls along its sides and under its low end.
 fn escalator(layout: &Layout, mesh: &mut MeshBuilder, glow: &mut MeshBuilder, collisions: &mut Collisions, flight: &Flight) {
     let (foot, direction) = (flight.foot, flight.direction);
     let side = perp(direction);
@@ -186,6 +188,9 @@ fn escalator(layout: &Layout, mesh: &mut MeshBuilder, glow: &mut MeshBuilder, co
         let (side_start, side_end) = (foot + side * outer, top + side * outer);
         collisions.barrier(side_start, side_end, -BARRIER_BELOW, STOREY_HEIGHT + ESCALATOR_RAIL_HEIGHT);
     }
+    // and across it underneath, where it comes down too low (those riding it pass over this)
+    let low = foot + direction * (ESCALATOR_RUN * (ESCALATOR_HEADROOM + TRUSS_DEPTH) / STOREY_HEIGHT);
+    collisions.barrier(low - side * ESCALATOR_HALF_WIDTH, low + side * ESCALATOR_HALF_WIDTH, -BARRIER_BELOW, ESCALATOR_HEADROOM);
     collisions.ramps.push(Ramp {
         centre: (foot + top) * 0.5,
         axis: direction,

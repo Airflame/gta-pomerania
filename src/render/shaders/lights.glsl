@@ -3,12 +3,13 @@
 // fit do the pools of light drawn on the ground stand in for the furthest.
 
 uniform sampler2D light_shadow_map;
-// per tile of the screen, the lights that may light it (see `render/light_tiles`): two bytes
-// per light (the high one first), two lights to a texel, in a block of `TILE_BLOCK` texels
-// square per tile
+// per tile of the screen, the lights that may light it, nearest first (see `render/light_tiles`):
+// first a texel per tile with where its list starts (four bytes, the high one first; it ends where
+// the next tile's starts), then the lists one after the other, two bytes per light, two lights to
+// a texel
 uniform sampler2D light_tiles;
-// x: the pixels across a tile, y: the texels across a tile's block, zw: 1 / the size of
-// `light_tiles` in texels
+// x: the pixels across a tile, y: the tiles across the screen, z: the first row of `light_tiles`
+// that holds lists, w: 1 / its rows
 uniform highp vec4 light_tiling;
 // x: how many lights, y: 1 / the light atlas's side in texels, z, w: the pools fade in between
 // these distances from the camera (m)
@@ -19,17 +20,26 @@ uniform highp vec4 lights;
 // atlas (a share of the atlas's side); the middle of its cone and the cosine of half the cone's
 // angle; the square of how steeply it falls off with the distance (as
 // 1 / (1 + falloff^2 * (distance / range)^2), cut off smoothly at its range), the tangent of half
-// the angle its shadow map sees and the corner of its square of the light atlas
+// the angle its shadow map sees and the corner of its square of the light atlas. The rows after
+// the lights hold a texel per bin of the distance from the camera: the first and the last of the
+// lights that reach into it
 uniform highp sampler2D light_data;
 
 // The lights in `light_data`, and to a row of it (`MAX_LIGHTS` in render/lights.rs,
 // `LIGHTS_PER_ROW` in render/light_data.rs).
 const float MAX_LIGHTS = 7168.0;
 const float LIGHTS_PER_ROW = 64.0;
-// A tile's list takes a block this many texels square (`TILE_BLOCK` in render/light_tiles.rs),
-// and ends at this number.
-const int TILE_BLOCK = 8;
-const float END_OF_LIST = 65535.0;
+// The bins: how many, and how long each is, m (`BINS` and `BIN_LENGTH` in render/light_data.rs).
+const float BINS = 2048.0;
+const float BIN_LENGTH = 2.0;
+// The rows of `light_data` with lights, and all of them; the texels to a row.
+const float LIGHT_ROWS = MAX_LIGHTS / LIGHTS_PER_ROW;
+const float LIGHT_DATA_WIDTH = LIGHTS_PER_ROW * 4.0;
+const float LIGHT_DATA_ROWS = LIGHT_ROWS + BINS / LIGHT_DATA_WIDTH;
+// The texels to a row of `light_tiles` (`TEXTURE_WIDTH` in render/light_tiles.rs).
+const float LIST_TEXTURE_WIDTH = 1024.0;
+// A list is searched by halving it at most this many times (it holds at most `MAX_LIGHTS`).
+const int MAX_HALVINGS = 13;
 // A light's shadow map starts this far from it, m (`NEAR_PLANE` in shadows/spot.rs).
 const float LIGHT_NEAR_PLANE = 0.08;
 // A light shining this close to straight up or down takes the x axis for its shadow map's up
@@ -60,7 +70,34 @@ const float LIGHT_IN_DAYLIGHT = 0.3;
 vec4 light_field(float index, float field) {
     float row = floor(index / LIGHTS_PER_ROW);
     float column = index - row * LIGHTS_PER_ROW;
-    return texture2D(light_data, vec2((column * 4.0 + field + 0.5) / (LIGHTS_PER_ROW * 4.0), (row + 0.5) / (MAX_LIGHTS / LIGHTS_PER_ROW)));
+    return texture2D(light_data, vec2((column * 4.0 + field + 0.5) / LIGHT_DATA_WIDTH, (row + 0.5) / LIGHT_DATA_ROWS));
+}
+
+// The first and the last of the lights that reach as far from the camera as `distance`.
+vec2 lights_at_distance(float distance) {
+    float bin = min(floor(distance / BIN_LENGTH), BINS - 1.0);
+    float row = floor(bin / LIGHT_DATA_WIDTH);
+    return texture2D(light_data, vec2((bin - row * LIGHT_DATA_WIDTH + 0.5) / LIGHT_DATA_WIDTH, (LIGHT_ROWS + row + 0.5) / LIGHT_DATA_ROWS)).xy;
+}
+
+// The bytes of texel `index` of `light_tiles`, counted from the start of row `first_row`.
+vec4 list_bytes(float index, float first_row) {
+    float row = floor(index / LIST_TEXTURE_WIDTH);
+    vec2 texel = vec2(index - row * LIST_TEXTURE_WIDTH, first_row + row) + 0.5;
+    return floor(texture2D(light_tiles, texel * vec2(1.0 / LIST_TEXTURE_WIDTH, light_tiling.w)) * 255.0 + 0.5);
+}
+
+// Where the list of tile `tile` starts.
+float list_start(float tile) {
+    return dot(list_bytes(tile, 0.0), vec4(16777216.0, 65536.0, 256.0, 1.0));
+}
+
+// The light at `place` in the lists.
+float listed_light(float place) {
+    float texel = floor(place * 0.5);
+    vec4 bytes = list_bytes(texel, light_tiling.z);
+    vec2 pair = bytes.xz * 256.0 + bytes.yw;
+    return place - texel * 2.0 < 0.5 ? pair.x : pair.y;
 }
 
 // Adds the light of light `index` reaching a point `position` (relative to the camera) on a face
@@ -115,29 +152,34 @@ void add_light(float index, vec3 position, vec3 normal, vec3 view_direction, flo
 // The light of the lights reaching a point `position` (relative to the camera) on a face with the
 // normal `normal`, seen along `view_direction`; and (out) their glint off it, if it is
 // `glossy` (0..1), under `daylight` (0..1: indoors 0). The point's pixel goes through the lights
-// its tile of the screen lists (see `render/light_tiles`).
+// its tile of the screen lists (see `render/light_tiles`), from the first to the last of those
+// that reach as far from the camera as it lies.
 vec3 lights_reaching(vec3 position, vec3 normal, vec3 view_direction, float glossy, float daylight, out vec3 glint) {
     vec3 total = vec3(0.0);
     glint = vec3(0.0);
     if (lights.x <= 0.0) return total;
-    vec2 block = floor(gl_FragCoord.xy / light_tiling.x) * light_tiling.y;
-    bool listed = true;
-    for (int texel_row = 0; texel_row < TILE_BLOCK; texel_row++) {
-        for (int texel_column = 0; texel_column < TILE_BLOCK; texel_column++) {
-            vec4 bytes = floor(texture2D(light_tiles, (block + vec2(float(texel_column), float(texel_row)) + 0.5) * light_tiling.zw) * 255.0 + 0.5);
-            vec2 pair = bytes.xz * 256.0 + bytes.yw;
-            if (pair.x == END_OF_LIST) {
-                listed = false;
-                break;
-            }
-            add_light(pair.x, position, normal, view_direction, glossy, total, glint);
-            if (pair.y == END_OF_LIST) {
-                listed = false;
-                break;
-            }
-            add_light(pair.y, position, normal, view_direction, glossy, total, glint);
+    vec2 reaching = lights_at_distance(length(position));
+    vec2 tile = floor(gl_FragCoord.xy / light_tiling.x);
+    float tile_index = tile.y * light_tiling.y + tile.x;
+    float place = list_start(tile_index);
+    float end = list_start(tile_index + 1.0);
+    // the lists are in the lights' order: the first one from `reaching.x` on
+    float after = end;
+    for (int halving = 0; halving < MAX_HALVINGS; halving++) {
+        if (place >= after) break;
+        float middle = floor((place + after) * 0.5);
+        if (listed_light(middle) < reaching.x) {
+            place = middle + 1.0;
+        } else {
+            after = middle;
         }
-        if (!listed) break;
+    }
+    for (int count = 0; count < int(MAX_LIGHTS); count++) {
+        if (place >= end) break;
+        float index = listed_light(place);
+        if (index > reaching.y) break;
+        add_light(index, position, normal, view_direction, glossy, total, glint);
+        place += 1.0;
     }
     float brightest = max(total.r, max(total.g, total.b));
     float drowned = mix(1.0, LIGHT_IN_DAYLIGHT, daylight);

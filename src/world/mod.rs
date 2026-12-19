@@ -54,6 +54,7 @@ pub use lines::{Surface, SurfaceSegment, TUNNEL_LIGHT_COLOR};
 pub use map2d::{join_chains, Map2D, MapLine, StreetLabel};
 pub use places::{Place, PlaceKind};
 pub use polyline::{perp, point_at, polyline_length};
+pub use queries::ray_fraction;
 pub use road_graph::{Edge, RoadGraph};
 pub use roads::{road_style, RoadKind, RoadSegment, RoadStyle, Roads};
 pub use skyline::Skyline;
