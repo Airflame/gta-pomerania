@@ -19,22 +19,39 @@
 //!   platforms and a closing wall on the crown. The separate new stage roof (about 12 m over the
 //!   stage) hangs on cables between three arched steel-tube ribs springing from two foundation
 //!   blocks; under it the stage and the fully glazed backstage building.
+//! * In the other towns, found by their place on the map (see `SITES`):
+//!   * Kołobrzeg: the basilica with its 42 m high west block (`basilica`) and the lighthouse on
+//!     the drum of Fort Ujście (`lighthouses`).
+//!   * Białogard: Brama Połczyńska; Sławno: Brama Koszalińska and Brama Słupska (`gates`), all
+//!     three open to drive or walk through.
+//!   * Bobolice and Polanów: their parish churches of the Assumption (`parish`).
+//!   * Darłowo: the Castle of the Pomeranian Dukes, its courtyard open through both its gates
+//!     (`castle`), and the lighthouse in Darłówko (`lighthouses`).
+//!
+//!   They are built of the brickwork in `masonry`.
 //! * Other churches (e.g. the Gothic brick church in Jamno with its west tower) get a
 //!   generic Gothic church with a tower at the west end.
 
 mod amphitheatre;
+mod basilica;
 mod cable_roof;
+mod castle;
 mod cathedral;
 mod churches;
 mod civic;
+mod gates;
+mod lighthouses;
+mod masonry;
+mod parish;
 mod parts;
 
 use crate::geometry;
-use crate::osm::{Area, MapData};
+use crate::osm::{self, Area, MapData};
 use crate::render::MeshBuilder;
 use crate::scenery::buildings::normalise;
 use crate::scenery::malls;
 use crate::scenery::park::Park;
+use crate::scenery::shapes::Frame;
 use crate::world::{parse_number, Chunks, Map2D};
 use macroquad::math::Vec2;
 
@@ -50,13 +67,57 @@ enum Landmark {
     ObservationTower,
     Amphitheatre,
     AmphitheatreStage,
+    /// one of `SITES`, its frame's axis along this heading (radians)
+    Site(Site, f32),
     Church { orthodox: bool, brick: bool, tower: bool },
+}
+
+/// The landmarks of the towns around Koszalin.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Site {
+    KolobrzegBasilica,
+    KolobrzegLighthouse,
+    BialogardGate,
+    BoboliceChurch,
+    PolanowChurch,
+    SlawnoKoszalinGate,
+    SlawnoSlupskGate,
+    DarlowoCastle,
+    DarlowoLighthouse,
+}
+
+/// Where the sites stand: the latitude and longitude of a point in the footprint (some have no
+/// name on the map, or share theirs with many others), and which way their model's axis points,
+/// in degrees from east to south: from the tower to the apse of a church, from the town out
+/// through a gate, from the gate house to the tower of the castle, to the square in front of
+/// Kołobrzeg's lighthouse, along the house of Darłówko's.
+const SITES: [(Site, f64, f64, f32); 9] = [
+    (Site::KolobrzegBasilica, 54.17603, 15.57482, 7.0),
+    (Site::KolobrzegLighthouse, 54.18638, 15.55424, 85.0),
+    (Site::BialogardGate, 54.00423, 15.99212, 27.0),
+    (Site::BoboliceChurch, 53.95397, 16.58540, 207.0),
+    (Site::PolanowChurch, 54.11891, 16.68446, -25.6),
+    (Site::SlawnoKoszalinGate, 54.36115, 16.67873, 101.0),
+    (Site::SlawnoSlupskGate, 54.36423, 16.67902, 101.0),
+    (Site::DarlowoCastle, 54.41979, 16.41196, 43.3),
+    (Site::DarlowoLighthouse, 54.44034, 16.37856, -55.2),
+];
+/// Footprints with no corner this near a site's point can't hold it, m.
+const SITE_REACH: f32 = 80.0;
+
+impl Landmark {
+    /// Whether the model adds its own collision walls, rather than standing inside its footprint's.
+    fn adds_walls(self) -> bool {
+        matches!(self, Landmark::Amphitheatre | Landmark::AmphitheatreStage | Landmark::Site(Site::BialogardGate | Site::SlawnoKoszalinGate | Site::SlawnoSlupskGate | Site::DarlowoCastle, _))
+    }
 }
 
 /// Facts about the map that some landmarks need beyond their own footprint.
 pub struct Hints {
     /// the village of Jamno (its churches are historic brick Gothic)
     jamno: Option<Vec2>,
+    /// the points of `SITES`
+    sites: [Vec2; SITES.len()],
     /// footprints of the amphitheatre's audience roof and of the separate stage roof next to it
     audience_roof: Option<Vec<Vec2>>,
     stage_roof: Option<Vec<Vec2>>,
@@ -90,7 +151,8 @@ impl Hints {
                 .min_by(|first, second| first.1.total_cmp(&second.1))
                 .map(|(area, _)| area.outer.clone())
         });
-        Hints { jamno, audience_roof: audience_roof.map(|area| area.outer.clone()), stage_roof, park: Park::find(data), malls: malls::Sites::find(data) }
+        let sites = SITES.map(|(_, latitude, longitude, _)| osm::project(latitude, longitude));
+        Hints { jamno, sites, audience_roof: audience_roof.map(|area| area.outer.clone()), stage_roof, park: Park::find(data), malls: malls::Sites::find(data) }
     }
 }
 
@@ -103,6 +165,11 @@ fn identify(area: &Area, hints: &Hints) -> Option<Landmark> {
     let tags = &area.tags;
     let name = tags.get("name").map(|value| value.as_str()).unwrap_or("");
     let building = tags.get("building").map(|value| value.as_str()).unwrap_or("");
+    let holds = |point: &Vec2| area.outer.first().is_some_and(|corner| corner.distance(*point) < SITE_REACH) && geometry::point_in_polygon(*point, &area.outer);
+    if let Some(index) = hints.sites.iter().position(holds) {
+        let (site, _, _, heading) = SITES[index];
+        return Some(Landmark::Site(site, heading.to_radians()));
+    }
     let church = matches!(building, "church" | "cathedral" | "chapel");
     if church && name.contains("Katedra") && name.contains("Niepokalanego") {
         return Some(Landmark::Cathedral);
@@ -149,8 +216,9 @@ pub fn try_build(chunks: &mut Chunks, area: &Area, walls: &mut Vec<(Vec2, Vec2)>
     for index in 0..count {
         let (start, end) = (outer[index], outer[(index + 1) % count]);
         map.outlines.push((start, end));
-        // the amphitheatre is open under its roofs: its seating and stage add their own walls
-        if !matches!(landmark, Landmark::Amphitheatre | Landmark::AmphitheatreStage) {
+        // the amphitheatre is open under its roofs, and the gates and the castle have ways
+        // through them: they add their own walls
+        if !landmark.adds_walls() {
             walls.push((start, end));
         }
     }
@@ -165,6 +233,7 @@ pub fn try_build(chunks: &mut Chunks, area: &Area, walls: &mut Vec<(Vec2, Vec2)>
         Landmark::ObservationTower => civic::observation_tower(&mut mesh, &mut glow, &outer, tagged_height.unwrap_or(OBSERVATION_TOWER_HEIGHT)),
         Landmark::Amphitheatre => amphitheatre::audience(&mut mesh, walls, &outer, normalised(&hints.stage_roof).as_deref()),
         Landmark::AmphitheatreStage => amphitheatre::stage(&mut mesh, walls, &outer, normalised(&hints.audience_roof).as_deref()),
+        Landmark::Site(site, heading) => build_site(&mut mesh, &mut glow, walls, site, &Frame::facing(&outer, heading), &outer, &holes),
         Landmark::Church { orthodox, brick, tower } => churches::church(&mut mesh, &mut glow, &outer, tagged_height, orthodox, brick, tower),
     }
     chunks.on_ground(centre).append(&mesh);
@@ -172,4 +241,23 @@ pub fn try_build(chunks: &mut Chunks, area: &Area, walls: &mut Vec<(Vec2, Vec2)>
         chunks.glow_on_ground(centre).append(&glow);
     }
     true
+}
+
+/// The niches across each face of Sławno's two gates.
+const KOSZALIN_GATE_NICHES: usize = 7;
+const SLUPSK_GATE_NICHES: usize = 6;
+
+/// Builds one of `SITES` in the frame of its footprint (the `outer` ring and the `holes`).
+fn build_site(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, walls: &mut Vec<(Vec2, Vec2)>, site: Site, frame: &Frame, outer: &[Vec2], holes: &[Vec<Vec2>]) {
+    match site {
+        Site::KolobrzegBasilica => basilica::basilica(mesh, glow, frame),
+        Site::KolobrzegLighthouse => lighthouses::kolobrzeg(mesh, glow, frame),
+        Site::BialogardGate => gates::bialogard_gate(mesh, glow, walls, frame),
+        Site::BoboliceChurch => parish::bobolice(mesh, glow, frame),
+        Site::PolanowChurch => parish::polanow(mesh, glow, frame),
+        Site::SlawnoKoszalinGate => gates::slawno_gate(mesh, glow, walls, frame, KOSZALIN_GATE_NICHES, false),
+        Site::SlawnoSlupskGate => gates::slawno_gate(mesh, glow, walls, frame, SLUPSK_GATE_NICHES, true),
+        Site::DarlowoCastle => castle::castle(mesh, glow, walls, frame, outer, holes),
+        Site::DarlowoLighthouse => lighthouses::darlowo(mesh, glow, frame),
+    }
 }

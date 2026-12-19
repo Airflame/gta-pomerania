@@ -85,6 +85,9 @@ pub const BAKED_DIFFUSE: f32 = 0.55;
 /// Adding `FACADE_SHOP_STYLES` to the style marks a street-facing facade with shop-front neon.
 pub const FACADE_STYLE_STRIDE: f32 = 4000.0;
 pub const FACADE_SHOP_STYLES: f32 = 10.0;
+/// From this far along a style's stretch of uv.x on, its walls have no windows (keep in sync with
+/// `scene.frag`).
+const FACADE_BLIND_START: f32 = 2000.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Facade {
@@ -118,6 +121,11 @@ impl Facade {
     /// The uv.x offset that selects this style (with shop-front neon if `shop`).
     pub fn uv_offset(self, shop: bool) -> f32 {
         (self as i32 as f32 + if shop { FACADE_SHOP_STYLES } else { 0.0 }) * FACADE_STYLE_STRIDE
+    }
+
+    /// The uv.x offset that selects this style's wall without its windows.
+    pub fn blind_uv_offset(self) -> f32 {
+        self.uv_offset(false) + FACADE_BLIND_START
     }
 }
 

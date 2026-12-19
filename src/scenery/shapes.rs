@@ -7,15 +7,16 @@ use crate::render::{shade, to_3d, Facade, Light, MeshBuilder, PLAIN_UV};
 use crate::scenery::buildings::{facade_walls, no_shops, out_normal};
 use crate::world::perp;
 use macroquad::math::{Vec2, Vec3};
-use std::f32::consts::TAU;
+use std::f32::consts::{FRAC_PI_2, TAU};
 
 /// Floor height of the window pattern on modelled walls, m.
 pub const STANDARD_FLOOR_HEIGHT: f32 = 3.0;
 
-/// Local frame of a footprint (from its minimum-area bounding box).
+/// Local frame of a footprint (from its bounding box, the smallest one or one along its walls).
+#[derive(Clone, Copy)]
 pub struct Frame {
     pub centre: Vec2,
-    /// unit long axis, pointing east-ish (x ≥ 0)
+    /// unit axis: the long one, pointing east-ish (x ≥ 0), unless made by `facing`
     pub axis: Vec2,
     /// unit axis across, `perp(axis)`
     pub across: Vec2,
@@ -28,6 +29,33 @@ impl Frame {
         let OrientedRect { center, long_axis, half_length, half_width } = geometry::min_area_rectangle(outer);
         let axis = if long_axis.x >= 0.0 { long_axis } else { -long_axis };
         Frame { centre: center, axis, across: perp(axis), half_length, half_width }
+    }
+
+    /// The frame of a footprint whose axis runs the way most of its outline does (or at right
+    /// angles to that), whichever is nearest to `heading` (radians). Unlike `of`, it keeps to the
+    /// walls of a cross-shaped plan and does not turn round when the outline changes a little.
+    pub fn facing(outer: &[Vec2], heading: f32) -> Frame {
+        // the edges' directions, averaged by length; those at right angles count as one
+        let count = outer.len();
+        let directions = (0..count).map(|index| outer[(index + 1) % count] - outer[index]).map(|edge| from_angle(4.0 * edge.y.atan2(edge.x)) * edge.length()).sum::<Vec2>();
+        let walls = directions.y.atan2(directions.x) / 4.0;
+        let angle = walls + ((heading - walls) / FRAC_PI_2).round() * FRAC_PI_2;
+        let axis = from_angle(angle);
+        let across = perp(axis);
+        let ((along_low, along_high), (across_low, across_high)) = (geometry::extent(outer, axis), geometry::extent(outer, across));
+        let centre = axis * ((along_low + along_high) * 0.5) + across * ((across_low + across_high) * 0.5);
+        Frame { centre, axis, across, half_length: (along_high - along_low) * 0.5, half_width: (across_high - across_low) * 0.5 }
+    }
+
+    /// The frame of a rectangular part of a building: from, to along the axis and across it.
+    pub fn part(&self, along: (f32, f32), across: (f32, f32)) -> Frame {
+        let centre = self.point((along.0 + along.1) * 0.5, (across.0 + across.1) * 0.5);
+        Frame { centre, axis: self.axis, across: self.across, half_length: (along.1 - along.0) * 0.5, half_width: (across.1 - across.0) * 0.5 }
+    }
+
+    /// The same rectangle with its axis turned a quarter (for a ridge that runs across).
+    pub fn crosswise(&self) -> Frame {
+        Frame { centre: self.centre, axis: self.across, across: -self.axis, half_length: self.half_width, half_width: self.half_length }
     }
 
     /// The point `along` the axis and `across` it from the centre.

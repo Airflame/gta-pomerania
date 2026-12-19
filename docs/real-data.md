@@ -22,6 +22,19 @@
   * **Wieża widokowa on Góra Chełmska** (1888, 31.5 m): a brick observation tower with a glazed lookout.
   * **Kościół pw. Matki Boskiej Różańcowej in Jamno** and the other village churches: brick Gothic with a west tower,
     or an onion-domed Orthodox church.
+  * **In the other towns** (found by their place on the map, as several have no name there; proportions read off
+    photographs where no measurements are published):
+    * **Kołobrzeg**: the Basilica of the Assumption (14th–15th c.), with its west block 42 m to the wall crown and 74 m
+      to the tip of the helm, and the lighthouse (26 m) on the round base of the old fort, with its double gallery and
+      lit lantern.
+    * **Białogard**: Brama Połczyńska (14th c.), with a windowed side to the town and blind niches with loopholes outside.
+    * **Sławno**: Brama Koszalińska and Brama Słupska (15th c.), the five-storey gate towers with tall blind niches.
+      All three gates can be driven and walked through.
+    * **Bobolice**: the parish church of the Assumption (1882–1886), neo-Gothic, with stepped gables and a west tower.
+    * **Polanów**: the parish church of the Assumption, with its clock gables and tower spire.
+    * **Darłowo**: the Castle of the Pomeranian Dukes (14th c.), with its 24 m tower, gate house, hall wing and a
+      courtyard to walk through from gate to gate, and the lighthouse in Darłówko (22 m), a square brick tower on the
+      pilots' house.
   * **Politechnika Koszalińska**, all three campuses, modelled from photographs and the university's own campus
     illustration on the real OSM footprints (see `src/scenery/campus/`)
   * **Filharmonia Koszalińska im. S. Moniuszki** (Piastowska 2, Jacek Bułat's studio, built 2010–2014), from the

@@ -45,6 +45,8 @@ const float INDOOR_HAZE_SHARE = 0.42;
 // facade; styles from FACADE_SHOP_STYLES up have shop-front neon.
 const float FACADE_STYLE_STRIDE = 4000.0;
 const float FACADE_SHOP_STYLES = 10.0;
+// From this far along a style's stretch of uv.x on, its walls have no windows.
+const float FACADE_BLIND_START = 2000.0;
 const float STYLE_HOUSE = 0.0;
 const float STYLE_TENEMENT = 1.0;
 const float STYLE_PREFAB = 2.0;
@@ -293,6 +295,7 @@ void main() {
         }
 
         // which cells have windows
+        bool blind = along > FACADE_BLIND_START;
         if (is_style(style, STYLE_INDUSTRIAL) && floor_index > 0.5) in_window = false;   // one high band
         if (is_style(style, STYLE_STOREFRONT) && floor_index > 0.5) in_window = false;   // ground floor only
         if (is_style(style, STYLE_GOTHIC)) {
@@ -304,6 +307,7 @@ void main() {
                 in_window = abs(cell_x - 0.5) < half_width;
             }
         }
+        if (blind) in_window = false;
 
         if (in_window) {
             float lit_pick = hash(cell + building_seed * 17.0);
@@ -339,7 +343,7 @@ void main() {
             }
         } else if (style < STYLE_PREFAB + 0.5 && cell_y > window_rect.z - 0.04 && cell_y < window_rect.z && cell_x > window_rect.x - 0.02 && cell_x < window_rect.y + 0.02) {
             color = color * 0.7;                                                   // sills
-        } else if (is_style(style, STYLE_BRICK) && cell_y > window_rect.w && cell_y < window_rect.w + 0.05 && cell_x > window_rect.x - 0.03 && cell_x < window_rect.y + 0.03) {
+        } else if (is_style(style, STYLE_BRICK) && !blind && cell_y > window_rect.w && cell_y < window_rect.w + 0.05 && cell_x > window_rect.x - 0.03 && cell_x < window_rect.y + 0.03) {
             color = vec3(0.85, 0.82, 0.78) * 0.7;                                  // light lintels on brick
         }
 
