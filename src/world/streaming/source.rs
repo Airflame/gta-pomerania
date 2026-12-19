@@ -129,6 +129,7 @@ impl RegionSource {
         props::build(&mut chunks, &nearby, site.roads, &mut walls, &self.hints.park);
         resort_road_palms(&mut chunks, &nearby, site);
         stations::build(&mut chunks, &self.railway, &mut walls);
+        self.hints.stores.build_fronts(&mut chunks);
         // the resort's beach follows the whole coastline: it is built from all the data
         if mielno::may_reach(low, high) {
             mielno::build(&mut chunks, &self.data, site.roads, &mut walls, &|point| site.in_building(point));

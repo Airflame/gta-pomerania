@@ -23,6 +23,8 @@ impl World {
             barriers: Vec::new(),
             barrier_grid: Grid::new(BARRIER_GRID_CELL),
             locations: Default::default(),
+            stores: Vec::new(),
+            first_store_location: 0,
             doorsteps: Vec::new(),
             surfaces: Vec::new(),
             surface_segments: Vec::new(),

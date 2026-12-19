@@ -33,6 +33,8 @@ pub struct Args {
     /// the map's zoom (`--map-zoom`, 1: the whole map fits the screen; none: the game's default)
     pub map: bool,
     pub railway_map: bool,
+    /// start with the map of the Żabka stores open (`--map zabka`, with `--walk` into a store)
+    pub store_map: bool,
     pub map_zoom: Option<f32>,
     /// start with a menu open (`--menu`, or `--menu settings` on its settings page,
     /// `--menu cars` / `--menu aircraft` for a spawn menu)
@@ -107,6 +109,7 @@ pub fn parse_args() -> Args {
         landmark: None,
         map: false,
         railway_map: false,
+        store_map: false,
         map_zoom: None,
         menu: None,
         camera: None,
@@ -149,9 +152,10 @@ pub fn parse_args() -> Args {
                 took_value = false;
             }
             "--map" => {
-                args.map = true;
                 args.railway_map = next.as_deref() == Some("railway");
-                took_value = args.railway_map;
+                args.store_map = next.as_deref() == Some("zabka");
+                args.map = !args.store_map;
+                took_value = args.railway_map || args.store_map;
             }
             "--menu" => {
                 let page = match next.as_deref() {

@@ -22,5 +22,6 @@
   node[highway~"^(traffic_signals|bus_stop)$"];
   node[amenity~"^(bench|fountain|shelter)$"];
   node[historic~"^(memorial|monument)$"]; node[tourism=artwork];
+  node[shop][name~"^(Ż|ż|Ž|ž|Z|z)abka"];
 );
 out geom;

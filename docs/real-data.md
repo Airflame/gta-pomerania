@@ -85,6 +85,15 @@
     galleries from the west entrance to a glazed link into the extension and from Akademicka to the main entrance on
     Jana Pawła II, and the food court upstairs. The extension, an L round a courtyard car park, holds the Helios
     cinema, HalfPrice, Jysk and Sinsay, each also entered from the car park, and Just Gym upstairs.
+* **The Żabka stores** (see `src/scenery/zabka/`): all 122 on the map in the region, from their OSM nodes and buildings
+  (known by their names, as many lack the brand). Each gets a front on the wall of its building that is nearest to its
+  node and faces a street or path with nothing before it: a green lit fascia with the name and a frog, shop windows
+  with posters, a sliding door and a landing. The address is the one in the map data, or else the street before the
+  door. The insides are modelled on the real stores, but made up from each one's position: fridges along the back wall,
+  open chillers and bread, rows of shelves, the counter with the till, the hot dog grill, the coffee machine and the
+  menu over it, and by the window seats, ice cream, newspapers or parcel lockers. They differ in size, in which side
+  the counter is on, in how the shelves run and in their colours (green and white, graphite, oak, cream). The portal
+  at the back is not modelled on anything real.
 * **Mielno and Unieście** (see `src/scenery/mielno/`), the seaside resort on the spit between Jezioro Jamno and the Baltic,
   have a look of their own: a flashy, over-the-top Polish beach resort, luxurious and a bit trashy. All of it is placed
   from the OSM data:

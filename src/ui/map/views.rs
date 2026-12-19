@@ -1,6 +1,6 @@
 //! The two views of the map: the minimap round the player, with the borders, and the full-screen
 //! map, with the borders and the names of the places, lakes, rivers and streets; and what the
-//! full-screen map shares with the railway map: the view, the title line and the attribution.
+//! full-screen map shares with the other ones: the view, the title line and the attribution.
 
 use super::borders::draw_borders;
 use super::labels::{draw_texts, Occupied};
@@ -36,10 +36,10 @@ const HELP: &str = "MAP  -  mouse wheel: zoom,  drag: pan,  R: railway map,  M: 
 const HELP_GAP: f32 = 40.0;
 const HELP_Y: f32 = 50.0;
 const HELP_SIZE: f32 = 20.0;
-const ATTRIBUTION: &str = "Map data: © OpenStreetMap contributors (ODbL)";
+pub(super) const ATTRIBUTION: &str = "Map data: © OpenStreetMap contributors (ODbL)";
 const ATTRIBUTION_X: f32 = 20.0;
 const ATTRIBUTION_ABOVE_BOTTOM: f32 = 16.0;
-const ATTRIBUTION_SIZE: f32 = 16.0;
+pub(super) const ATTRIBUTION_SIZE: f32 = 16.0;
 const ATTRIBUTION_COLOR: Color = Color::from_rgba(200, 180, 230, 255);
 
 impl Hud {
@@ -79,13 +79,7 @@ impl Hud {
         let view = self.full_screen_view(player + pan, zoom);
         let View { area: Rect { w: screen_w, h: screen_h, .. }, centre, pixels_per_metre } = view;
         draw_rectangle(0.0, 0.0, screen_w, screen_h, FULL_MAP_BACKGROUND);
-        if self.map.uses_vector(pixels_per_metre) {
-            self.map.draw_vector(renderer, &view);
-        } else {
-            let corner = view.to_screen(self.map.min);
-            let size = self.map.size * pixels_per_metre;
-            draw_texture_ex(&self.map.texture, corner.x, corner.y, WHITE, DrawTextureParams { dest_size: Some(vec2(size, size)), ..Default::default() });
-        }
+        self.map.draw_base(renderer, &view);
         // the city and the towns are named first, then the lakes, then the other places; these
         // names and the player's arrow are drawn on top, and the other names keep clear of them
         let mut occupied = Occupied::default();

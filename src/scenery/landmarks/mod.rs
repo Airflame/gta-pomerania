@@ -52,6 +52,7 @@ use crate::scenery::buildings::normalise;
 use crate::scenery::malls;
 use crate::scenery::park::Park;
 use crate::scenery::shapes::Frame;
+use crate::scenery::zabka;
 use crate::world::{parse_number, Chunks, Map2D};
 use macroquad::math::Vec2;
 
@@ -125,13 +126,15 @@ pub struct Hints {
     pub park: Park,
     /// the footprints of the shopping malls
     pub malls: malls::Sites,
+    /// the Żabka stores, whose fronts stand on ordinary buildings
+    pub stores: zabka::Stores,
 }
 
 /// The stage roof is the roof nearest to the audience roof, its centre within this distance, m.
 const STAGE_ROOF_REACH: f32 = 70.0;
 
 impl Hints {
-    pub fn find(data: &MapData) -> Hints {
+    pub fn find(data: &MapData, stores: zabka::Stores) -> Hints {
         let jamno = data
             .points
             .iter()
@@ -152,7 +155,7 @@ impl Hints {
                 .map(|(area, _)| area.outer.clone())
         });
         let sites = SITES.map(|(_, latitude, longitude, _)| osm::project(latitude, longitude));
-        Hints { jamno, sites, audience_roof: audience_roof.map(|area| area.outer.clone()), stage_roof, park: Park::find(data), malls: malls::Sites::find(data) }
+        Hints { jamno, sites, audience_roof: audience_roof.map(|area| area.outer.clone()), stage_roof, park: Park::find(data), malls: malls::Sites::find(data), stores }
     }
 }
 

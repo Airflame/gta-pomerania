@@ -90,11 +90,11 @@ pub struct TrainMarker {
 }
 
 /// A name placed on the map: its text and the start of its baseline (screen).
-struct PlacedName {
-    text: String,
-    start: Vec2,
-    size: f32,
-    color: Color,
+pub(super) struct PlacedName {
+    pub text: String,
+    pub start: Vec2,
+    pub size: f32,
+    pub color: Color,
 }
 
 /// A line of the legend.
@@ -189,7 +189,7 @@ impl Hud {
 
     /// A place for `text` beside the marker of `radius` at `at`: right of it, left of it, above
     /// or below, whichever is the first on screen and clear of the other names, if any is.
-    fn place_name(&self, text: &str, at: Vec2, radius: f32, (size, color): (f32, Color), view: &View, occupied: &mut Occupied) -> Option<PlacedName> {
+    pub(super) fn place_name(&self, text: &str, at: Vec2, radius: f32, (size, color): (f32, Color), view: &View, occupied: &mut Occupied) -> Option<PlacedName> {
         let width = self.measure(text, size);
         let (beside, over) = (radius + GAP_BESIDE, radius + GAP_OVER + size * 0.5);
         // (the left ends of the middle line of the text)

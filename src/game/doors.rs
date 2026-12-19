@@ -39,7 +39,7 @@ impl Game {
         let y = interior.surface_height(passage.position, passage.floor);
         self.inside = Some(Inside { location, door });
         self.place_on_foot(passage.position, y, passage.heading);
-        self.show_message(self.world.locations.list[location].greeting);
+        self.show_message(self.world.locations.list[location].greeting.clone());
     }
 
     /// Takes the player out of their location into the world.
@@ -50,7 +50,7 @@ impl Game {
     }
 
     /// Moves the player on foot, keeping their gait; the camera starts afresh there.
-    fn place_on_foot(&mut self, position: Vec2, y: f32, heading: f32) {
+    pub(super) fn place_on_foot(&mut self, position: Vec2, y: f32, heading: f32) {
         if let Some(person) = self.on_foot.as_mut() {
             person.position = position;
             person.y = y;

@@ -46,26 +46,6 @@ impl Cell {
 /// dropped (OSM draws long walls in short pieces), m.
 const STRAIGHT_TOLERANCE: f32 = 0.6;
 
-/// A ring with the corners that barely bend it dropped (none, if that would leave too few).
-fn straighten(ring: Vec<Vec2>) -> Vec<Vec2> {
-    let mut ring = ring;
-    loop {
-        let count = ring.len();
-        if count <= 4 {
-            return ring;
-        }
-        let bend = |index: usize| {
-            let (previous, corner, next) = (ring[(index + count - 1) % count], ring[index], ring[(index + 1) % count]);
-            geometry::closest_point_on_segment(corner, previous, next).0.distance(corner)
-        };
-        let Some((flattest, offset)) = (0..count).map(|index| (index, bend(index))).min_by(|(_, offset_a), (_, offset_b)| offset_a.total_cmp(offset_b)) else { return ring };
-        if offset > STRAIGHT_TOLERANCE {
-            return ring;
-        }
-        ring.remove(flattest);
-    }
-}
-
 /// The ground floor stands this far above the highest ground under the building, m.
 const FLOOR_ABOVE_GROUND: f32 = 0.3;
 /// The ground is sampled this far apart under the building for its highest point, m.
@@ -90,7 +70,7 @@ impl<'a> Layout<'a> {
     /// first two is added if the plan has one).
     pub fn new(plan: &'a Plan, polygons: Vec<Vec<Vec2>>) -> Layout<'a> {
         let footprint = FootprintFrame::of(&polygons[0]);
-        let mut polygons: Vec<Vec<Vec2>> = polygons.into_iter().map(straighten).collect();
+        let mut polygons: Vec<Vec<Vec2>> = polygons.into_iter().map(|polygon| geometry::straighten(polygon, STRAIGHT_TOLERANCE)).collect();
         let frame = Frame { centre: footprint.centre, axis: footprint.axis, across: footprint.across };
         let mut link_index = None;
         if let (Some((along, start, end)), true) = (plan.link, polygons.len() >= 2)

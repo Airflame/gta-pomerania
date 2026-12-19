@@ -2,10 +2,11 @@
 //! for crisp zoomed-in ones, in square tiles of which only those on screen are drawn. The HUD
 //! shows it as the minimap and as the full-screen map, with the borders of the powiats and gminas
 //! and the names of places, lakes, rivers and streets over it. The railway has a full-screen map
-//! of its own.
+//! of its own, and so have the Żabka stores.
 //!
 //! - `views`: the minimap and the full-screen map
 //! - `railway`: the railway map: the lines, the stations and the trains
+//! - `network`: the map of the Żabka stores to leap to
 //! - `borders`: the dashed borders of the powiats and gminas
 //! - `places`: the names of the city, the towns, the villages and the districts
 //! - `water`: the names of the lakes and rivers
@@ -15,6 +16,7 @@
 
 mod borders;
 mod labels;
+mod network;
 mod places;
 mod railway;
 mod streets;
@@ -25,6 +27,8 @@ use crate::render::{to_3d, GpuMesh, MeshBuilder, Renderer, MATERIAL_GLOW};
 use crate::world::{MapLine, World};
 use borders::{border_lines, BorderLine};
 use macroquad::prelude::*;
+use network::Hologram;
+pub use network::{Outcome, StoreMap, FLASH};
 pub use railway::TrainMarker;
 use std::collections::HashMap;
 
@@ -104,6 +108,7 @@ pub struct Map {
     tiles: Vec<VectorTile>,
     /// the borders of the powiats and gminas, drawn over the map
     borders: Vec<BorderLine>,
+    hologram: Hologram,
 }
 
 /// A view of the map: the part of the screen it fills, the world point at its centre and its
@@ -157,8 +162,19 @@ impl Map {
                     }
                 })
                 .collect();
-            Map { texture, _render_target: render_target, min, size, background: renderer.upload(&background), tiles, borders: border_lines(world) }
+            Map { texture, _render_target: render_target, min, size, background: renderer.upload(&background), tiles, borders: border_lines(world), hologram: Hologram::new() }
         })
+    }
+
+    /// Draws the map into a full-screen view: the vector map, or from further up the texture.
+    fn draw_base(&self, renderer: &Renderer, view: &View) {
+        if self.uses_vector(view.pixels_per_metre) {
+            self.draw_vector(renderer, view);
+            return;
+        }
+        let corner = view.to_screen(self.min);
+        let size = self.size * view.pixels_per_metre;
+        draw_texture_ex(&self.texture, corner.x, corner.y, WHITE, DrawTextureParams { dest_size: Some(vec2(size, size)), ..Default::default() });
     }
 
     /// Draws the vector map into the view.

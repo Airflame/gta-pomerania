@@ -27,6 +27,8 @@ pub const SHADOW_FRAGMENT: &str = include_str!("shaders/shadow.frag");
 /// Macroquad's own shader for sprites and text: the texture times the vertex colour.
 pub const SPRITE_VERTEX: &str = include_str!("shaders/sprite.vert");
 pub const SPRITE_FRAGMENT: &str = include_str!("shaders/sprite.frag");
+/// The map of the Żabka stores (with `SPRITE_VERTEX`): the map of the region as a hologram.
+pub const HOLOGRAM_FRAGMENT: &str = include_str!("shaders/hologram.frag");
 
 /// Turns on screen-space derivatives (`dFdx`, `fwidth`) and the code that needs them.
 const DERIVATIVES_HEADER: &str = "#extension GL_OES_standard_derivatives : enable\n#define HAS_DERIVATIVES 1\n";

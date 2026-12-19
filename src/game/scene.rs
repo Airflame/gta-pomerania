@@ -1,6 +1,6 @@
 //! Drawing the 3D world: the sky and the light of the time of day, the season and the weather,
 //! the fog, the ground, the city and the vehicles, the water over them, their lights, and the rain
-//! and snow. Inside a location only the location and the player are drawn, under the sky.
+//! and snow. Inside a location only the location and the people in it are drawn, under the sky.
 
 use super::person::PLAYER_LOOK;
 use super::{CameraMode, Game};
@@ -193,6 +193,7 @@ impl Game {
             }
             self.trains.draw_opaque(renderer, &self.world, camera, renderer.fog_end);
         }
+        self.draw_assistant();
         // (not when looking through the player's eyes)
         if let Some(person) = self.on_foot.as_ref().filter(|_| self.camera.mode != CameraMode::Hood) {
             self.person_model.draw(renderer, &person.pose(self.camera.pitch), &PLAYER_LOOK);
@@ -222,6 +223,7 @@ impl Game {
             draw_visible(renderer, location.glow());
             renderer.begin_occluded_glow();
             draw_visible(renderer, location.occluded_glow());
+            self.draw_swirl();
             renderer.end_occluded_glow();
             return;
         }

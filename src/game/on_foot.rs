@@ -11,7 +11,7 @@ use crate::terrain::GROUND_SINK;
 use crate::vehicle::aircraft::AIRBORNE;
 use crate::vehicle::forward;
 use crate::water::{self, StillWater, Waves};
-use crate::world::Surroundings;
+use crate::world::{Surroundings, OUTDOOR_SOLE_LIFT};
 use macroquad::prelude::*;
 
 /// Walking and sprinting speed, m/s; backwards at this share of the speed.
@@ -28,10 +28,8 @@ const ENTER_REACH: f32 = 3.5;
 const MAX_EXIT_ALTITUDE: f32 = 0.5;
 const MAX_EXIT_SPEED: f32 = 6.0;
 const STEP_OUT: f32 = 0.7;
-/// The soles are drawn this far above the surface walked on, m: outdoors on the layers drawn
-/// over the ground (pavements and plazas lie 0.3 m up, see `road_style`), indoors just clear of
-/// the floor.
-const OUTDOOR_SOLE_LIFT: f32 = 0.3;
+/// Indoors the soles are drawn this far above the floor, just clear of it, m (outdoors, see
+/// `OUTDOOR_SOLE_LIFT`).
 const INDOOR_SOLE_LIFT: f32 = 0.02;
 
 // In the water.

@@ -1,7 +1,7 @@
 //! Locations: places drawn and walked in apart from the world, reached through doors (the insides
-//! of the shopping malls). The world holds only a building's outside, with its doors closed;
-//! inside a location only the location is drawn and walked in, in coordinates of its own, so an
-//! inside need not fit the building it is entered from. A location is built (its meshes and the
+//! of the shopping malls and of the Żabka stores). The world holds only a building's outside, with
+//! its doors closed; inside a location only the location is drawn and walked in, in coordinates of
+//! its own, so an inside need not fit the building it is entered from. A location is built (its meshes and the
 //! interior walked in) on a thread of its own when the player comes near one of its doors, and
 //! freed again when they have gone.
 //!
@@ -34,9 +34,9 @@ pub trait LocationBuilder: Send + Sync {
 
 /// A place reached through doors.
 pub struct Location {
-    pub name: &'static str,
+    pub name: String,
     /// the message shown on the way in
-    pub greeting: &'static str,
+    pub greeting: String,
     /// the outline of the building it is the inside of, in the world: one or more polygons
     pub footprint: Vec<Vec<Vec2>>,
     pub doors: Vec<Door>,

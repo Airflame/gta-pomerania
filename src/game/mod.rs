@@ -3,7 +3,8 @@
 //!
 //! - `controls`: the keys and the mouse, the clock, the settings and tuning the radio
 //! - `on_foot`: the player on foot (walking, wading, swimming), getting in and out of vehicles
-//! - `doors`: going in and out of the locations (the malls' insides) through their doors
+//! - `doors`: going in and out of the locations (the malls and the stores) through their doors
+//! - `zabka`: the Żabka stores: the assistant, and the portal with the map of the stores
 //! - `person`: how a person looks and moves, and their jointed model
 //! - `pointer`: catching the mouse pointer for looking around
 //! - `vehicles`: the physics of the player's and the parked vehicles, collisions between them,
@@ -31,6 +32,7 @@ mod teleport;
 mod traffic;
 mod trains;
 mod vehicles;
+mod zabka;
 
 pub use camera::CameraMode;
 pub use scene::HIGH_VIEW_DISTANCE;
@@ -150,6 +152,7 @@ pub struct Game {
     in_resort: bool,
     /// the location the player is in, on foot (None: out in the world)
     inside: Option<Inside>,
+    stores: zabka::Stores,
     demo: DemoInput,
     /// every frame waits until all the regions in sight are loaded (for screenshots)
     complete_world: bool,
@@ -168,6 +171,7 @@ impl Game {
         let glow_models = VehicleKind::ALL.iter().map(|kind| vehicle::build_glow(*kind, &renderer)).collect();
         let person_model = PersonModel::new(&renderer);
         let aircraft = aircraft::Meshes::new(&renderer);
+        let stores = zabka::Stores::new(&renderer);
         let trains = TrainSystem::new(&world.railway, &renderer);
 
         // the year starts today (or on --date) and runs, unless a season is held; the game starts
@@ -223,6 +227,7 @@ impl Game {
             time_paused: false,
             in_resort: false,
             inside: None,
+            stores,
             demo: DemoInput { throttle: args.throttle, steering: args.steering, beam: args.beam },
             complete_world: args.screenshot.is_some(),
             settings,
@@ -280,6 +285,9 @@ impl Game {
             self.ride_train(number);
         }
         self.show_message("Welcome to Koszalin! Press H for controls.");
+        if args.store_map {
+            self.show_store_map();
+        }
         match args.menu {
             Some(StartMenu::Cars) => self.menu.open_spawn(Fleet::Cars),
             Some(StartMenu::Aircraft) => self.menu.open_spawn(Fleet::Aircraft),
@@ -299,7 +307,9 @@ impl Game {
             self.fps = self.fps * FPS_KEPT + (1.0 / frame_time.max(1e-4)) * FPS_TAKEN;
             // the game stands still while the pause menu is open (and in the frame that closes it)
             let paused = self.menu.open;
-            match self.menu.update(&mut self.settings) {
+            // (Esc closes the map of the stores rather than opening the menu)
+            let action = if self.stores.map_is_open() { menu::Action::None } else { self.menu.update(&mut self.settings) };
+            match action {
                 menu::Action::Quit => break,
                 // no camera jump from the mouse having moved over the menu
                 menu::Action::Resume => self.last_mouse = Vec2::from(mouse_position()),
@@ -312,7 +322,7 @@ impl Game {
             self.apply_settings();
             // the mouse looks around, unless the map or the menu needs the pointer (no camera
             // jump when it is caught or let go)
-            if self.pointer.update(!self.show_map && !self.menu.open) {
+            if self.pointer.update(!self.show_map && !self.menu.open && !self.stores.map_is_open()) {
                 self.last_mouse = Vec2::from(mouse_position());
             }
             let dt = if paused { 0.0 } else { dt };
@@ -361,13 +371,20 @@ impl Game {
 
     /// One step of the game, `dt` seconds long.
     fn update(&mut self, dt: f32) {
-        self.handle_toggles();
+        // the map of the stores takes the keys and the mouse while it is open
+        let choosing_store = self.stores.map_is_open();
+        self.update_stores(dt);
+        if !choosing_store {
+            self.handle_toggles();
+        }
         self.advance_clock(dt);
         self.waves.update(self.weather.wind.length(), dt);
         self.greet_resort();
-        self.handle_spawn_keys();
-        self.handle_mouse(dt);
-        let arrows = controls::Arrows::read();
+        if !choosing_store {
+            self.handle_spawn_keys();
+            self.handle_mouse(dt);
+        }
+        let arrows = if choosing_store { controls::Arrows::NONE } else { controls::Arrows::read() };
         self.walk(arrows, dt);
         self.use_doors();
         self.move_vehicles(arrows, dt);

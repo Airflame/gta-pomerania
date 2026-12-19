@@ -21,6 +21,8 @@ pub(super) struct Arrows {
 }
 
 impl Arrows {
+    pub const NONE: Arrows = Arrows { left: false, right: false, up: false, down: false };
+
     pub fn read() -> Arrows {
         Arrows {
             left: is_key_down(KeyCode::A) || is_key_down(KeyCode::Left),
