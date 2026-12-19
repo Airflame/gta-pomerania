@@ -71,8 +71,8 @@ const SETTINGS_ROW: usize = 1;
 const QUIT_ROW: usize = 2;
 /// The rows of the settings page with a value to change (Back follows them).
 const SETTINGS: [&str; 6] = ["Render distance", "Light distance", "Mouse sensitivity", "Radio volume", "Season", "Weather"];
-const RENDER_DISTANCE_ROW: usize = 0;
 /// (sliders; the other rows step through choices)
+const RENDER_DISTANCE_ROW: usize = 0;
 const LIGHT_DISTANCE_ROW: usize = 1;
 const MOUSE_SENSITIVITY_ROW: usize = 2;
 const RADIO_VOLUME_ROW: usize = 3;
@@ -90,7 +90,7 @@ const FOOT_HEIGHT: f32 = 56.0;
 /// spacing.
 const ROW_INSET: f32 = 28.0;
 const ROW_GAP: f32 = 8.0;
-/// width of the value column of a settings row ("< 1100 m >"), this far in from the right end
+/// width of the value column of a settings row ("<  Auto  >"), this far in from the right end
 const VALUE_WIDTH: f32 = 240.0;
 const VALUE_INSET: f32 = 16.0;
 /// The slider in the value column: the value takes this much room at its right end, and the
@@ -167,14 +167,20 @@ fn slider_at(row: Rect, x: f32) -> f32 {
     ((x - left) / (right - left)).clamp(0.0, 1.0)
 }
 
+/// A distance in metres, as shown in the settings.
+fn kilometres(distance: f32) -> String {
+    format!("{:.1} km", distance / METRES_PER_KM)
+}
+
 /// Is the settings row a slider?
 fn is_slider(row: usize) -> bool {
-    matches!(row, LIGHT_DISTANCE_ROW | MOUSE_SENSITIVITY_ROW | RADIO_VOLUME_ROW)
+    matches!(row, RENDER_DISTANCE_ROW | LIGHT_DISTANCE_ROW | MOUSE_SENSITIVITY_ROW | RADIO_VOLUME_ROW)
 }
 
 /// Where the slider of a settings row stands (0..1).
 fn slider_value(row: usize, settings: &Settings) -> f32 {
     match row {
+        RENDER_DISTANCE_ROW => settings.render_distance_slider(),
         LIGHT_DISTANCE_ROW => settings.light_distance_slider(),
         RADIO_VOLUME_ROW => settings.radio_volume,
         _ => settings.sensitivity_slider(),
@@ -184,6 +190,7 @@ fn slider_value(row: usize, settings: &Settings) -> f32 {
 /// Moves the slider of a settings row to `share` (0..1) of the way along.
 fn set_slider(row: usize, settings: &mut Settings, share: f32) {
     match row {
+        RENDER_DISTANCE_ROW => settings.set_render_distance_slider(share),
         LIGHT_DISTANCE_ROW => settings.set_light_distance_slider(share),
         RADIO_VOLUME_ROW => settings.set_radio_volume(share),
         _ => settings.set_sensitivity_slider(share),
@@ -193,6 +200,7 @@ fn set_slider(row: usize, settings: &mut Settings, share: f32) {
 /// Moves the slider of a settings row `step` steps.
 fn step_slider(row: usize, settings: &mut Settings, step: i32) {
     match row {
+        RENDER_DISTANCE_ROW => settings.step_render_distance(step),
         LIGHT_DISTANCE_ROW => settings.step_light_distance(step),
         RADIO_VOLUME_ROW => settings.step_radio_volume(step),
         _ => settings.step_mouse_sensitivity(step),
@@ -329,7 +337,6 @@ impl Menu {
                     (1, true)
                 };
                 match row {
-                    RENDER_DISTANCE_ROW => settings.step_distance(step, wrap),
                     SEASON_ROW => settings.step_season(step, wrap),
                     _ => settings.step_weather(step, wrap),
                 }
@@ -347,8 +354,8 @@ impl Menu {
         match self.page {
             Page::Main => (MAIN_ROWS[row], None),
             Page::Settings => match row {
-                RENDER_DISTANCE_ROW => (SETTINGS[row], Some(format!("<  {:.0} m  >", settings.render_distance))),
-                LIGHT_DISTANCE_ROW => (SETTINGS[row], Some(format!("{:.1} km", settings.light_distance / METRES_PER_KM))),
+                RENDER_DISTANCE_ROW => (SETTINGS[row], Some(kilometres(settings.render_distance))),
+                LIGHT_DISTANCE_ROW => (SETTINGS[row], Some(settings.light_distance.map_or("Max".to_string(), kilometres))),
                 MOUSE_SENSITIVITY_ROW => (SETTINGS[row], Some(format!("{:.0} %", settings.mouse_sensitivity * PERCENT))),
                 RADIO_VOLUME_ROW => (SETTINGS[row], Some(format!("{:.0} %", settings.radio_volume * PERCENT))),
                 SEASON_ROW => (SETTINGS[row], Some(format!("<  {}  >", settings.season.map_or("Auto", |season| season.name())))),

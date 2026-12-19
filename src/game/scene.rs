@@ -74,7 +74,7 @@ impl Game {
         let visibility = self.weather.visibility();
         renderer.fog_start = (distance * FOG_START_SHARE + height * FOG_START_PER_HEIGHT) * visibility;
         renderer.fog_end = (distance + height * FOG_END_PER_HEIGHT).min(distance.max(HIGH_VIEW_DISTANCE)) * visibility;
-        renderer.light_distance = self.settings.light_distance;
+        renderer.light_distance = self.settings.light_distance.unwrap_or(f32::INFINITY);
         // the regions in sight (a screenshot waits for all of them)
         let fog_end = renderer.fog_end;
         self.world.stream(&self.renderer, eye_point, fog_end, self.complete_world);

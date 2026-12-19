@@ -1,5 +1,5 @@
-//! Player settings (render distance, light distance, mouse sensitivity, radio volume and station, season,
-//! weather), kept in `settings.json` between runs.
+//! Player settings (render distance, light distance, mouse sensitivity, radio volume and station,
+//! season, weather), kept in `settings.json` between runs.
 
 use crate::environment::season::Season;
 use crate::environment::weather::WeatherKind;
@@ -8,18 +8,18 @@ use serde::{Deserialize, Serialize};
 
 const SETTINGS_FILE: &str = "settings.json";
 
-/// Render distances the menu steps through: how far the scene reaches at street level, in metres
-/// (from up high it reaches further, see `Game::draw_world`).
-pub const RENDER_DISTANCES: [f32; 7] = [600.0, 800.0, 1100.0, 1600.0, 2400.0, 3200.0, 4500.0];
+/// The render distance and the light distance, m: within these limits (the most is as far as the
+/// view reaches from up high, see `Game::draw_world`). The menu's sliders run between the limits on
+/// a logarithmic scale, the arrow keys move them by this share of that, and the values are kept to
+/// this precision (m).
+const MIN_DISTANCE: f32 = 500.0;
+const MAX_DISTANCE: f32 = HIGH_VIEW_DISTANCE;
+const DISTANCE_STEP: f32 = 0.1;
+const DISTANCE_PRECISION: f32 = 100.0;
 const DEFAULT_RENDER_DISTANCE: f32 = 1100.0;
-/// How far the lamps, signs and headlights light the scene, m: within these limits, at first the
-/// most (as far as the view ever reaches, see `Game::draw_world`). The menu's slider runs between
-/// the limits on a logarithmic scale, the arrow keys move it by this share of its length, and the
-/// value is kept to this precision (m).
-const MIN_LIGHT_DISTANCE: f32 = 500.0;
-const MAX_LIGHT_DISTANCE: f32 = HIGH_VIEW_DISTANCE;
-const LIGHT_DISTANCE_STEP: f32 = 0.1;
-const LIGHT_DISTANCE_PRECISION: f32 = 100.0;
+/// The light distance's slider has one more step, at its end: the render distance, whatever it is.
+/// The distances take this share of its length.
+const LIGHT_DISTANCES_SHARE: f32 = 1.0 / (1.0 + DISTANCE_STEP);
 /// Mouse sensitivity, a share of the usual: within these limits, at first this. The menu's slider
 /// runs between the limits on a logarithmic scale (the usual is its middle), the arrow keys move
 /// it by this share of its length, and the value is kept to this precision.
@@ -35,10 +35,11 @@ const RADIO_VOLUME_STEP: f32 = 0.05;
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// how far the scene reaches at street level, m (from up high it reaches further)
     pub render_distance: f32,
-    /// how far from the camera the lights at night light the scene, m (never further than the
-    /// scene itself reaches)
-    pub light_distance: f32,
+    /// how far from the camera the lamps, signs and headlights light the scene, m (never further
+    /// than the scene itself reaches); `None`: as far as the scene reaches
+    pub light_distance: Option<f32>,
     /// how fast moving the mouse turns the camera (and the player on foot), a share of the usual
     /// (the files of older versions call it `mouse_look`)
     #[serde(alias = "mouse_look")]
@@ -59,7 +60,7 @@ impl Default for Settings {
     fn default() -> Settings {
         Settings {
             render_distance: DEFAULT_RENDER_DISTANCE,
-            light_distance: MAX_LIGHT_DISTANCE,
+            light_distance: None,
             mouse_sensitivity: DEFAULT_MOUSE_SENSITIVITY,
             season: None,
             weather: None,
@@ -85,10 +86,10 @@ fn step_slider(slider: f32, step: i32, step_length: f32) -> f32 {
     ((slider / step_length).round() + step as f32) * step_length
 }
 
-/// Index of the value in `choices` nearest to `value`.
-fn nearest_index(choices: &[f32], value: f32) -> usize {
-    let gap = |index: usize| (choices[index] - value).abs();
-    (0..choices.len()).min_by(|&first, &second| gap(first).total_cmp(&gap(second))).unwrap_or(0)
+/// `distance` kept within the limits of the render and light distances, and rounded to their
+/// precision.
+fn allowed_distance(distance: f32) -> f32 {
+    ((distance / DISTANCE_PRECISION).round() * DISTANCE_PRECISION).clamp(MIN_DISTANCE, MAX_DISTANCE)
 }
 
 /// The index `step` places on from `index` among `count` choices; past the ends it stops, or with
@@ -113,9 +114,9 @@ impl Settings {
     /// The saved settings, or the defaults when there are none (or they cannot be read).
     pub fn load() -> Settings {
         let mut settings: Settings = std::fs::read_to_string(SETTINGS_FILE).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
-        settings.render_distance = RENDER_DISTANCES[settings.distance_index()];
-        let light_distance = settings.light_distance;
-        settings.set_light_distance(if light_distance.is_finite() { light_distance } else { MAX_LIGHT_DISTANCE });
+        let render_distance = settings.render_distance;
+        settings.render_distance = allowed_distance(if render_distance.is_finite() { render_distance } else { DEFAULT_RENDER_DISTANCE });
+        settings.light_distance = settings.light_distance.filter(|distance| distance.is_finite()).map(allowed_distance);
         let sensitivity = settings.mouse_sensitivity;
         settings.set_mouse_sensitivity(if sensitivity.is_finite() { sensitivity } else { DEFAULT_MOUSE_SENSITIVITY });
         let volume = settings.radio_volume;
@@ -130,37 +131,39 @@ impl Settings {
         }
     }
 
-    /// Index of the render distance nearest to the current one.
-    fn distance_index(&self) -> usize {
-        nearest_index(&RENDER_DISTANCES, self.render_distance)
+    /// Where the render distance is along the menu's slider, from 0 (the least) to 1 (the most).
+    pub fn render_distance_slider(&self) -> f32 {
+        log_slider(self.render_distance, MIN_DISTANCE, MAX_DISTANCE)
     }
 
-    /// The next (`step` 1) or previous (-1) render distance; past the ends it stops, or with
-    /// `wrap` goes round to the other end.
-    pub fn step_distance(&mut self, step: i32, wrap: bool) {
-        let index = step_index(self.distance_index() as i32, step, RENDER_DISTANCES.len() as i32, wrap);
-        self.render_distance = RENDER_DISTANCES[index as usize];
+    /// Sets the render distance from a place along the menu's slider (0..1).
+    pub fn set_render_distance_slider(&mut self, slider: f32) {
+        self.render_distance = allowed_distance(log_slider_value(slider, MIN_DISTANCE, MAX_DISTANCE));
     }
 
-    /// Sets the light distance, kept within its limits and rounded to its precision.
-    fn set_light_distance(&mut self, distance: f32) {
-        self.light_distance = ((distance / LIGHT_DISTANCE_PRECISION).round() * LIGHT_DISTANCE_PRECISION).clamp(MIN_LIGHT_DISTANCE, MAX_LIGHT_DISTANCE);
+    /// Moves the menu's render distance slider `step` steps up (or down, when negative), from the
+    /// step nearest to where it is.
+    pub fn step_render_distance(&mut self, step: i32) {
+        self.set_render_distance_slider(step_slider(self.render_distance_slider(), step, DISTANCE_STEP));
     }
 
-    /// Where the light distance is along the menu's slider, from 0 (the least) to 1 (the most).
+    /// Where the light distance is along the menu's slider, from 0 (the least) to 1 (as far as the
+    /// scene reaches, see `LIGHT_DISTANCES_SHARE`).
     pub fn light_distance_slider(&self) -> f32 {
-        log_slider(self.light_distance, MIN_LIGHT_DISTANCE, MAX_LIGHT_DISTANCE)
+        self.light_distance.map_or(1.0, |distance| log_slider(distance, MIN_DISTANCE, MAX_DISTANCE) * LIGHT_DISTANCES_SHARE)
     }
 
     /// Sets the light distance from a place along the menu's slider (0..1).
     pub fn set_light_distance_slider(&mut self, slider: f32) {
-        self.set_light_distance(log_slider_value(slider, MIN_LIGHT_DISTANCE, MAX_LIGHT_DISTANCE));
+        // (the end takes the nearer half of the last step)
+        let at_end = slider > (LIGHT_DISTANCES_SHARE + 1.0) * 0.5;
+        self.light_distance = (!at_end).then(|| allowed_distance(log_slider_value(slider / LIGHT_DISTANCES_SHARE, MIN_DISTANCE, MAX_DISTANCE)));
     }
 
     /// Moves the menu's light distance slider `step` steps up (or down, when negative), from the
     /// step nearest to where it is.
     pub fn step_light_distance(&mut self, step: i32) {
-        self.set_light_distance_slider(step_slider(self.light_distance_slider(), step, LIGHT_DISTANCE_STEP));
+        self.set_light_distance_slider(step_slider(self.light_distance_slider(), step, DISTANCE_STEP * LIGHT_DISTANCES_SHARE));
     }
 
     /// Sets the mouse sensitivity, kept within its limits and rounded to its precision.
@@ -228,15 +231,47 @@ mod tests {
         assert_eq!(settings.season, Some(Season::Summer));
     }
 
+    /// The distances the arrow keys stop at, from the most down, `step` moving a slider a step
+    /// down and returning what it shows.
+    fn distances_down(mut step: impl FnMut() -> f32) -> Vec<f32> {
+        let mut distances = vec![MAX_DISTANCE];
+        while distances[distances.len() - 1] > MIN_DISTANCE {
+            let next = step();
+            assert!(next < distances[distances.len() - 1], "every step changes the distance");
+            distances.push(next);
+        }
+        assert_eq!(step(), MIN_DISTANCE);
+        distances
+    }
+
     #[test]
-    fn distances_step_and_stop() {
+    fn both_distances_slide_over_the_same_values() {
         let mut settings = Settings::default();
-        settings.step_distance(1, false);
-        assert_eq!(settings.render_distance, 1600.0);
-        settings.step_distance(10, false);
-        assert_eq!(settings.render_distance, 4500.0);
-        settings.step_distance(1, true);
-        assert_eq!(settings.render_distance, 600.0);
+        assert_eq!((settings.render_distance, settings.light_distance), (DEFAULT_RENDER_DISTANCE, None));
+        settings.set_render_distance_slider(2.0);
+        assert_eq!(settings.render_distance, MAX_DISTANCE);
+        settings.step_render_distance(1);
+        assert_eq!(settings.render_distance, MAX_DISTANCE);
+        // the light distance goes a step further, to as far as the scene reaches
+        assert_eq!(settings.light_distance_slider(), 1.0);
+        settings.step_light_distance(1);
+        assert_eq!(settings.light_distance, None);
+        settings.step_light_distance(-1);
+        assert_eq!(settings.light_distance, Some(MAX_DISTANCE));
+        settings.step_light_distance(1);
+        assert_eq!(settings.light_distance, None);
+        settings.step_light_distance(-1);
+
+        let mut lights = settings.clone();
+        let render_distances = distances_down(|| {
+            settings.step_render_distance(-1);
+            settings.render_distance
+        });
+        let light_distances = distances_down(|| {
+            lights.step_light_distance(-1);
+            lights.light_distance.expect("below the end of the slider")
+        });
+        assert_eq!(render_distances, light_distances);
     }
 
     #[test]
@@ -256,29 +291,12 @@ mod tests {
     }
 
     #[test]
-    fn light_distance_slides_and_stops_at_its_limits() {
-        let mut settings = Settings::default();
-        assert_eq!((settings.light_distance, settings.light_distance_slider()), (MAX_LIGHT_DISTANCE, 1.0));
-        // each step changes it, all the way down
-        let mut last = settings.light_distance;
-        while settings.light_distance > MIN_LIGHT_DISTANCE {
-            settings.step_light_distance(-1);
-            assert!(settings.light_distance < last);
-            last = settings.light_distance;
-        }
-        settings.step_light_distance(-1);
-        assert_eq!(settings.light_distance, MIN_LIGHT_DISTANCE);
-        settings.step_light_distance(1);
-        assert!(settings.light_distance > MIN_LIGHT_DISTANCE);
-        settings.set_light_distance_slider(2.0);
-        assert_eq!(settings.light_distance, MAX_LIGHT_DISTANCE);
-    }
-
-    #[test]
     fn old_settings_files_still_load() {
         let settings: Settings = serde_json::from_str(r#"{ "render_distance": 1600.0 }"#).unwrap();
         assert_eq!((settings.render_distance, settings.season, settings.weather), (1600.0, None, None));
-        assert_eq!((settings.mouse_sensitivity, settings.light_distance), (DEFAULT_MOUSE_SENSITIVITY, MAX_LIGHT_DISTANCE));
+        assert_eq!((settings.mouse_sensitivity, settings.light_distance), (DEFAULT_MOUSE_SENSITIVITY, None));
+        let settings: Settings = serde_json::from_str(r#"{ "light_distance": 1500.0 }"#).unwrap();
+        assert_eq!(settings.light_distance, Some(1500.0));
         let settings: Settings = serde_json::from_str(r#"{ "mouse_look": 1.6 }"#).unwrap();
         assert_eq!(settings.mouse_sensitivity, 1.6);
         let settings: Settings = serde_json::from_str(r#"{ "season": "winter", "weather": "storm" }"#).unwrap();
