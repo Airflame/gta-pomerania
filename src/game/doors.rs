@@ -39,7 +39,9 @@ impl Game {
         let y = interior.surface_height(passage.position, passage.floor);
         self.inside = Some(Inside { location, door });
         self.place_on_foot(passage.position, y, passage.heading);
-        self.show_message(self.world.locations.list[location].greeting.clone());
+        if let Some(greeting) = &self.world.locations.list[location].greeting {
+            self.show_message(greeting.clone());
+        }
     }
 
     /// Takes the player out of their location into the world.

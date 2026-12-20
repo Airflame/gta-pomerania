@@ -75,7 +75,7 @@ const ATTRIBUTION_COLOR: Color = Color::from_rgba(220, 200, 240, 170);
 
 /// The help: headings and lines of the controls.
 const HELP_HEADINGS: [&str; 5] = ["CONTROLS", "ON FOOT", "TRAINS", "FLYING", "FLYING SAUCER"];
-const HELP: [&str; 35] = [
+const HELP: [&str; 33] = [
     "CONTROLS",
     "W / S, arrows   accelerate / brake, reverse",
     "A / D           steer",
@@ -96,8 +96,6 @@ const HELP: [&str; 35] = [
     "R               reset car to the nearest road",
     "T (hold) / P    fast-forward / pause the time of day (and the year)",
     "K / L           change the weather / the season (also in Settings)",
-    "1-0             teleport: Rynek, Dworzec PKP, Amfiteatr, Politechnika,",
-    "                Góra Chełmska, Teatr, Os. Unii Eur., Katedra, Jamno, Mielno",
     "TRAINS",
     "F               board a train standing at the platform / get off",
     "E               on board: take over the driving / hand it back",
@@ -132,12 +130,14 @@ impl Game {
     pub(super) fn draw_overlay(&mut self) {
         let (position, heading) = self.player_pose();
         let player = Pose { position, heading };
+        // (the minimap is always close enough for the stores)
+        let stores = if !self.show_map || self.hud.full_map_shows_stores(self.map_zoom) { self.world.stores.as_slice() } else { &[] };
         let mut others: Vec<(Vec2, Color)> = self
             .vehicles
             .iter()
             .filter(|vehicle| !vehicle.is_player)
             .map(|vehicle| (vehicle.position, if vehicle.traffic.is_some() { TRAFFIC_DOT } else { PARKED_DOT }))
-            .chain(self.world.stores.iter().map(|store| (store.position, STORE_DOT)))
+            .chain(stores.iter().map(|store| (store.position, STORE_DOT)))
             .collect();
 
         if self.draw_store_map() {

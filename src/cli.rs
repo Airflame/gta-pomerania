@@ -27,7 +27,7 @@ pub struct Args {
     pub frames: u32,
     /// take the screenshot of the loading screen instead, before the map is loaded
     pub loading: bool,
-    /// start at this landmark (`--at`, numbered like the keys: 1-9, then 0 for the tenth)
+    /// start at this landmark (`--at`, numbered 1-9, then 0 for the tenth)
     pub landmark: Option<usize>,
     /// start with the full-screen map open (`--map`, or `--map railway` for the railway map); and
     /// the map's zoom (`--map-zoom`, 1: the whole map fits the screen; none: the game's default)
@@ -142,7 +142,7 @@ pub fn parse_args() -> Args {
         match words[index].as_str() {
             "--screenshot" => args.screenshot = next.clone(),
             "--frames" => args.frames = next.as_deref().and_then(|text| text.parse().ok()).unwrap_or(DEFAULT_SCREENSHOT_FRAMES),
-            // same numbering as the keys: 1-9, then 0 for the tenth place
+            // (numbered 1-9, then 0 for the tenth place)
             "--at" => args.landmark = next.as_deref().and_then(|text| text.parse::<usize>().ok()).map(|key| if key == 0 { 9 } else { key - 1 }),
             "--yaw" => args.yaw = degrees(),
             "--train" => args.train = next.as_deref().and_then(|text| text.parse().ok()),

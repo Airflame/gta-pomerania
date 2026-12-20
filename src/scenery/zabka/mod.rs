@@ -124,15 +124,6 @@ pub struct Stores {
     pub list: Vec<Store>,
 }
 
-/// What the assistant says to whoever comes in.
-const GREETINGS: [&str; 5] = [
-    "Dzień dobry! Żappka jest?",
-    "Dzień dobry! Dwa hot dogi w cenie jednego",
-    "Dzień dobry! Świeża kawa, prosto z ekspresu",
-    "Dzień dobry! Na końcu sklepu czeka Żabi Skok",
-    "Dzień dobry! Doładować żappsy?",
-];
-
 impl Stores {
     /// The fronts on the building whose outline in the map data is `outer`.
     pub fn fronts_on(&self, outer: &[Vec2]) -> Vec<&Front> {
@@ -154,9 +145,8 @@ impl Stores {
         let first = locations.len();
         for store in &self.list {
             store.front.collide(walls, doorsteps);
-            let greeting = crate::world::pick(&GREETINGS, store.chance(1)).to_string();
             let doors = vec![Door { outside: store.front.threshold_outside(), inside: store.front.threshold_inside() }];
-            locations.push(Location { name: store.title(), greeting, footprint: vec![Plan::new(store).outline()], doors, builder: Arc::new(store.clone()) });
+            locations.push(Location { name: store.title(), greeting: None, footprint: vec![Plan::new(store).outline()], doors, builder: Arc::new(store.clone()) });
         }
         first
     }

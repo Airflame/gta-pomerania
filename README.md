@@ -104,7 +104,6 @@ stay at ground level, the line above is raised over them and the passage under i
 | N | spawn a car in front of you |
 | J | spawn a plane in front of you |
 | R | put the car back on the nearest road |
-| 1–9, 0 | teleport: Rynek Staromiejski, Dworzec PKP, Amfiteatr, Politechnika (Śniadeckich campus), Góra Chełmska, Bałtycki Teatr Dramatyczny, Os. Unii Europejskiej, Katedra, Jamno, Mielno (Jezioro Jamno) |
 | T (hold) | fast-forward the time of day and the calendar (one game hour per second, also while paused) |
 | P | pause / resume the passage of time |
 | K | weather: Auto (changes by itself), then clear, cloudy, rain, thunderstorm, fog, snow |
@@ -133,7 +132,7 @@ water rolls down onto the bed, and if the water rises over its wheels the engine
 ### Żabka and Żabi Skok
 
 The region's Żabka convenience stores stand where they really are (122 of them, from Dźwirzyno to Jarosławiec), and
-you can walk into every one: no two are quite the same inside. They are the green dots on the maps. At the back of each
+you can walk into every one: no two are quite the same inside. They are the green dots on the maps (on the full map once it is zoomed in to about a town). At the back of each
 turns **Żabi Skok** ("the frog's leap"), a portal to all the others. Press E at it for the map of the network:
 
 | Key | Action |
@@ -234,7 +233,7 @@ Each module starts with a comment saying what is in it and how it is divided.
 | `src/environment/` | the sky and the climate: the day and night cycle (`daynight`), the calendar (`season`), and the `weather` (spells, lightning, its look on the sky and the light, rain and snow) |
 | `src/render/` | miniquad renderer: meshes, GPU chunks, frustum culling, shader uniforms, the precipitation pass, the `water` pass (lakes, rivers and the sea with its waves), the `shadows` (cascaded shadow maps of the sun and the moon near the camera, cached maps of theirs out to the light distance, and a cached shadow map for each of the coloured `lights`, which light the scene per pixel; `light_data` hands them to the shader in a float texture and `light_tiles` lists the lights reaching each tile of the screen); GLSL shaders in `src/render/shaders/` (`nature.glsl`: the ground covers and foliage colours; `shadows.glsl` and `lights.glsl`: looking up the shadow maps and adding the lights; `shadow.vert`/`.frag`: the depth-only shadow pass) |
 | `src/vehicle/` | vehicles: kinds, ground contact and collisions; `car` (driving, driving into the water, AI traffic, models), `aircraft` (flight, tractor beam, models, the light of their lamps) and `train` (consists, running to the timetable on reserved track, models) |
-| `src/game/` | the game loop: camera, input (`controls`, the mouse `pointer`), walking, wading and swimming (`on_foot`), the jointed and animated `person`, the player's and parked vehicles, traffic around the player, the `trains` (riding and driving them, the level crossings, the departure boards), teleports, going through doors (`doors`), the assistant and the portal in the stores (`zabka`), drawing the scene and the HUD (`scene`, `overlay`), the shadow passes (`shadows`) and the lights near the camera (`lights`) |
+| `src/game/` | the game loop: camera, input (`controls`, the mouse `pointer`), walking, wading and swimming (`on_foot`), the jointed and animated `person`, the player's and parked vehicles, traffic around the player, the `trains` (riding and driving them, the level crossings, the departure boards), where the game starts (`starting_place`), going through doors (`doors`), the assistant and the portal in the stores (`zabka`), drawing the scene and the HUD (`scene`, `overlay`), the shadow passes (`shadows`) and the lights near the camera (`lights`) |
 | `src/ui/` | the HUD (neon text, logo, fonts, text cache), the window `icon`, the minimap and full map (`map/`: borders, the names of places, lakes, rivers and streets, the `railway` map, and the `network` of Żabka stores as a hologram), the menus, the loading screen |
 | `tools/pbf2json` | separate tool: converts an `.osm.pbf` extract into the game's Overpass-style JSON |
 | `tools/dem` | separate tool: builds `assets/koszalin_dem.bin` from Terrain Tiles |
@@ -244,7 +243,8 @@ Each module starts with a comment saying what is in it and how it is divided.
 Debug flags for automated screenshots:
 `--screenshot out.png --frames 120 --at 3 --cam far --yaw 90 --zoom 4 --pitch 20 --throttle 1 --steer 0.3 --map --map-zoom 4`
 (`--map railway` opens the railway map, `--map zabka` with `--walk` into a Żabka the map of the stores; `--menu` or `--menu settings` opens the pause menu; `--loading` takes the screenshot of the loading screen).
-`--at` uses the same numbers as the teleport keys (1–9, 0). `--pos 54.2628,16.0560` starts at the road nearest to a
+`--at` starts at a landmark: 1 Rynek Staromiejski, 2 Dworzec PKP, 3 Amfiteatr, 4 Politechnika (Śniadeckich campus), 5 Góra Chełmska,
+6 Bałtycki Teatr Dramatyczny, 7 Os. Unii Europejskiej, 8 Katedra, 9 Jamno, 0 Mielno (Jezioro Jamno). `--pos 54.2628,16.0560` starts at the road nearest to a
 latitude and longitude. `--eye lat,lon,height --look lat,lon,height` fixes the camera anywhere, for close-ups;
 both heights are metres above the ground there. `--walk lat,lon` starts on foot there, inside a mall or a Żabka if the point is in
 one (`--walk lat,lon,6` on the floor 6 m up, e.g. a mall's upper storey), facing `--yaw`. `--train 3` starts aboard a

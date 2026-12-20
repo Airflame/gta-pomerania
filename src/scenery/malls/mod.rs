@@ -134,7 +134,7 @@ pub fn try_build(chunks: &mut Chunks, area: &Area, walls: &mut Vec<(Vec2, Vec2)>
     let inside = MallInside { plan, polygons: polygons.clone() };
     let layout = Layout::new(plan, polygons);
     let doors = build_outside(chunks, walls, map, doorsteps, &layout);
-    locations.push(Location { name: plan.name.to_string(), greeting: plan.greeting.to_string(), footprint: layout.polygons.clone(), doors, builder: Arc::new(inside) });
+    locations.push(Location { name: plan.name.to_string(), greeting: Some(plan.greeting.to_string()), footprint: layout.polygons.clone(), doors, builder: Arc::new(inside) });
     true
 }
 

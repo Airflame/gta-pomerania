@@ -11,7 +11,7 @@
 //!   the tractor beam, spawning
 //! - `traffic`: AI traffic around the player
 //! - `trains`: the trains and the level crossings; boarding, riding and driving a train
-//! - `teleport`: the landmarks to jump to
+//! - `starting_place`: where the game starts
 //! - `camera`: the chase, far, hood and top cameras (kept above the ground and the waves)
 //! - `scene`: drawing the 3D world
 //! - `lights`: the lamps and the vehicles' lights near the camera
@@ -28,7 +28,7 @@ mod person;
 mod pointer;
 mod scene;
 mod shadows;
-mod teleport;
+mod starting_place;
 mod traffic;
 mod trains;
 mod vehicles;
@@ -247,9 +247,9 @@ impl Game {
         let mut player = Vehicle::new(kind, Vec2::ZERO, 0.0, 0.0, PLAYER_PAINT, PLAYER_GLOW);
         player.is_player = true;
         self.vehicles.push(player);
-        self.teleport(args.landmark.unwrap_or(0).min(teleport::LANDMARKS.len() - 1));
+        self.start_at_landmark(args.landmark.unwrap_or(0));
         if let Some((latitude, longitude)) = args.position {
-            self.teleport_to("position", osm::project(latitude, longitude));
+            self.start_near(osm::project(latitude, longitude));
         }
         if let Some((latitude, longitude, height)) = args.walk {
             // the player gets out where the vehicle was put, and is put on foot at the point

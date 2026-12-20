@@ -45,7 +45,7 @@
     roof, higher over the stage, and breaks out through the west glass wall to lean over the square by the river.
 * **Politechnika Koszalińska**, all three campuses, modelled from photographs and the university's own campus
   illustration on the real OSM footprints (see `src/scenery/campus/`):
-  * **Śniadeckich 2** (main campus, teleport key 4): the two 8-storey slabs on a red ground floor. The north slab (C)
+  * **Śniadeckich 2** (main campus, `--at 4`): the two 8-storey slabs on a red ground floor. The north slab (C)
     has green-grey bands, a glazed stair shaft, antenna masts and the name in gold letters. The south slab (A) has a
     gold-glazed stair strip. Between them is the dark-glass entrance pavilion B with the lit "POLITECHNIKA KOSZALIŃSKA"
     sign over a blue "REKRUTACJA" board, fairy lights and a canopy. Behind them are the six pavilions D–I of the 2007–2012 expansion, in white,

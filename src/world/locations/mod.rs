@@ -35,8 +35,8 @@ pub trait LocationBuilder: Send + Sync {
 /// A place reached through doors.
 pub struct Location {
     pub name: String,
-    /// the message shown on the way in
-    pub greeting: String,
+    /// the message shown on the way in, if any
+    pub greeting: Option<String>,
     /// the outline of the building it is the inside of, in the world: one or more polygons
     pub footprint: Vec<Vec<Vec2>>,
     pub doors: Vec<Door>,
