@@ -24,7 +24,7 @@ mod shadows;
 mod uniforms;
 mod water;
 
-pub use lights::{Light, ALL_ROUND_DISTANCE, ANY_DISTANCE, LAMP_FALLOFF, MAX_LIGHT_MAPS_PER_FRAME};
+pub use lights::{Light, ALL_ROUND_DISTANCE, ANY_DISTANCE, LAMP_FALLOFF, MAX_LIGHT_MAPS_PER_FRAME, MOVING_SHADOW_DISTANCE};
 pub use mesh::*;
 pub use precipitation::{Precipitation, MAX_PRECIPITATION_PARTICLES};
 pub use shadows::{ChangedArea, Mover, SUN_CASCADE_COUNT, SUN_SHADOW_DISTANCE};
@@ -285,6 +285,14 @@ impl Renderer {
         // would cancel the large translations in f32 and keep the rounding
         self.camera_relative_view_projection = projection * Mat4::look_at_rh(Vec3::ZERO, target - eye, up);
         self.camera_position = eye;
+    }
+
+    /// Is `point` in the camera's field of view (however far off, and whatever stands before it)?
+    pub fn in_view(&self, point: Vec3) -> bool {
+        /// This much past the edges of the screen counts too (a share of half its size).
+        const MARGIN: f32 = 0.15;
+        let clip = self.camera_view_projection * point.extend(1.0);
+        clip.w > 0.0 && clip.x.abs().max(clip.y.abs()) < clip.w * (1.0 + MARGIN)
     }
 
     /// Returns true if the box is (at least partly) within the fog distance and the view frustum

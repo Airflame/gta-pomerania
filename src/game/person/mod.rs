@@ -1,17 +1,20 @@
 //! A person: how they look (the colours of their clothes, skin and hair), how they move (the
 //! gait, blending a walk, a jog and a sprint by speed, and swimming), and the jointed model drawn
-//! from it. The player on foot is one; passers-by are meant to be others.
+//! from it. The player on foot is one, the assistants in the stores and the pedestrians are others.
 //!
 //! - `pose`: the skeleton, and where each part of the body is for a moment of the gait
 //! - `swimming`: the joints of a swimmer, treading water or swimming the crawl
 //! - `model`: the meshes of the parts, and drawing them in a pose
+//! - `crowd`: whole walking people in one mesh each, for those further away
 
+mod crowd;
 mod model;
 mod pose;
 mod swimming;
 #[cfg(test)]
 mod tests;
 
+pub use crowd::CrowdModel;
 pub use model::PersonModel;
 pub use pose::{Pose, HIP_HEIGHT};
 

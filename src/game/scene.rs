@@ -3,6 +3,7 @@
 //! and snow. Inside a location only the location and the people in it are drawn, under the sky.
 
 use super::person::PLAYER_LOOK;
+use super::shadows::VEHICLE_REACH;
 use super::{CameraMode, Game};
 use crate::render::{GpuMesh, Renderer, SurfaceKind};
 use crate::scenery::mielno;
@@ -49,6 +50,10 @@ const SPLIT_OVERLAP: f32 = 0.97;
 /// The rain and snow fall with the time of day wrapped round at this many seconds (keeping it
 /// precise as an f32).
 const PRECIPITATION_TIME_WRAP: f64 = 1000.0;
+
+/// Additive light has faded out this far from the camera (see `shown` in `scene.frag`), m; the
+/// vehicles' lights are drawn a little further, as they reach out from them.
+const GLOW_SIGHT: f32 = 450.0;
 
 impl Game {
     /// Draws the scene from `eye` looking at `target`.
@@ -187,10 +192,11 @@ impl Game {
                     continue;
                 }
                 self.aircraft.draw_shadow(renderer, &self.world, vehicle);
-                if overlay != Some(index) {
+                if overlay != Some(index) && vehicle_in_view(renderer, vehicle) {
                     self.draw_vehicle(vehicle);
                 }
             }
+            self.draw_pedestrians();
             self.trains.draw_opaque(renderer, &self.world, camera, renderer.fog_end);
         }
         self.draw_assistant();
@@ -233,7 +239,7 @@ impl Game {
         renderer.end_occluded_glow();
         self.trains.draw_glow(renderer, &self.world, camera, renderer.fog_end);
         for (index, vehicle) in self.vehicles.iter().enumerate() {
-            if vehicle.position.distance(camera) > renderer.fog_end {
+            if vehicle.position.distance(camera) > renderer.fog_end.min(GLOW_SIGHT) {
                 continue;
             }
             // (a beam reaches down into the scene, so it is drawn with it even from the overlay)
@@ -257,6 +263,13 @@ impl Game {
         renderer.draw(&self.models[vehicle.kind.index()], vehicle.body_transform(), vehicle.color);
         self.aircraft.draw_parts(renderer, vehicle);
     }
+}
+
+/// Is the vehicle in view of the renderer's camera (or of the shadow map being drawn)?
+pub(super) fn vehicle_in_view(renderer: &Renderer, vehicle: &Vehicle) -> bool {
+    let low = Vec3::new(vehicle.position.x - VEHICLE_REACH, vehicle.y - VEHICLE_REACH, vehicle.position.y - VEHICLE_REACH);
+    let high = Vec3::new(vehicle.position.x + VEHICLE_REACH, vehicle.y + VEHICLE_REACH, vehicle.position.y + VEHICLE_REACH);
+    renderer.is_visible(low, high)
 }
 
 /// Draws the meshes in view of the renderer's camera.

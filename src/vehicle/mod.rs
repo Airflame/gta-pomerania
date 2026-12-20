@@ -220,14 +220,25 @@ impl Vehicle {
         Mat4::from_rotation_translation(yaw * Quat::from_rotation_z(pitch) * Quat::from_rotation_x(roll), Vec3::new(self.position.x, self.y + MODEL_LIFT, self.position.y))
     }
 
-    /// Keeps the wheels on what is below: the ground, a bridge or a ramp (for a car, the bed
-    /// under still water; aircraft rest on the water). Off an edge, the vehicle falls. Also leans
-    /// it with the slope.
+    /// Keeps the wheels on what is below (see `settle_on_ground`), and leans the vehicle with the
+    /// slope.
     pub fn follow_ground(&mut self, world: &World, dt: f32) {
-        let is_car = self.flight.is_none();
-        let ground_at = |point: Vec2, y: f32| if is_car { world.floor_height(point, y) } else { world.surface_height(point, y) };
-        let ground = ground_at(self.position, self.y);
-        let grounded = if self.y <= ground + GROUND_SNAP && self.vertical_speed <= MAX_SNAP_RISE {
+        if self.settle_on_ground(world, dt) {
+            self.lean_with_ground(world, dt);
+        }
+    }
+
+    /// The height of what the vehicle would stand on at `point`.
+    fn ground_at(&self, world: &World, point: Vec2) -> f32 {
+        if self.flight.is_none() { world.floor_height(point, self.y) } else { world.surface_height(point, self.y) }
+    }
+
+    /// Keeps the wheels on what is below: the ground, a bridge or a ramp (for a car, the bed
+    /// under still water; aircraft rest on the water). Off an edge, the vehicle falls. Returns
+    /// whether it stands.
+    pub fn settle_on_ground(&mut self, world: &World, dt: f32) -> bool {
+        let ground = self.ground_at(world, self.position);
+        if self.y <= ground + GROUND_SNAP && self.vertical_speed <= MAX_SNAP_RISE {
             self.y = ground;
             self.vertical_speed = 0.0;
             true
@@ -239,19 +250,21 @@ impl Vehicle {
                 self.vertical_speed = 0.0;
             }
             false
-        };
-        if grounded {
-            let spec = self.kind.spec();
-            let ahead = forward(self.heading);
-            let right = Vec2::new(-ahead.y, ahead.x);
-            let (half_wheelbase, half_width) = (spec.wheelbase * 0.5, spec.width * 0.5);
-            let height_at = |point: Vec2| ground_at(point, self.y);
-            let pitch = ((height_at(self.position + ahead * half_wheelbase) - height_at(self.position - ahead * half_wheelbase)) / spec.wheelbase).atan();
-            let roll = ((height_at(self.position - right * half_width) - height_at(self.position + right * half_width)) / spec.width).atan();
-            let follow = (TILT_RATE * dt).min(1.0);
-            self.tilt.pitch += (pitch.clamp(-MAX_TILT, MAX_TILT) - self.tilt.pitch) * follow;
-            self.tilt.roll += (roll.clamp(-MAX_TILT, MAX_TILT) - self.tilt.roll) * follow;
         }
+    }
+
+    /// Leans the vehicle, standing, with the slope under it.
+    fn lean_with_ground(&mut self, world: &World, dt: f32) {
+        let spec = self.kind.spec();
+        let ahead = forward(self.heading);
+        let right = Vec2::new(-ahead.y, ahead.x);
+        let (half_wheelbase, half_width) = (spec.wheelbase * 0.5, spec.width * 0.5);
+        let height_at = |point: Vec2| self.ground_at(world, point);
+        let pitch = ((height_at(self.position + ahead * half_wheelbase) - height_at(self.position - ahead * half_wheelbase)) / spec.wheelbase).atan();
+        let roll = ((height_at(self.position - right * half_width) - height_at(self.position + right * half_width)) / spec.width).atan();
+        let follow = (TILT_RATE * dt).min(1.0);
+        self.tilt.pitch += (pitch.clamp(-MAX_TILT, MAX_TILT) - self.tilt.pitch) * follow;
+        self.tilt.roll += (roll.clamp(-MAX_TILT, MAX_TILT) - self.tilt.roll) * follow;
     }
 
     /// Speed along the heading (negative in reverse), m/s.

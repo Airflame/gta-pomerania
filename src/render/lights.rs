@@ -28,6 +28,10 @@ pub const MAX_SHADOWED_LIGHTS: usize = 7168;
 /// A vehicle's light casts shadows up to this many times its range from the camera, where what it
 /// lights covers a few dozen pixels.
 const MOVING_SHADOW_RANGES: f32 = 40.0;
+/// ...and no further off than this, m; nor do vehicles cast shadows from the lamps further off. Each
+/// one moving has maps drawn anew every frame, and the traffic reaches much further than its
+/// shadows can be made out.
+pub const MOVING_SHADOW_DISTANCE: f32 = 450.0;
 /// Up to this many times its range from the camera a light with no shadow map yet waits for it
 /// unlit (shining through the walls would show); further off it shines without it meanwhile.
 const WAITING_RANGES: f32 = 10.0;
@@ -239,7 +243,7 @@ impl Renderer {
         let camera = self.camera_position;
         let (chosen, (fade_start, fade_end)) = choose(self, camera, candidates);
         let within = |light: &Light, ranges: f32| light.position.distance(camera) < light.range * ranges;
-        let casts_shadows = |light: &Light| light.owner.is_none() || within(light, MOVING_SHADOW_RANGES);
+        let casts_shadows = |light: &Light| light.owner.is_none() || (within(light, MOVING_SHADOW_RANGES) && light.position.distance(camera) < MOVING_SHADOW_DISTANCE);
         let shadowed: Vec<Light> = chosen.iter().map(|chosen| chosen.light).filter(casts_shadows).take(MAX_SHADOWED_LIGHTS).collect();
         let (squares, to_draw) = self.shadows.light_squares.assign(&shadowed, movers, changed, budget.unwrap_or(usize::MAX));
         // the lights to light the scene with: all but those near by that wait for their maps
