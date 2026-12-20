@@ -4,6 +4,7 @@
 
 use super::lines::{Surface, SurfaceSegment};
 use super::places::place_at;
+use super::roads::Roads;
 use super::World;
 use crate::geometry;
 use crate::terrain::height;
@@ -22,9 +23,6 @@ pub(super) const MAX_STEP_UP: f32 = 1.2;
 const MAX_SURFACES_UNDER: usize = 24;
 /// A surface carries on past a cap if it is at most this much narrower.
 const CARRY_ON_WIDTH_TOLERANCE: f32 = 0.5;
-/// Streets are named within this distance; other roads and paths count as this much further.
-const STREET_NAME_REACH: f32 = 30.0;
-const SIDE_ROAD_NAME_PENALTY: f32 = 8.0;
 
 /// Pushes a circle out of the walls that `walls_near` hands over: called with the corners of a
 /// box (`min`, `max`), it visits each wall that may reach into it. Returns the accumulated push
@@ -160,22 +158,8 @@ impl World {
 
     /// The name of the street at `point`.
     pub fn street_at(&self, point: Vec2) -> Option<&str> {
-        let reach = STREET_NAME_REACH;
-        let mut best: Option<(f32, u32)> = None;
-        self.road_segment_grid.query(point - Vec2::splat(reach), point + Vec2::splat(reach), |index| {
-            let segment = &self.road_segments[index as usize];
-            if let Some(name) = segment.name {
-                let (closest, _) = geometry::closest_point_on_segment(point, segment.start, segment.end);
-                let mut distance = closest.distance(point);
-                if !segment.kind.street() {
-                    distance += SIDE_ROAD_NAME_PENALTY;
-                }
-                if distance < reach && best.is_none_or(|(best_distance, _)| distance < best_distance) {
-                    best = Some((distance, name));
-                }
-            }
-        });
-        best.map(|(_, name)| self.street_names[name as usize].as_str())
+        let roads = Roads { segments: &self.road_segments, grid: &self.road_segment_grid };
+        roads.street_at(point).map(|name| self.street_names[name as usize].as_str())
     }
 
     /// Nearest district or place: (name, whether it is part of Koszalin).

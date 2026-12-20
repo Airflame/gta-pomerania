@@ -28,7 +28,7 @@ pub use lights::{Light, ALL_ROUND_DISTANCE, ANY_DISTANCE, LAMP_FALLOFF, MAX_LIGH
 pub use mesh::*;
 pub use precipitation::{Precipitation, MAX_PRECIPITATION_PARTICLES};
 pub use shadows::{ChangedArea, Mover, SUN_CASCADE_COUNT, SUN_SHADOW_DISTANCE};
-pub use shaders::{SPRITE_FRAGMENT, SPRITE_VERTEX};
+pub use shaders::{HOLOGRAM_FRAGMENT, SPRITE_FRAGMENT, SPRITE_VERTEX};
 pub use uniforms::*;
 
 use macroquad::miniquad::*;

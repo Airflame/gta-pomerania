@@ -36,9 +36,8 @@ use crate::osm::MapData;
 use crate::parallel;
 use crate::render::{to_3d, GpuMesh, MeshBuilder, Renderer, MATERIAL_WATER};
 use crate::water::SEA_LEVEL;
-use crate::scenery::{landmarks, mielno, props, stations};
+use crate::scenery::{landmarks, mielno, props, stations, zabka};
 use crate::terrain;
-use areas::Site;
 use chunks::{region_at, region_bounds, RegionKey};
 use lines::{Density, LinesContext, LinesPart, StreetNames};
 use macroquad::math::Vec2;
@@ -47,6 +46,7 @@ use railway::Railway;
 use streaming::{RegionSource, Streaming};
 use style::{map_area_color, WATER_COLOR};
 
+pub use areas::Site;
 pub use chunks::{Chunks, Keep};
 pub use indoor::Interior;
 pub use locations::{Location, Locations};
@@ -78,6 +78,9 @@ pub struct World {
     barrier_grid: Grid,
     /// the insides of buildings, reached through their doors (the shopping malls)
     pub locations: Locations,
+    /// the Żabka stores; their insides are the locations from this index on, in the same order
+    pub stores: Vec<zabka::Store>,
+    pub first_store_location: usize,
     /// the landings and steps outside the doors of the locations
     doorsteps: Vec<indoor::Ramp>,
     /// raised roads and railways (bridges, ramps): what vehicles can drive on above the ground
@@ -111,6 +114,11 @@ const BARRIER_GRID_CELL: f32 = 24.0;
 const SURFACE_GRID_CELL: f32 = 30.0;
 /// Raised surfaces are found this far beyond their sides.
 const SURFACE_GRID_MARGIN: f32 = 1.0;
+
+/// Outdoors people are drawn this far above the height they walk at (see
+/// `World::surface_height`), m: on the layers drawn over the ground (pavements and plazas lie
+/// 0.3 m up, see `road_style`).
+pub const OUTDOOR_SOLE_LIFT: f32 = 0.3;
 
 /// The street name of each way (None for ways that are not drawn roads).
 fn way_names(data: &MapData, names: &mut StreetNames) -> Vec<Option<u32>> {
@@ -160,7 +168,6 @@ pub fn build(mut data: MapData, sea_triangles: &[[Vec2; 3]], renderer: &Renderer
     // bounds from buildings: long roads, rivers and the coastline run far outside the downloaded area
     let (bounds_min, bounds_max) = geometry::bounds_of(data.areas.iter().filter(|area| area.tags.contains_key("building")).flat_map(|area| area.outer.iter().copied()));
     let density = Density::of_buildings(&data);
-    let hints = landmarks::Hints::find(&data);
 
     // ---- elevations of roads, railways and waterways (bridges, ramps)
     // (before the elevation: station underpasses are built like the tunnels of roads)
@@ -181,12 +188,13 @@ pub fn build(mut data: MapData, sea_triangles: &[[Vec2; 3]], renderer: &Renderer
     // ---- areas (landuse/nature/water) and buildings
     let roads = Roads { segments: &road_segments, grid: &road_segment_grid };
     let site = Site::new(&data, roads);
+    let places = places::find_places(&data);
+    let hints = landmarks::Hints::find(&data, zabka::Stores::find(&data, &site, &places, &names.list));
     let lifts = areas::layer_lifts(&data);
     let all_areas: Vec<u32> = (0..data.areas.len() as u32).collect();
     let (areas, _) = areas::area_features(&data, &all_areas, &lifts, &site, &hints, keep);
     let mut walls = areas.walls;
-    let locations = Locations::new(areas.locations);
-    let doorsteps = areas.doorsteps;
+    let (mut locations, mut doorsteps) = (areas.locations, areas.doorsteps);
     let building_count = areas.building_count;
     // Map: the sea, areas by layer, then the buildings on top
     let mut ground = areas.ground;
@@ -205,6 +213,8 @@ pub fn build(mut data: MapData, sea_triangles: &[[Vec2; 3]], renderer: &Renderer
     let railway = Railway::build(&data, &elevation, &site);
     prop_count += stations::build(&mut chunks, &railway.scenery, &mut walls);
     map.triangles.extend(stations::map_triangles(&railway.scenery));
+    let first_store_location = hints.stores.open(&mut walls, &mut doorsteps, &mut locations);
+    let stores = hints.stores.list.clone();
     drop(site);
 
     // the Baltic Sea north of the coastline
@@ -218,7 +228,6 @@ pub fn build(mut data: MapData, sea_triangles: &[[Vec2; 3]], renderer: &Renderer
 
     let wall_grid = segment_grid(WALL_GRID_CELL, &walls, |wall| *wall);
     let road_graph = RoadGraph::build(&data, &elevation);
-    let places = places::find_places(&data);
     let water_names = water_names::find(&data);
     let coarse = coarse_ground(renderer, bounds_min, bounds_max);
 
@@ -233,7 +242,7 @@ pub fn build(mut data: MapData, sea_triangles: &[[Vec2; 3]], renderer: &Renderer
     }
 
     let stats = format!(
-        "{} buildings, {} road ways, {} props, {} graph nodes, {} raised lines, {} ground blocks, {} stations ({} platform ramps), {} train routes",
+        "{} buildings, {} road ways, {} props, {} graph nodes, {} raised lines, {} ground blocks, {} stations ({} platform ramps), {} train routes, {} Żabka stores",
         building_count,
         road_count,
         prop_count,
@@ -242,7 +251,8 @@ pub fn build(mut data: MapData, sea_triangles: &[[Vec2; 3]], renderer: &Renderer
         coarse.len(),
         railway.scenery.stations.iter().filter(|station| station.served).count(),
         railway.scenery.ramps.len(),
-        railway.routes.len()
+        railway.routes.len(),
+        stores.len()
     );
 
     let source = RegionSource {
@@ -264,7 +274,9 @@ pub fn build(mut data: MapData, sea_triangles: &[[Vec2; 3]], renderer: &Renderer
         wall_grid,
         barriers,
         barrier_grid,
-        locations,
+        locations: Locations::new(locations),
+        stores,
+        first_store_location,
         doorsteps,
         surfaces,
         surface_segments,
@@ -290,6 +302,11 @@ impl World {
     /// (see `Streaming::update`); with `complete` it waits for all of them.
     pub fn stream(&mut self, renderer: &Renderer, camera: Vec2, radius: f32, complete: bool) {
         self.streaming.update(renderer, &mut self.skyline, camera, radius, complete);
+    }
+
+    /// The store (an index into `stores`) that location `inside` is the inside of, if it is one.
+    pub fn store_in(&self, inside: Option<usize>) -> Option<usize> {
+        inside?.checked_sub(self.first_store_location).filter(|store| *store < self.stores.len())
     }
 
     /// Where something in location `inside` (None: out in the world) is: the location's interior,

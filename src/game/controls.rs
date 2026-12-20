@@ -1,6 +1,6 @@
 //! The keys and the mouse (besides driving and flying, see `vehicles`, and walking, see
 //! `on_foot`): the map, the help, the camera, the time of day, the season and the weather,
-//! teleports, spawning and the radio.
+//! spawning and the radio.
 
 use super::camera::{MAX_PITCH, MIN_PITCH, ON_FOOT_MAX_PITCH, ON_FOOT_MIN_PITCH};
 use super::Game;
@@ -21,6 +21,8 @@ pub(super) struct Arrows {
 }
 
 impl Arrows {
+    pub const NONE: Arrows = Arrows { left: false, right: false, up: false, down: false };
+
     pub fn read() -> Arrows {
         Arrows {
             left: is_key_down(KeyCode::A) || is_key_down(KeyCode::Left),
@@ -44,8 +46,6 @@ impl Arrows {
 /// Shown when the player tunes the radio and there are no stations.
 const NO_STATIONS: &str = "No radio stations yet: set them up with tools/radio";
 
-/// The number keys jump to the landmarks, in this order.
-const TELEPORT_KEYS: [KeyCode; 10] = [KeyCode::Key1, KeyCode::Key2, KeyCode::Key3, KeyCode::Key4, KeyCode::Key5, KeyCode::Key6, KeyCode::Key7, KeyCode::Key8, KeyCode::Key9, KeyCode::Key0];
 /// The welcome to Mielno is shown when the resort's zone reaches this, and again after it has
 /// dropped below this.
 const RESORT_ARRIVAL: f32 = 0.6;
@@ -75,7 +75,7 @@ pub(super) fn default_map_zoom() -> f32 {
 
 impl Game {
     /// Map (and R on it: the railway map), help, camera mode, getting in and out, weather,
-    /// season, teleports.
+    /// season, the radio.
     pub(super) fn handle_toggles(&mut self) {
         if is_key_pressed(KeyCode::M) {
             self.show_map = !self.show_map;
@@ -109,11 +109,6 @@ impl Game {
                 Some(season) => format!("Season: {} (L: next)", season.name().to_lowercase()),
                 None => format!("The year runs on: {}, {} (L: next)", self.calendar.season().name().to_lowercase(), self.calendar.date_text()),
             });
-        }
-        for (landmark, key) in TELEPORT_KEYS.iter().enumerate() {
-            if is_key_pressed(*key) {
-                self.teleport(landmark);
-            }
         }
         // in a vehicle: , and . tune the radio back and on
         let radio_step = is_key_pressed(KeyCode::Period) as i32 - is_key_pressed(KeyCode::Comma) as i32;

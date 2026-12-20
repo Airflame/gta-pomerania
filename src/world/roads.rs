@@ -164,6 +164,9 @@ pub struct Roads<'a> {
     pub grid: &'a Grid,
 }
 
+/// Streets are named within this distance; other roads and paths count as this much further.
+const STREET_NAME_REACH: f32 = 30.0;
+const SIDE_ROAD_NAME_PENALTY: f32 = 8.0;
 /// `facing` ignores roads closer than this (a point on the road has no side to face), m.
 const MIN_FACING_DISTANCE: f32 = 0.3;
 
@@ -201,6 +204,25 @@ impl Roads<'_> {
             }
         });
         best.map(|(_, closest, direction, kind)| (closest, direction, kind))
+    }
+
+    /// The name of the street at `point` (an index into the world's names).
+    pub fn street_at(&self, point: Vec2) -> Option<u32> {
+        let reach = STREET_NAME_REACH;
+        let mut best: Option<(f32, u32)> = None;
+        self.query(point, reach, |segment| {
+            if let Some(name) = segment.name {
+                let (closest, _) = geometry::closest_point_on_segment(point, segment.start, segment.end);
+                let mut distance = closest.distance(point);
+                if !segment.kind.street() {
+                    distance += SIDE_ROAD_NAME_PENALTY;
+                }
+                if distance < reach && best.is_none_or(|(best_distance, _)| distance < best_distance) {
+                    best = Some((distance, name));
+                }
+            }
+        });
+        best.map(|(_, name)| name)
     }
 
     /// The unit normal of the nearest road or path within `radius` of `point`, pointing towards

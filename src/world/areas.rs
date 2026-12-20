@@ -99,7 +99,7 @@ impl<'a> Site<'a> {
     }
 
     /// The footprints of the buildings that reach into the box `low`..`high`.
-    pub(super) fn footprints_near(&self, low: Vec2, high: Vec2) -> Vec<&'a [Vec2]> {
+    pub fn footprints_near(&self, low: Vec2, high: Vec2) -> Vec<&'a [Vec2]> {
         let mut indices = Vec::new();
         self.footprint_grid.query(low, high, |index| indices.push(index));
         indices.sort_unstable();
@@ -249,7 +249,7 @@ fn area_feature(part: &mut AreasPart, area: &Area, sub_layer_lift: f32, site: &S
             || campus::try_build(chunks, area, &mut part.walls, &mut part.map)
             || landmarks::try_build(chunks, area, &mut part.walls, &mut part.map, hints);
         if !built_as_landmark {
-            buildings::add_building(chunks, site.roads, &area.outer, &area.holes, &area.tags, &|point| site.in_other_building(point, &area.outer), &mut part.walls, &mut part.map);
+            buildings::add_building(chunks, site.roads, &area.outer, &area.holes, &area.tags, &|point| site.in_other_building(point, &area.outer), &hints.stores.fronts_on(&area.outer), &mut part.walls, &mut part.map);
         }
         return;
     }

@@ -27,12 +27,14 @@ pub struct Args {
     pub frames: u32,
     /// take the screenshot of the loading screen instead, before the map is loaded
     pub loading: bool,
-    /// start at this landmark (`--at`, numbered like the keys: 1-9, then 0 for the tenth)
+    /// start at this landmark (`--at`, numbered 1-9, then 0 for the tenth)
     pub landmark: Option<usize>,
     /// start with the full-screen map open (`--map`, or `--map railway` for the railway map); and
     /// the map's zoom (`--map-zoom`, 1: the whole map fits the screen; none: the game's default)
     pub map: bool,
     pub railway_map: bool,
+    /// start with the map of the Żabka stores open (`--map zabka`, with `--walk` into a store)
+    pub store_map: bool,
     pub map_zoom: Option<f32>,
     /// start with a menu open (`--menu`, or `--menu settings` on its settings page,
     /// `--menu cars` / `--menu aircraft` for a spawn menu)
@@ -107,6 +109,7 @@ pub fn parse_args() -> Args {
         landmark: None,
         map: false,
         railway_map: false,
+        store_map: false,
         map_zoom: None,
         menu: None,
         camera: None,
@@ -139,7 +142,7 @@ pub fn parse_args() -> Args {
         match words[index].as_str() {
             "--screenshot" => args.screenshot = next.clone(),
             "--frames" => args.frames = next.as_deref().and_then(|text| text.parse().ok()).unwrap_or(DEFAULT_SCREENSHOT_FRAMES),
-            // same numbering as the keys: 1-9, then 0 for the tenth place
+            // (numbered 1-9, then 0 for the tenth place)
             "--at" => args.landmark = next.as_deref().and_then(|text| text.parse::<usize>().ok()).map(|key| if key == 0 { 9 } else { key - 1 }),
             "--yaw" => args.yaw = degrees(),
             "--train" => args.train = next.as_deref().and_then(|text| text.parse().ok()),
@@ -149,9 +152,10 @@ pub fn parse_args() -> Args {
                 took_value = false;
             }
             "--map" => {
-                args.map = true;
                 args.railway_map = next.as_deref() == Some("railway");
-                took_value = args.railway_map;
+                args.store_map = next.as_deref() == Some("zabka");
+                args.map = !args.store_map;
+                took_value = args.railway_map || args.store_map;
             }
             "--menu" => {
                 let page = match next.as_deref() {

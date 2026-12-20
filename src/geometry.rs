@@ -133,6 +133,27 @@ pub fn closest_point_on_segment(point: Vec2, start: Vec2, end: Vec2) -> (Vec2, f
     (start + segment * along, along)
 }
 
+/// A ring with the corners dropped that stand at most `tolerance` off the line between their
+/// neighbours (none, if that would leave too few).
+pub fn straighten(ring: Vec<Vec2>, tolerance: f32) -> Vec<Vec2> {
+    let mut ring = ring;
+    loop {
+        let count = ring.len();
+        if count <= 4 {
+            return ring;
+        }
+        let bend = |index: usize| {
+            let (previous, corner, next) = (ring[(index + count - 1) % count], ring[index], ring[(index + 1) % count]);
+            closest_point_on_segment(corner, previous, next).0.distance(corner)
+        };
+        let Some((flattest, offset)) = (0..count).map(|index| (index, bend(index))).min_by(|(_, offset_a), (_, offset_b)| offset_a.total_cmp(offset_b)) else { return ring };
+        if offset > tolerance {
+            return ring;
+        }
+        ring.remove(flattest);
+    }
+}
+
 /// Where segments `first_start`-`first_end` and `second_start`-`second_end` cross: the fractions
 /// along each.
 pub fn segment_intersection(first_start: Vec2, first_end: Vec2, second_start: Vec2, second_end: Vec2) -> Option<(f32, f32)> {

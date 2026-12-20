@@ -5,6 +5,7 @@ use super::{out_normal, Footprint};
 use crate::geometry;
 use crate::render::{shade, to_3d, Facade, Light, MeshBuilder, MATERIAL_ADDITIVE, MATERIAL_GLOW};
 use crate::scenery::mielno;
+use crate::scenery::zabka::Front;
 use crate::world::{pick, scale_color, NEON_COLORS};
 use macroquad::math::{Vec2, Vec3};
 
@@ -72,8 +73,9 @@ const MAX_BALCONIES: usize = 240;
 /// Share of modernist blocks with balconies.
 const MODERNIST_BALCONY_SHARE: f32 = 0.35;
 
-/// Balconies on prefab and some modernist blocks.
-pub(super) fn balconies(mesh: &mut MeshBuilder, footprint: &Footprint, style: &BuildingStyle, floor_height: f32) {
+/// Balconies on prefab and some modernist blocks (none on the first floor over the `fronts` of
+/// stores, whose signs they would hide).
+pub(super) fn balconies(mesh: &mut MeshBuilder, footprint: &Footprint, style: &BuildingStyle, floor_height: f32, fronts: &[&Front]) {
     let balcony_style = style.facade == Facade::Prefab || (style.facade == Facade::Modernist && footprint.second_seed < MODERNIST_BALCONY_SHARE);
     if !(balcony_style && style.levels >= 3.0 && !style.house) {
         return;
@@ -100,7 +102,8 @@ pub(super) fn balconies(mesh: &mut MeshBuilder, footprint: &Footprint, style: &B
         while distance < length - cell * 0.5 {
             if column % 2 == 1 {
                 let point = start + direction * distance;
-                for floor in 1..style.levels as i32 {
+                let over_front = fronts.iter().any(|front| front.covers(point, BALCONY_HALF_WIDTH));
+                for floor in if over_front { 2 } else { 1 }..style.levels as i32 {
                     balcony(mesh, point, direction, normal, floor as f32 * floor_height, accent);
                     count += 1;
                 }

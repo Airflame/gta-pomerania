@@ -10,6 +10,7 @@ mod style;
 use crate::geometry::{self, OrientedRect};
 use crate::osm::Tags;
 use crate::render::{shade, to_3d, Facade, Light, MeshBuilder};
+use crate::scenery::zabka::Front;
 use crate::scenery::{campus, mielno};
 use crate::world::{Chunks, Map2D, RoadKind, Roads};
 use macroquad::math::{Vec2, Vec3};
@@ -172,10 +173,11 @@ const MIN_PARTY_WALL_LENGTH_SQUARED: f32 = 0.25;
 /// A building on footprint `outer` (with `holes`), styled from its tags. `beside` tells whether
 /// a point lies in another building: walls shared with a neighbour (party walls) get no parapet,
 /// cornice, balconies, awnings or trim, which would lie in the neighbour's walls and roof, and
-/// pitched roofs end flush there instead of overhanging into the next roof. Its walls go into
+/// pitched roofs end flush there instead of overhanging into the next roof. No awnings or low balconies hang before
+/// the `fronts` of stores on it. Its walls go into
 /// `walls` (for collisions) and its footprint onto the 2D map.
 #[allow(clippy::too_many_arguments)]
-pub fn add_building(chunks: &mut Chunks, roads: Roads, outer: &[Vec2], holes: &[Vec<Vec2>], tags: &Tags, beside: &dyn Fn(Vec2) -> bool, walls: &mut Vec<(Vec2, Vec2)>, map: &mut Map2D) {
+pub fn add_building(chunks: &mut Chunks, roads: Roads, outer: &[Vec2], holes: &[Vec<Vec2>], tags: &Tags, beside: &dyn Fn(Vec2) -> bool, fronts: &[&Front], walls: &mut Vec<(Vec2, Vec2)>, map: &mut Map2D) {
     let Some((outer, holes, area)) = normalise(outer, holes) else { return };
     let centre = geometry::centroid(&outer);
     let bounding = geometry::min_area_rectangle(&outer);
@@ -251,9 +253,10 @@ pub fn add_building(chunks: &mut Chunks, roads: Roads, outer: &[Vec2], holes: &[
     let footprint = Footprint { outer, party, shared_ends, area, triangles, centre, bounding, seed, second_seed };
     details::parapet(mesh, &footprint, &style);
     details::cornice(mesh, &footprint, &style);
-    details::balconies(mesh, &footprint, &style, floor_height);
+    details::balconies(mesh, &footprint, &style, floor_height, fronts);
     if shop_style {
-        details::awnings(mesh, &footprint, floor_height, &street_facing);
+        let free = |start: Vec2, end: Vec2| street_facing(start, end) && !fronts.iter().any(|front| front.is_on(start, end));
+        details::awnings(mesh, &footprint, floor_height, &free);
     }
     roof::roof(mesh, &mut glow, &footprint, &style);
     details::neon_trim(mesh, &mut glow, &footprint, &style, look);

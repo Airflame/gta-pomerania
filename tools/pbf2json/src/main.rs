@@ -92,6 +92,15 @@ fn relation_wanted(tags: &Tags) -> bool {
         || (is(tags, "boundary", &["administrative"]) && is(tags, "admin_level", &["6", "7"]))
 }
 
+/// The names a Żabka convenience store goes by on the map, in lower case (as misspelt there too).
+const ZABKA_NAMES: [&str; 3] = ["żabka", "žabka", "zabka"];
+
+/// Does the name start with Żabka, whatever the case?
+fn is_zabka(tags: &Tags) -> bool {
+    let name = tag(tags, "name").unwrap_or("").to_lowercase();
+    ZABKA_NAMES.iter().any(|zabka| name.starts_with(zabka))
+}
+
 /// `node[...]` statements of the query.
 fn node_wanted(tags: &Tags) -> bool {
     is(tags, "natural", &["tree"])
@@ -102,6 +111,7 @@ fn node_wanted(tags: &Tags) -> bool {
         || is(tags, "amenity", &["bench", "fountain", "shelter"])
         || is(tags, "historic", &["memorial", "monument"])
         || is(tags, "tourism", &["artwork"])
+        || (has(tags, "shop") && is_zabka(tags))
 }
 
 fn tags_json(tags: &Tags) -> Value {

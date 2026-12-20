@@ -8,6 +8,7 @@ use super::plan::{Color, EntranceKind};
 use super::Collisions;
 use crate::geometry::hash01;
 use crate::render::{shade, to_3d, Light, MeshBuilder, MATERIAL_ADDITIVE, MATERIAL_POOL};
+use crate::scenery::landing::Landing;
 use crate::scenery::lettering::lettering;
 use crate::scenery::shapes::{glow_beam, neon_beam, oriented_box, oriented_box_walls};
 use crate::terrain;
@@ -75,11 +76,8 @@ pub(super) const SIGN_SPAN: f32 = 26.0;
 /// The word for "entrance" over side entrances.
 pub(super) const ENTRANCE_WORD: &str = "WEJŚCIE";
 
-/// The landing outside a doorway is this deep at least, and the steps down from it rise this
-/// much per metre at most; each step rises this much at most, m.
+/// The landing outside a doorway is this deep at least, m.
 const LANDING_DEPTH: f32 = 2.5;
-const STEPS_SLOPE: f32 = 0.5;
-const STEP_RISE: f32 = 0.17;
 /// The landing reaches this far beyond the doorway either side, m.
 const LANDING_OVERHANG: f32 = 1.2;
 const LANDING_COLOR: Color = [196, 188, 196];
@@ -181,21 +179,7 @@ pub(super) fn outside(layout: &Layout, outside: &mut MeshBuilder, outside_glow: 
     lettering(outside, outside_glow, centre - along * span, centre + along * span, sign_y, letter_height, &doorway.name.to_uppercase(), color);
     // the landing and the steps down from it, and what walks on them
     let landing_half_width = half_width + LANDING_OVERHANG;
-    let foot_ground = |depth: f32| ground(centre + normal * depth).min(ground(centre + normal * depth - along * landing_half_width)).min(ground(centre + normal * depth + along * landing_half_width));
-    let drop = (-foot_ground(LANDING_DEPTH)).max(0.0);
-    let flat = LANDING_DEPTH * 0.5;
-    let depth = LANDING_DEPTH.max(flat + drop / STEPS_SLOPE);
-    let steps = (drop / STEP_RISE).ceil().max(1.0) as usize;
-    let low = foot_ground(depth).min(0.0) - WALL_SINK;
-    oriented_box(outside, centre + normal * (flat * 0.5), along, landing_half_width, flat * 0.5, low, 0.0, LANDING_COLOR, None);
-    for step in 0..steps {
-        let (near, far) = (flat + (depth - flat) * step as f32 / steps as f32, flat + (depth - flat) * (step + 1) as f32 / steps as f32);
-        let top = -drop * step as f32 / steps as f32;
-        oriented_box(outside, centre + normal * ((near + far) * 0.5), along, landing_half_width, (far - near) * 0.5, low, top, LANDING_COLOR, None);
-    }
-    let ramp = |near: f32, far: f32, far_height: f32| Ramp { centre: centre + normal * ((near + far) * 0.5), axis: -normal, half_length: (far - near) * 0.5, half_width: landing_half_width, start_height: far_height, end_height: 0.0, conveyor: 0.0 };
-    ramps.push(ramp(0.0, flat, 0.0));
-    ramps.push(ramp(flat, depth, -drop));
+    let depth = Landing { centre, out: normal, half_width: landing_half_width, depth: LANDING_DEPTH, sink: WALL_SINK, color: LANDING_COLOR }.build(outside, ramps, &ground);
     // bollards across the way in
     let row = centre + normal * (depth + BOLLARD_DISTANCE);
     let count = ((2.0 * landing_half_width) / BOLLARD_SPACING).ceil() as usize + 1;

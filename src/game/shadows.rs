@@ -52,6 +52,7 @@ impl Game {
         let camera = Vec2::new(renderer.camera_position.x, renderer.camera_position.z);
         if let Some(location) = self.location() {
             draw_visible(renderer, location.opaque());
+            self.draw_assistant();
             if let Some(person) = &self.on_foot {
                 self.person_model.draw(renderer, &person.pose(self.camera.pitch), &PLAYER_LOOK);
             }
@@ -90,6 +91,7 @@ impl Game {
         let plan = Vec2::new(light.position.x, light.position.z);
         if let Some(location) = self.location() {
             draw_visible(renderer, location.opaque());
+            self.draw_assistant();
         } else {
             draw_visible(renderer, self.world.streaming.opaque_near(plan, light.range));
             let near = light.range + VEHICLE_REACH;

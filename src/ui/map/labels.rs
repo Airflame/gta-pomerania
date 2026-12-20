@@ -15,7 +15,7 @@ pub(super) const BASELINE_SHIFT: f32 = 0.33;
 
 /// Screen segments that names keep clear of, each with the size of the text along it (or the
 /// room to keep round it), in pixels.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Occupied {
     segments: Vec<(Vec2, Vec2, f32)>,
 }

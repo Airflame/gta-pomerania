@@ -10,9 +10,10 @@ use crate::ui::neon::{self, neon_rect, CYAN, LAVENDER, PINK, SUNSET};
 use crate::vehicle::VehicleKind;
 use macroquad::prelude::*;
 
-/// Dots on the maps: traffic, and parked vehicles.
+/// Dots on the maps: traffic, parked vehicles, and the Żabka stores.
 const TRAFFIC_DOT: Color = Color::from_rgba(250, 250, 250, 255);
 const PARKED_DOT: Color = Color::from_rgba(90, 255, 170, 255);
+const STORE_DOT: Color = Color::from_rgba(120, 255, 60, 255);
 /// The minimap: in the bottom-left corner, this far from the edges, sized as this share of the
 /// screen's height (within limits), showing this many metres from the player to its edges.
 const MINIMAP_MARGIN: f32 = 24.0;
@@ -74,7 +75,7 @@ const ATTRIBUTION_COLOR: Color = Color::from_rgba(220, 200, 240, 170);
 
 /// The help: headings and lines of the controls.
 const HELP_HEADINGS: [&str; 5] = ["CONTROLS", "ON FOOT", "TRAINS", "FLYING", "FLYING SAUCER"];
-const HELP: [&str; 34] = [
+const HELP: [&str; 33] = [
     "CONTROLS",
     "W / S, arrows   accelerate / brake, reverse",
     "A / D           steer",
@@ -87,6 +88,7 @@ const HELP: [&str; 34] = [
     "W / S, A / D    walk forward / back, step left / right",
     "Mouse           turn and look   (hold middle button: look around)",
     "Shift           sprint (in deep water: swim faster)",
+    "E               in a Żabka, at the portal: leap to another Żabka",
     "M               map of Koszalin (R on it: railway map and back)",
     "Esc             pause menu (settings, quit)",
     "N               spawn a car: hatchback, sedan, estate, van or city bus",
@@ -94,8 +96,6 @@ const HELP: [&str; 34] = [
     "R               reset car to the nearest road",
     "T (hold) / P    fast-forward / pause the time of day (and the year)",
     "K / L           change the weather / the season (also in Settings)",
-    "1-0             teleport: Rynek, Dworzec PKP, Amfiteatr, Politechnika,",
-    "                Góra Chełmska, Teatr, Os. Unii Eur., Katedra, Jamno, Mielno",
     "TRAINS",
     "F               board a train standing at the platform / get off",
     "E               on board: take over the driving / hand it back",
@@ -130,14 +130,19 @@ impl Game {
     pub(super) fn draw_overlay(&mut self) {
         let (position, heading) = self.player_pose();
         let player = Pose { position, heading };
+        // (the minimap is always close enough for the stores)
+        let stores = if !self.show_map || self.hud.full_map_shows_stores(self.map_zoom) { self.world.stores.as_slice() } else { &[] };
         let mut others: Vec<(Vec2, Color)> = self
             .vehicles
             .iter()
             .filter(|vehicle| !vehicle.is_player)
             .map(|vehicle| (vehicle.position, if vehicle.traffic.is_some() { TRAFFIC_DOT } else { PARKED_DOT }))
+            .chain(stores.iter().map(|store| (store.position, STORE_DOT)))
             .collect();
 
-        if self.show_map && self.railway_map {
+        if self.draw_store_map() {
+            // (it covers the whole screen)
+        } else if self.show_map && self.railway_map {
             let trains = self.train_markers();
             self.hud.railway_map(&self.world, player, (self.map_zoom, self.map_pan), &trains);
         } else if self.show_map {
@@ -181,6 +186,7 @@ impl Game {
             let width = self.hud.measure(message, MESSAGE_SIZE);
             self.hud.neon(message, (screen_w - width) * 0.5, screen_h * MESSAGE_HEIGHT_SHARE, MESSAGE_SIZE, Color { a: alpha, ..SUNSET });
         }
+        self.draw_portal_hud();
         if self.show_help {
             self.draw_help();
         }
@@ -188,14 +194,20 @@ impl Game {
         self.hud.text(ATTRIBUTION, attribution_x, screen_h - ATTRIBUTION_ABOVE_BOTTOM, ATTRIBUTION_SIZE, ATTRIBUTION_COLOR);
     }
 
-    /// District and street (in a location: its name and the floor), right-aligned to `right`
+    /// District and street (in a location: its name and the floor, in a store its address), right-aligned to `right`
     /// upwards from `baseline`. Returns the baseline above them.
     fn draw_location(&mut self, point: Vec2, right: f32, baseline: f32) -> f32 {
+        if let Some((_, store)) = self.store() {
+            let (address, name) = (store.address.clone(), format!("Żabka, {}", store.town));
+            self.hud.neon_right(&name, right, baseline, DISTRICT_SIZE, CYAN);
+            self.hud.neon_right(&address, right, baseline - DISTRICT_SPACING, STREET_SIZE, PINK);
+            return baseline - DISTRICT_SPACING - STREET_SPACING;
+        }
         if let (Some(inside), Some(interior), Some(person)) = (self.inside, self.interior(), &self.on_foot) {
-            let name = self.world.locations.list[inside.location].name;
+            let name = self.world.locations.list[inside.location].name.clone();
             let storey = interior.storey_at(person.position, self.player_height() + INDOOR_PROBE).unwrap_or(0);
             let floor = if storey == 0 { "parter".to_string() } else { format!("piętro {storey}") };
-            self.hud.neon_right(name, right, baseline, DISTRICT_SIZE, CYAN);
+            self.hud.neon_right(&name, right, baseline, DISTRICT_SIZE, CYAN);
             self.hud.neon_right(&floor, right, baseline - DISTRICT_SPACING, STREET_SIZE, PINK);
             return baseline - DISTRICT_SPACING - STREET_SPACING;
         }
@@ -221,7 +233,8 @@ impl Game {
             if self.riding.is_some() {
                 self.draw_train_panel(right, baseline);
             } else if !self.draw_departures(right, baseline) {
-                self.hud.neon_right("on foot - press F near a car to get in", right, baseline, ON_FOOT_HINT_SIZE, LAVENDER);
+                let hint = if self.store().is_some() { "Żabi Skok: the portal at the back" } else { "on foot - press F near a car to get in" };
+                self.hud.neon_right(hint, right, baseline, ON_FOOT_HINT_SIZE, LAVENDER);
             }
             return;
         };

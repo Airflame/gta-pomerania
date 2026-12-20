@@ -104,7 +104,6 @@ stay at ground level, the line above is raised over them and the passage under i
 | N | spawn a car in front of you |
 | J | spawn a plane in front of you |
 | R | put the car back on the nearest road |
-| 1–9, 0 | teleport: Rynek Staromiejski, Dworzec PKP, Amfiteatr, Politechnika (Śniadeckich campus), Góra Chełmska, Bałtycki Teatr Dramatyczny, Os. Unii Europejskiej, Katedra, Jamno, Mielno (Jezioro Jamno) |
 | T (hold) | fast-forward the time of day and the calendar (one game hour per second, also while paused) |
 | P | pause / resume the passage of time |
 | K | weather: Auto (changes by itself), then clear, cloudy, rain, thunderstorm, fog, snow |
@@ -128,6 +127,22 @@ water rolls down onto the bed, and if the water rises over its wheels the engine
 | Shift | sprint |
 | Mouse | turn and look up and down (the sensitivity is in the settings) |
 | Middle mouse button (hold) | look around without turning; let go and the view swings back |
+| E | in a Żabka, at the portal: open the map of the stores |
+
+### Żabka and Żabi Skok
+
+The region's Żabka convenience stores stand where they really are (122 of them, from Dźwirzyno to Jarosławiec), and
+you can walk into every one: no two are quite the same inside. They are the green dots on the maps (on the full map once it is zoomed in to about a town). At the back of each
+turns **Żabi Skok** ("the frog's leap"), a portal to all the others. Press E at it for the map of the network:
+
+| Key | Action |
+|---|---|
+| Mouse | point at a store and click to choose it; click it again (or the button) to leap there |
+| Arrows or W / A / S / D | choose the next store that way |
+| Enter / Space | leap to the store chosen |
+| Wheel, + / −, drag | zoom and pan |
+| The list of towns | click a town to see its stores (*Cała sieć*: all of them) |
+| Esc / E | back to the store |
 
 ### Trains
 
@@ -214,12 +229,12 @@ Each module starts with a comment saying what is in it and how it is divided.
 | `src/geometry.rs` | 2D geometry: triangulation (earcut), OBB, spatial hash grid, smoothstep and angle helpers |
 | `src/parallel.rs` | runs world-building work on all cores |
 | `src/world/` | builds the city from the map: road ribbons and markings (`roads`, `ribbons`, `lines`), bridges and tunnels (`elevation`, `structures`), land use (`areas`), trees, bushes, reeds and grass and where they grow (`vegetation`), street lamps, the road graph for the traffic, the skyline for aircraft, street names and districts (`places`, `queries`), the names of lakes and rivers on the map (`water_names`), buildings that can be walked into: the places inside them, drawn and walked apart from the world, loaded when the player comes near and entered through their doors (`locations`), their floors and walls (`indoor`), and what the player walks in, the world or a location (`surroundings`), the 2D map (`map2d`), the GPU chunks and the regions they are grouped in (`chunks`), loading the regions around the camera on a worker thread, their lights grouped by chunk (`streaming`), and the `railway`: the track graph, the stations and platforms, the stairs, ramps and underpasses up to them, the level crossings and the services' routes |
-| `src/scenery/` | what stands in the world: generic `buildings` (styles, roofs, details), street furniture, walls, piers and boats (`props`), the hand-modelled `landmarks`, the `campus` of Politechnika Koszalińska, the `park` with the Filharmonia, the `mielno` resort, the shopping `malls` Forum and Emka (outside in the world, inside as locations; their `entrances`), railway `stations` (platforms, their stairs, ramps and underpasses, station buildings, level crossings); shared mesh `shapes` and `lettering` |
+| `src/scenery/` | what stands in the world: generic `buildings` (styles, roofs, details), street furniture, walls, piers and boats (`props`), the hand-modelled `landmarks`, the `campus` of Politechnika Koszalińska, the `park` with the Filharmonia, the `mielno` resort, the shopping `malls` Forum and Emka (outside in the world, inside as locations; their `entrances`), the `zabka` stores (likewise: finding their `sites`, the `front`, the `plan` of the inside and what is in it, the `portal`), the `landing` before a door, railway `stations` (platforms, their stairs, ramps and underpasses, station buildings, level crossings); shared mesh `shapes` and `lettering` |
 | `src/environment/` | the sky and the climate: the day and night cycle (`daynight`), the calendar (`season`), and the `weather` (spells, lightning, its look on the sky and the light, rain and snow) |
 | `src/render/` | miniquad renderer: meshes, GPU chunks, frustum culling, shader uniforms, the precipitation pass, the `water` pass (lakes, rivers and the sea with its waves), the `shadows` (cascaded shadow maps of the sun and the moon near the camera, cached maps of theirs out to the light distance, and a cached shadow map for each of the coloured `lights`, which light the scene per pixel; `light_data` hands them to the shader in a float texture and `light_tiles` lists the lights reaching each tile of the screen); GLSL shaders in `src/render/shaders/` (`nature.glsl`: the ground covers and foliage colours; `shadows.glsl` and `lights.glsl`: looking up the shadow maps and adding the lights; `shadow.vert`/`.frag`: the depth-only shadow pass) |
 | `src/vehicle/` | vehicles: kinds, ground contact and collisions; `car` (driving, driving into the water, AI traffic, models), `aircraft` (flight, tractor beam, models, the light of their lamps) and `train` (consists, running to the timetable on reserved track, models) |
-| `src/game/` | the game loop: camera, input (`controls`, the mouse `pointer`), walking, wading and swimming (`on_foot`), the jointed and animated `person`, the player's and parked vehicles, traffic around the player, the `trains` (riding and driving them, the level crossings, the departure boards), teleports, drawing the scene and the HUD (`scene`, `overlay`), the shadow passes (`shadows`) and the lights near the camera (`lights`) |
-| `src/ui/` | the HUD (neon text, logo, fonts, text cache), the window `icon`, the minimap and full map (`map/`: borders, the names of places, lakes, rivers and streets, and the `railway` map), the menus, the loading screen |
+| `src/game/` | the game loop: camera, input (`controls`, the mouse `pointer`), walking, wading and swimming (`on_foot`), the jointed and animated `person`, the player's and parked vehicles, traffic around the player, the `trains` (riding and driving them, the level crossings, the departure boards), where the game starts (`starting_place`), going through doors (`doors`), the assistant and the portal in the stores (`zabka`), drawing the scene and the HUD (`scene`, `overlay`), the shadow passes (`shadows`) and the lights near the camera (`lights`) |
+| `src/ui/` | the HUD (neon text, logo, fonts, text cache), the window `icon`, the minimap and full map (`map/`: borders, the names of places, lakes, rivers and streets, the `railway` map, and the `network` of Żabka stores as a hologram), the menus, the loading screen |
 | `tools/pbf2json` | separate tool: converts an `.osm.pbf` extract into the game's Overpass-style JSON |
 | `tools/dem` | separate tool: builds `assets/koszalin_dem.bin` from Terrain Tiles |
 | `tools/loading_art` | separate tool: builds the loading screen collage `assets/loading.png` from photos on Wikimedia Commons |
@@ -227,10 +242,11 @@ Each module starts with a comment saying what is in it and how it is divided.
 
 Debug flags for automated screenshots:
 `--screenshot out.png --frames 120 --at 3 --cam far --yaw 90 --zoom 4 --pitch 20 --throttle 1 --steer 0.3 --map --map-zoom 4`
-(`--map railway` opens the railway map; `--menu` or `--menu settings` opens the pause menu; `--loading` takes the screenshot of the loading screen).
-`--at` uses the same numbers as the teleport keys (1–9, 0). `--pos 54.2628,16.0560` starts at the road nearest to a
+(`--map railway` opens the railway map, `--map zabka` with `--walk` into a Żabka the map of the stores; `--menu` or `--menu settings` opens the pause menu; `--loading` takes the screenshot of the loading screen).
+`--at` starts at a landmark: 1 Rynek Staromiejski, 2 Dworzec PKP, 3 Amfiteatr, 4 Politechnika (Śniadeckich campus), 5 Góra Chełmska,
+6 Bałtycki Teatr Dramatyczny, 7 Os. Unii Europejskiej, 8 Katedra, 9 Jamno, 0 Mielno (Jezioro Jamno). `--pos 54.2628,16.0560` starts at the road nearest to a
 latitude and longitude. `--eye lat,lon,height --look lat,lon,height` fixes the camera anywhere, for close-ups;
-both heights are metres above the ground there. `--walk lat,lon` starts on foot there, inside a mall if the point is in
+both heights are metres above the ground there. `--walk lat,lon` starts on foot there, inside a mall or a Żabka if the point is in
 one (`--walk lat,lon,6` on the floor 6 m up, e.g. a mall's upper storey), facing `--yaw`. `--train 3` starts aboard a
 train (the fourth of those on the map, counting round).
 `--time 12` or `--time 21:30` sets the starting time of day. `--season winter` and `--weather rain` hold a season or
