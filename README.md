@@ -238,7 +238,7 @@ Each module starts with a comment saying what is in it and how it is divided.
 | `tools/pbf2json` | separate tool: converts an `.osm.pbf` extract into the game's Overpass-style JSON |
 | `tools/dem` | separate tool: builds `assets/koszalin_dem.bin` from Terrain Tiles |
 | `tools/loading_art` | separate tool: builds the loading screen collage `assets/loading.png` from photos on Wikimedia Commons |
-| `tools/radio` | separate tool: a window to drop your own music on and set up the radio stations (`radio/stations.json`), or the same as commands |
+| `tools/radio` | separate tool: a window to drop your own music on and set up the radio stations (`radio/stations.json`), or the same as commands; comes with the release zip as `radio.exe` |
 
 Debug flags for automated screenshots:
 `--screenshot out.png --frames 120 --at 3 --cam far --yaw 90 --zoom 4 --pitch 20 --throttle 1 --steer 0.3 --map --map-zoom 4`

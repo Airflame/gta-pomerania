@@ -56,10 +56,19 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            tools/radio
 
-      # The C runtime linked in statically, so the exe runs without the Visual C++ redistributable.
+      # The C runtime linked in statically, so the exes run without the Visual C++ redistributable.
       - name: Build
         run: cargo build --release --locked
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+
+      - name: Build the radio tool
+        run: cargo build --release --locked --manifest-path tools/radio/Cargo.toml
         env:
           RUSTFLAGS: -C target-feature=+crt-static
 
@@ -69,9 +78,12 @@ jobs:
           $version = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { "dev-$($env:GITHUB_SHA.Substring(0, 7))" }
           $name = "gta-pomerania-$version-windows-x64"
           $folder = "dist/$name"
-          New-Item -ItemType Directory -Force "$folder/assets" | Out-Null
+          New-Item -ItemType Directory -Force "$folder/assets", "$folder/docs" | Out-Null
 
           Copy-Item target/release/gta-pomerania.exe $folder
+          # The tool that sets up the radio stations: beside the game, where both find radio/.
+          Copy-Item tools/radio/target/release/radio.exe $folder
+          Copy-Item docs/radio.md "$folder/docs"
           # The map (split into parts) and the elevation model; loading.png is compiled into the exe.
           Copy-Item assets/koszalin*.json, assets/koszalin_dem.bin, assets/loading-credits.md "$folder/assets"
           Copy-Item README.md $folder

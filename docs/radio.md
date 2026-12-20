@@ -25,7 +25,8 @@ The volume is in the pause menu (Esc → Settings → Radio volume). The game re
 
 ## Setting up stations
 
-Open the radio tool from the game's folder:
+In the release zip, the radio tool is `radio.exe`, beside the game. Double-click it to open it. With the source
+code, open it from the game's folder:
 
 ```sh
 cargo run --release --manifest-path tools/radio/Cargo.toml
@@ -93,7 +94,8 @@ formats are MP3, FLAC, Ogg Vorbis, WAV and AAC (`.m4a`, `.mp4`); Opus is not sup
 
 The tool does the same from the command line, for scripts. With a command, it opens no window. `import` makes
 stations from a folder the way a drop on the list of stations does. In the commands below, `radio` stands for
-`cargo run --release --manifest-path tools/radio/Cargo.toml --`. A station is given by its name (in any case) or
+`.\radio.exe` in the release zip, and for `cargo run --release --manifest-path tools/radio/Cargo.toml --` with the
+source code. A station is given by its name (in any case) or
 its number in `list`. A track is given by its number in `list STATION`.
 
 | Command | What it does |
