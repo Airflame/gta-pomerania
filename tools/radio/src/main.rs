@@ -39,6 +39,7 @@ use std::path::{Path, PathBuf};
 const USAGE: &str = "\
 Sets up the game's radio stations with your own music files.
 
+    radio.exe [COMMAND ...]                                  (in the release zip)
     cargo run --release --manifest-path tools/radio/Cargo.toml [-- COMMAND ...]
 
 With no command it opens a window: drop folders of music on it, one folder per station (a

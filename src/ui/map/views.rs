@@ -32,7 +32,7 @@ const STORES_SCALE: f32 = 0.12;
 /// Names keep this far (pixels) around the player's arrow.
 const PLAYER_CLEARANCE: f32 = 28.0;
 /// The title, the help line after it (this far past its end) and the map data attribution.
-const TITLE: &str = "Koszalin";
+const TITLE: &str = "Pomerania";
 const TITLE_POSITION: Vec2 = Vec2::new(22.0, 58.0);
 const TITLE_SIZE: f32 = 44.0;
 const HELP: &str = "MAP  -  mouse wheel: zoom,  drag: pan,  R: railway map,  M: close";

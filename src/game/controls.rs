@@ -44,7 +44,7 @@ impl Arrows {
 }
 
 /// Shown when the player tunes the radio and there are no stations.
-const NO_STATIONS: &str = "No radio stations yet: set them up with tools/radio";
+const NO_STATIONS: &str = "No radio stations yet: set them up with the radio tool (docs/radio.md)";
 
 /// The welcome to Mielno is shown when the resort's zone reaches this, and again after it has
 /// dropped below this.
