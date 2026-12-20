@@ -15,7 +15,7 @@ use super::chunks::Chunks;
 use super::indoor::Interior;
 use super::streaming::{LightGroup, LoadedMeshes};
 use crate::geometry;
-use crate::render::{ChangedArea, GpuMesh, Renderer};
+use crate::render::{ChangedArea, MeshGroup, Renderer};
 use macroquad::math::Vec2;
 use std::collections::HashMap;
 use std::sync::mpsc::{channel, Receiver};
@@ -67,16 +67,16 @@ pub struct LoadedLocation {
 }
 
 impl LoadedLocation {
-    pub fn opaque(&self) -> &[GpuMesh] {
+    pub fn opaque(&self) -> &MeshGroup {
         &self.meshes.opaque
     }
 
-    pub fn glow(&self) -> &[GpuMesh] {
+    pub fn glow(&self) -> &MeshGroup {
         &self.meshes.glow
     }
 
     /// Additive lights that nearer geometry hides (see `Chunks::occluded_glow_lifted`).
-    pub fn occluded_glow(&self) -> &[GpuMesh] {
+    pub fn occluded_glow(&self) -> &MeshGroup {
         &self.meshes.occluded_glow
     }
 
@@ -86,7 +86,7 @@ impl LoadedLocation {
 
     /// The area its meshes cover (in its own coordinates; see `ChangedArea`).
     fn area(&self) -> ChangedArea {
-        let corners = self.meshes.opaque.iter().flat_map(|mesh| [Vec2::new(mesh.min.x, mesh.min.z), Vec2::new(mesh.max.x, mesh.max.z)]);
+        let corners = self.meshes.opaque.meshes.iter().flat_map(|mesh| [Vec2::new(mesh.min.x, mesh.min.z), Vec2::new(mesh.max.x, mesh.max.z)]);
         corners.fold((Vec2::splat(f32::INFINITY), Vec2::splat(f32::NEG_INFINITY)), |(low, high), corner| (low.min(corner), high.max(corner)))
     }
 }

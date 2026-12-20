@@ -13,7 +13,11 @@
 //! sky, snow, puddles, rain ripples, lake ice and the colours of the year to the scene, and a pass
 //! of falling rain and snow around the camera. Lakes, rivers and the sea are drawn in a pass of
 //! their own (`water`), blended over their beds, the sea moved by its waves.
+//! Only what reaches into the view is drawn (`culling`), and from one draw to the next only the
+//! uniforms that differ are set (`draw_uniforms`).
 
+mod culling;
+mod draw_uniforms;
 mod light_data;
 mod light_tiles;
 mod lights;
@@ -24,6 +28,7 @@ mod shadows;
 mod uniforms;
 mod water;
 
+pub use culling::MeshGroup;
 pub use lights::{Light, ALL_ROUND_DISTANCE, ANY_DISTANCE, LAMP_FALLOFF, MAX_LIGHT_MAPS_PER_FRAME, MOVING_SHADOW_DISTANCE};
 pub use mesh::*;
 pub use precipitation::{Precipitation, MAX_PRECIPITATION_PARTICLES};
@@ -31,9 +36,11 @@ pub use shadows::{ChangedArea, Mover, SUN_CASCADE_COUNT, SUN_SHADOW_DISTANCE};
 pub use shaders::{HOLOGRAM_FRAGMENT, SPRITE_FRAGMENT, SPRITE_VERTEX};
 pub use uniforms::*;
 
+use draw_uniforms::{bind_textures, DrawUniforms, PerDraw};
 use macroquad::miniquad::*;
 use macroquad::prelude::{get_internal_gl, Mat4, Vec3};
 use std::cell::Cell;
+use std::ffi::CStr;
 
 /// Direction of the sun disc before the time of day is first set (just above the horizon, at the
 /// azimuth of `BAKED_LIGHT_DIRECTION`).
@@ -82,10 +89,11 @@ pub struct Renderer {
     precipitation_particles: Bindings,
     /// lakes, rivers and the sea, blended over the scene
     water: water::WaterPass,
-    /// world to clip space: for culling and the sky (see `set_camera`; a shadow map's while one is
-    /// drawn), and the camera's, to go back to after the shadow maps
-    pub view_projection: Mat4,
+    /// world to the camera's clip space
     camera_view_projection: Mat4,
+    /// the bounds of the camera's view, or of the shadow map's while one is drawn (see
+    /// `is_visible`)
+    frustum: culling::Frustum,
     /// camera-relative positions to clip space, for drawing
     camera_relative_view_projection: Mat4,
     pub time: f32,
@@ -110,6 +118,8 @@ pub struct Renderer {
     pub lightning: [f32; 4],
     /// what the weather may do to the surfaces drawn next
     surface: Cell<SurfaceKind>,
+    /// what the scene shader was given with the last draw
+    draw_uniforms: DrawUniforms,
     /// the shadow pass and its depth maps
     shadows: shadows::ShadowMaps,
     /// the key light's cascades this frame, if it casts shadows
@@ -120,6 +130,8 @@ pub struct Renderer {
     casting: Cell<Option<shadows::Casting>>,
     /// the lights lighting the scene this frame
     chosen_lights: Vec<lights::ChosenLight>,
+    /// see `lights::ConeShapes`
+    cone_shapes: lights::ConeShapes,
     /// what the scene shader gets of them with every draw
     scene_lights: lights::SceneLights,
     /// and the lights themselves, once a frame
@@ -129,7 +141,7 @@ pub struct Renderer {
 }
 
 /// The textures the scene shader samples, in the order of `Renderer::scene_images`.
-const SCENE_IMAGES: [&str; 5] = ["sun_shadow_map", "far_shadow_map", "light_shadow_map", "light_tiles", "light_data"];
+const SCENE_IMAGES: [&CStr; 5] = [c"sun_shadow_map", c"far_shadow_map", c"light_shadow_map", c"light_tiles", c"light_data"];
 
 /// The size of the window in physical pixels.
 fn framebuffer_size() -> (i32, i32) {
@@ -145,9 +157,9 @@ fn shader_with_optional_derivatives(
     vertex: &str,
     fragment: fn(bool) -> String,
     layout: fn() -> UniformBlockLayout,
-    images: &[&str],
+    images: &[&CStr],
 ) -> ShaderId {
-    let meta = || ShaderMeta { images: images.iter().map(|image| image.to_string()).collect(), uniforms: layout() };
+    let meta = || ShaderMeta { images: images.iter().map(|image| image.to_string_lossy().into_owned()).collect(), uniforms: layout() };
     context
         .new_shader(ShaderSource::Glsl { vertex, fragment: &fragment(true) }, meta())
         .or_else(|error| {
@@ -173,7 +185,7 @@ impl Renderer {
             VertexAttribute::new("in_color", VertexFormat::Byte4),
             VertexAttribute::new("in_uv", VertexFormat::Float2),
         ];
-        let scene_shader = shader_with_optional_derivatives(context, "scene", shaders::SCENE_VERTEX, shaders::scene_fragment, uniforms::scene_layout, &SCENE_IMAGES);
+        let scene_shader = shader_with_optional_derivatives(context, "scene", shaders::SCENE_VERTEX, shaders::scene_fragment, uniforms::scene_layout, &[]);
         let map_shader = shader_with_optional_derivatives(context, "map", shaders::MAP_VERTEX, shaders::scene_fragment, uniforms::scene_layout, &SCENE_IMAGES);
         let sky_shader = shader_with_optional_derivatives(context, "sky", shaders::SKY_VERTEX, shaders::sky_fragment, uniforms::sky_layout, &[]);
         let precipitation_shader = context
@@ -197,6 +209,11 @@ impl Renderer {
         let sky_pipeline = pipeline(sky_shader, no_depth);
         let precipitation_pipeline = pipeline(precipitation_shader, PipelineParams { depth_write: false, color_blend: premultiplied_alpha, ..depth_tested });
 
+        // (the textures go round miniquad, which would name them all again with every draw)
+        context.apply_pipeline(&scene_pipeline);
+        let draw_uniforms = DrawUniforms::of_applied_pipeline();
+        draw_uniforms.name_textures(&SCENE_IMAGES);
+
         let fullscreen_corners: [MeshVertex; 4] = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]]
             .map(|corner| MeshVertex { position: [corner[0], corner[1], 0.0], color: [0; 4], uv: [0.0; 2] });
         let fullscreen_quad = immutable_bindings(context, &fullscreen_corners, &[0u16, 1, 2, 0, 2, 3]);
@@ -216,8 +233,8 @@ impl Renderer {
             precipitation_pipeline,
             precipitation_particles,
             water,
-            view_projection: Mat4::IDENTITY,
             camera_view_projection: Mat4::IDENTITY,
+            frustum: culling::Frustum::new(Mat4::IDENTITY),
             camera_relative_view_projection: Mat4::IDENTITY,
             time: 0.0,
             camera_position: Vec3::ZERO,
@@ -232,11 +249,13 @@ impl Renderer {
             clouds: [0.0; 4],
             lightning: [0.0; 4],
             surface: Cell::new(SurfaceKind::World),
+            draw_uniforms,
             shadows,
             sun_shadows: None,
             scene_shadows: shadows::SceneShadows::none(),
             casting: Cell::new(None),
             chosen_lights: Vec::new(),
+            cone_shapes: lights::ConeShapes::default(),
             scene_lights: lights::SceneLights::none(),
             light_data,
             light_tiles,
@@ -279,47 +298,13 @@ impl Renderer {
     /// view `fov` (radians) between the `near` and `far` planes.
     pub fn set_camera(&mut self, eye: Vec3, target: Vec3, up: Vec3, fov: f32, aspect: f32, near: f32, far: f32) {
         let projection = Mat4::perspective_rh_gl(fov, aspect, near, far);
-        self.view_projection = projection * Mat4::look_at_rh(eye, target, up);
-        self.camera_view_projection = self.view_projection;
+        self.camera_view_projection = projection * Mat4::look_at_rh(eye, target, up);
+        self.frustum = culling::Frustum::new(self.camera_view_projection);
         // built around the camera itself, not as view_projection * translation(eye): that product
         // would cancel the large translations in f32 and keep the rounding
         self.camera_relative_view_projection = projection * Mat4::look_at_rh(Vec3::ZERO, target - eye, up);
         self.camera_position = eye;
-    }
-
-    /// Is `point` in the camera's field of view (however far off, and whatever stands before it)?
-    pub fn in_view(&self, point: Vec3) -> bool {
-        /// This much past the edges of the screen counts too (a share of half its size).
-        const MARGIN: f32 = 0.15;
-        let clip = self.camera_view_projection * point.extend(1.0);
-        clip.w > 0.0 && clip.x.abs().max(clip.y.abs()) < clip.w * (1.0 + MARGIN)
-    }
-
-    /// Returns true if the box is (at least partly) within the fog distance and the view frustum
-    /// (while a shadow map is drawn: the map's).
-    pub fn is_visible(&self, min: Vec3, max: Vec3) -> bool {
-        let camera = self.camera_position;
-        let horizontal_gap = Vec3::new((min.x - camera.x).max(0.0).max(camera.x - max.x), 0.0, (min.z - camera.z).max(0.0).max(camera.z - max.z));
-        if horizontal_gap.length() > self.casting.get().map_or(self.fog_end, |casting| casting.sight) {
-            return false;
-        }
-        // outside the frustum if all 8 corners are outside one of its planes
-        let mut all_outside = [true; 6];
-        for corner_index in 0..8 {
-            let corner = Vec3::new(
-                if corner_index & 1 == 0 { min.x } else { max.x },
-                if corner_index & 2 == 0 { min.y } else { max.y },
-                if corner_index & 4 == 0 { min.z } else { max.z },
-            );
-            let clip = self.view_projection * corner.extend(1.0);
-            let plane_distances = [clip.x + clip.w, clip.w - clip.x, clip.y + clip.w, clip.w - clip.y, clip.z + clip.w, clip.w - clip.z];
-            for (outside, distance) in all_outside.iter_mut().zip(plane_distances) {
-                if distance >= 0.0 {
-                    *outside = false;
-                }
-            }
-        }
-        !all_outside.iter().any(|outside| *outside)
+        self.draw_uniforms.forget();
     }
 
     /// Starts the frame: draws the sky and applies the scene pipeline.
@@ -334,7 +319,7 @@ impl Renderer {
         context.apply_pipeline(&self.sky_pipeline);
         context.apply_bindings(&self.fullscreen_quad);
         let sky_uniforms = uniforms::SkyUniforms {
-            inverse_view_projection: self.view_projection.inverse(),
+            inverse_view_projection: self.camera_view_projection.inverse(),
             camera: self.camera_position.extend(self.fog_end).to_array(),
             sun: self.sun_uniform(),
             camera_ground: [self.ground_under_camera, 0.0, 0.0, 0.0],
@@ -344,7 +329,13 @@ impl Renderer {
         };
         context.apply_uniforms(UniformsSource::table(&sky_uniforms));
         context.draw(0, 6, 1);
-        context.apply_pipeline(&self.scene_pipeline);
+        self.apply_scene_pipeline(context, &self.scene_pipeline);
+    }
+
+    /// Applies a pipeline with the scene shader, which gets all its uniforms with the next draw.
+    fn apply_scene_pipeline(&self, context: &mut dyn RenderingBackend, pipeline: &Pipeline) {
+        context.apply_pipeline(pipeline);
+        self.draw_uniforms.forget();
     }
 
     /// The textures for the scene shader's bindings (see `SCENE_IMAGES`).
@@ -367,20 +358,20 @@ impl Renderer {
         let (width, height) = framebuffer_size();
         context.apply_viewport(0, 0, width, height);
         context.apply_scissor_rect(0, 0, width, height);
-        context.apply_pipeline(&self.scene_pipeline);
+        self.apply_scene_pipeline(context, &self.scene_pipeline);
     }
 
     /// Switches to the additive light pass (call after all opaque geometry).
     pub fn begin_glow(&self) {
         let gl = unsafe { get_internal_gl() };
-        gl.quad_context.apply_pipeline(&self.glow_pipeline);
+        self.apply_scene_pipeline(gl.quad_context, &self.glow_pipeline);
     }
 
     /// Switches to additive lights hidden behind nearer geometry, which they leave out of the
     /// depth buffer. End with `end_occluded_glow`.
     pub fn begin_occluded_glow(&self) {
         let gl = unsafe { get_internal_gl() };
-        gl.quad_context.apply_pipeline(&self.occluded_glow_pipeline);
+        self.apply_scene_pipeline(gl.quad_context, &self.occluded_glow_pipeline);
         // SAFETY: a plain GL state change on the thread that owns the context
         unsafe { gl::glDepthMask(gl::GL_FALSE as gl::GLboolean) };
     }
@@ -458,6 +449,8 @@ impl Renderer {
         self.surface.set(surface);
     }
 
+    /// Draws `mesh` moved by `model`, its tinted parts coloured by `tint`: into the scene, or into
+    /// the shadow map being drawn.
     pub fn draw(&self, mesh: &GpuMesh, model: Mat4, tint: [f32; 3]) {
         if let Some(casting) = self.casting.get() {
             self.draw_caster(casting, &mesh.bindings, mesh.index_count, model);
@@ -465,24 +458,30 @@ impl Renderer {
         }
         let gl = unsafe { get_internal_gl() };
         let context = gl.quad_context;
-        context.apply_bindings_from_slice(&mesh.bindings.vertex_buffers, mesh.bindings.index_buffer, &self.scene_images());
-        let surface = self.surface.get();
-        let flag = |kind: SurfaceKind| (surface == kind) as i32 as f32;
+        context.apply_bindings_from_slice(&mesh.bindings.vertex_buffers, mesh.bindings.index_buffer, &[]);
+        let vehicle = (self.surface.get() == SurfaceKind::Vehicle) as i32 as f32;
+        let per_draw = PerDraw { model, tint: [tint[0], tint[1], tint[2], 1.0], surface: [self.ground_under_camera, 0.0, vehicle, 0.0] };
+        self.draw_uniforms.set(per_draw, || self.set_scene_uniforms(context, per_draw));
+        context.draw(0, mesh.index_count, 1);
+    }
+
+    /// Gives the scene shader all its uniforms and textures, for the draw `per_draw`.
+    fn set_scene_uniforms(&self, context: &mut dyn RenderingBackend, PerDraw { model, tint, surface }: PerDraw) {
+        bind_textures(context, &self.scene_images());
         let scene_uniforms = uniforms::SceneUniforms {
             mvp: self.camera_relative_view_projection,
             model,
             camera: self.camera_position.extend(self.fog_end).to_array(),
             fog: [self.fog_color[0], self.fog_color[1], self.fog_color[2], self.fog_start],
-            tint: [tint[0], tint[1], tint[2], 1.0],
+            tint,
             sun: self.sun_uniform(),
-            surface: [self.ground_under_camera, 0.0, flag(SurfaceKind::Vehicle), 0.0],
+            surface,
             origin: self.camera_position.extend(0.0).to_array(),
             shadows: self.scene_shadows,
             lights: self.scene_lights,
             environment: self.environment,
         };
         context.apply_uniforms(UniformsSource::table(&scene_uniforms));
-        context.draw(0, mesh.index_count, 1);
     }
 
     /// Draws falling rain or snow around the camera (after the opaque scene: it is blended over it

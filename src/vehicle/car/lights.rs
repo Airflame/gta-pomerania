@@ -49,6 +49,10 @@ const UNDERGLOW_CONE: f32 = 1.3;
 const UNDERGLOW_FALLOFF: f32 = 1.5;
 const UNDERGLOW_BY_DAY: f32 = 0.35;
 
+/// What the lights of a car light lies within this distance of it, m: the headlights', plus half
+/// the length of a bus.
+pub const LIGHTS_REACH: f32 = HEADLIGHT_RANGE + 8.0;
+
 /// Adds the lights of `car` (vehicle number `index`) to `lights`, the city's lights being on by
 /// `city_lights` (0..1).
 pub fn car_lights(car: &Vehicle, index: usize, city_lights: f32, lights: &mut Vec<Light>) {

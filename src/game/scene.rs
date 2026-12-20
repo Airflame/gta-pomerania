@@ -5,7 +5,7 @@
 use super::person::PLAYER_LOOK;
 use super::shadows::VEHICLE_REACH;
 use super::{CameraMode, Game};
-use crate::render::{GpuMesh, Renderer, SurfaceKind};
+use crate::render::{MeshGroup, Renderer, SurfaceKind};
 use crate::scenery::mielno;
 use crate::terrain;
 use crate::vehicle::Vehicle;
@@ -179,10 +179,12 @@ impl Game {
         let camera = Vec2::new(renderer.camera_position.x, renderer.camera_position.z);
         let location = self.location();
         if let Some(location) = location {
-            draw_visible(renderer, location.opaque());
+            draw_visible(renderer, [location.opaque()]);
         } else {
-            draw_visible(renderer, self.world.streaming.ground());
-            draw_visible(renderer, self.world.streaming.opaque());
+            // (the ground last: the roads and the fields draped over it hide most of it)
+            for mesh in renderer.visible_nearest_first(self.world.streaming.opaque()).into_iter().chain(renderer.visible_nearest_first(self.world.streaming.ground())) {
+                renderer.draw(mesh, Mat4::IDENTITY, [1.0; 3]);
+            }
         }
         // vehicles, their shadows and the player stay clean of snow
         renderer.set_surface(SurfaceKind::Vehicle);
@@ -213,10 +215,8 @@ impl Game {
         let renderer = &self.renderer;
         renderer.begin_water();
         renderer.draw_sea(&self.waves, self.world.sea.as_ref());
-        for water in self.world.streaming.water() {
-            if renderer.is_visible(water.min, water.max) {
-                renderer.draw_lakes(water, &self.waves);
-            }
+        for water in renderer.visible(self.world.streaming.water()) {
+            renderer.draw_lakes(water, &self.waves);
         }
     }
 
@@ -226,9 +226,9 @@ impl Game {
         let renderer = &self.renderer;
         let camera = Vec2::new(renderer.camera_position.x, renderer.camera_position.z);
         if let Some(location) = self.location() {
-            draw_visible(renderer, location.glow());
+            draw_visible(renderer, [location.glow()]);
             renderer.begin_occluded_glow();
-            draw_visible(renderer, location.occluded_glow());
+            draw_visible(renderer, [location.occluded_glow()]);
             self.draw_swirl();
             renderer.end_occluded_glow();
             return;
@@ -272,11 +272,9 @@ pub(super) fn vehicle_in_view(renderer: &Renderer, vehicle: &Vehicle) -> bool {
     renderer.is_visible(low, high)
 }
 
-/// Draws the meshes in view of the renderer's camera.
-pub(super) fn draw_visible<'a>(renderer: &Renderer, meshes: impl IntoIterator<Item = &'a GpuMesh>) {
-    for mesh in meshes {
-        if renderer.is_visible(mesh.min, mesh.max) {
-            renderer.draw(mesh, Mat4::IDENTITY, [1.0; 3]);
-        }
+/// Draws the meshes in view of the renderer's camera (or of the shadow map being drawn).
+pub(super) fn draw_visible<'a>(renderer: &Renderer, groups: impl IntoIterator<Item = &'a MeshGroup>) {
+    for mesh in renderer.visible(groups) {
+        renderer.draw(mesh, Mat4::IDENTITY, [1.0; 3]);
     }
 }

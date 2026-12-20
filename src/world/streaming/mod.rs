@@ -14,7 +14,7 @@ pub(super) use source::RegionSource;
 
 use super::chunks::{region_at, region_bounds, Chunks, RegionKey, REGION_SIZE};
 use super::skyline::{Skyline, SkylinePatch};
-use crate::render::{ChangedArea, GpuMesh, MeshBuilder, Renderer};
+use crate::render::{ChangedArea, GpuMesh, MeshBuilder, MeshGroup, Renderer};
 use macroquad::math::Vec2;
 use std::collections::{HashMap, VecDeque};
 use std::sync::mpsc::{channel, Receiver};
@@ -34,12 +34,11 @@ const REQUIRED_DISTANCE: f32 = 400.0;
 const UPLOAD_VERTICES_PER_FRAME: usize = 1_500_000;
 
 /// The meshes of a region's chunks (or a location's) on the GPU, and their lights.
-#[derive(Default)]
 pub struct LoadedMeshes {
-    pub opaque: Vec<GpuMesh>,
-    pub glow: Vec<GpuMesh>,
-    pub occluded_glow: Vec<GpuMesh>,
-    pub water: Vec<GpuMesh>,
+    pub opaque: MeshGroup,
+    pub glow: MeshGroup,
+    pub occluded_glow: MeshGroup,
+    pub water: MeshGroup,
     /// the lamps that light the scene near the camera
     pub lights: Vec<LightGroup>,
 }
@@ -47,7 +46,7 @@ pub struct LoadedMeshes {
 impl LoadedMeshes {
     /// Uploads the meshes of `chunks`.
     pub(in crate::world) fn upload(renderer: &Renderer, chunks: &Chunks) -> LoadedMeshes {
-        let upload_all = |meshes: &HashMap<_, MeshBuilder>| meshes.values().filter_map(|mesh| renderer.upload(mesh)).collect::<Vec<_>>();
+        let upload_all = |meshes: &HashMap<_, MeshBuilder>| MeshGroup::new(meshes.values().filter_map(|mesh| renderer.upload(mesh)).collect());
         LoadedMeshes {
             opaque: upload_all(&chunks.opaque),
             glow: upload_all(&chunks.glow),
@@ -59,18 +58,23 @@ impl LoadedMeshes {
 
     /// Frees the meshes on the GPU.
     pub(in crate::world) fn free(self, renderer: &Renderer) {
-        for mesh in self.opaque.into_iter().chain(self.glow).chain(self.occluded_glow).chain(self.water) {
-            renderer.free(mesh);
+        for group in [self.opaque, self.glow, self.occluded_glow, self.water] {
+            free_group(renderer, group);
         }
     }
 }
 
+fn free_group(renderer: &Renderer, group: MeshGroup) {
+    for mesh in group.meshes {
+        renderer.free(mesh);
+    }
+}
+
 /// A region's meshes on the GPU.
-#[derive(Default)]
 struct LoadedRegion {
     meshes: LoadedMeshes,
     /// the full grid of the terrain (empty off the grid, where the coarse ground stays)
-    ground: Vec<GpuMesh>,
+    ground: MeshGroup,
 }
 
 /// What stands in a region may reach this far past its edge (a builder puts an object into the
@@ -119,7 +123,9 @@ struct Queue {
 pub struct Streaming {
     loaded: HashMap<RegionKey, LoadedRegion>,
     /// the coarse ground of each region (drawn where the region's full grid is not loaded)
-    coarse: Vec<(RegionKey, GpuMesh)>,
+    coarse: Vec<(RegionKey, MeshGroup)>,
+    /// which of `coarse` are drawn: those in sight whose full grid is not loaded
+    coarse_shown: Vec<usize>,
     queue: Arc<Queue>,
     /// None without a worker (a world for tests); in a mutex only so that the world can be
     /// shared with threads that read it
@@ -169,13 +175,14 @@ impl Streaming {
                 source.serve(next, done);
             })
             .expect("start the worker that builds the regions");
-        Streaming { loaded: HashMap::new(), coarse, queue, results: Some(Mutex::new(results)), arrived: VecDeque::new(), changes: Vec::new() }
+        let coarse = coarse.into_iter().map(|(key, mesh)| (key, MeshGroup::new(vec![mesh]))).collect();
+        Streaming { loaded: HashMap::new(), coarse, coarse_shown: Vec::new(), queue, results: Some(Mutex::new(results)), arrived: VecDeque::new(), changes: Vec::new() }
     }
 
     /// No regions and no worker (a world for tests).
     #[cfg(test)]
     pub(super) fn idle() -> Streaming {
-        Streaming { loaded: HashMap::new(), coarse: Vec::new(), queue: Arc::default(), results: None, arrived: VecDeque::new(), changes: Vec::new() }
+        Streaming { loaded: HashMap::new(), coarse: Vec::new(), coarse_shown: Vec::new(), queue: Arc::default(), results: None, arrived: VecDeque::new(), changes: Vec::new() }
     }
 
     /// Loads the regions within `radius` of `camera` (plus `LOAD_MARGIN`) and frees those far
@@ -193,9 +200,7 @@ impl Streaming {
             if let Some(region) = self.loaded.remove(&key) {
                 self.changes.push(region_area(key));
                 region.meshes.free(renderer);
-                for mesh in region.ground {
-                    renderer.free(mesh);
-                }
+                free_group(renderer, region.ground);
             }
         }
 
@@ -248,6 +253,11 @@ impl Streaming {
             self.upload(renderer, skyline, region, camera, unload_distance);
         }
         self.results = Some(results_lock);
+
+        let loaded = &self.loaded;
+        let shown = |(key, _): &(RegionKey, MeshGroup)| distance_to(*key, camera) <= load_distance && loaded.get(key).is_none_or(|region| region.ground.meshes.is_empty());
+        self.coarse_shown.clear();
+        self.coarse_shown.extend((0..self.coarse.len()).filter(|index| shown(&self.coarse[*index])));
     }
 
     /// Uploads a region built by the worker (unless the camera has left it far behind already).
@@ -259,7 +269,7 @@ impl Streaming {
             return;
         }
         let meshes = LoadedMeshes::upload(renderer, &region.chunks);
-        let loaded = LoadedRegion { meshes, ground: region.ground.iter().filter_map(|mesh| renderer.upload(mesh)).collect() };
+        let loaded = LoadedRegion { meshes, ground: MeshGroup::new(region.ground.iter().filter_map(|mesh| renderer.upload(mesh)).collect()) };
         self.loaded.insert(region.key, loaded);
         self.changes.push(region_area(region.key));
         // the CPU copies are no longer needed
@@ -273,10 +283,9 @@ impl Streaming {
     }
 
     /// The ground: the full grid of the loaded regions, the coarse ground elsewhere.
-    pub fn ground(&self) -> impl Iterator<Item = &GpuMesh> {
-        let detailed = self.loaded.values().flat_map(|region| &region.ground);
-        let coarse = self.coarse.iter().filter(|(key, _)| self.loaded.get(key).is_none_or(|region| region.ground.is_empty())).map(|(_, mesh)| mesh);
-        detailed.chain(coarse)
+    pub fn ground(&self) -> impl Iterator<Item = &MeshGroup> {
+        let detailed = self.loaded.values().map(|region| &region.ground);
+        detailed.chain(self.coarse_shown.iter().map(|index| &self.coarse[*index].1))
     }
 
     /// The lights of the loaded regions within `radius` of `point` (and some a little further),
@@ -286,28 +295,28 @@ impl Streaming {
     }
 
     /// The opaque chunks of the loaded regions.
-    pub fn opaque(&self) -> impl Iterator<Item = &GpuMesh> {
-        self.loaded.values().flat_map(|region| &region.meshes.opaque)
+    pub fn opaque(&self) -> impl Iterator<Item = &MeshGroup> {
+        self.loaded.values().map(|region| &region.meshes.opaque)
     }
 
     /// The opaque chunks of the loaded regions within `radius` of `point` (in plan, m).
-    pub fn opaque_near(&self, point: Vec2, radius: f32) -> impl Iterator<Item = &GpuMesh> {
-        self.loaded.iter().filter(move |(key, _)| distance_to(**key, point) <= radius).flat_map(|(_, region)| &region.meshes.opaque)
+    pub fn opaque_near(&self, point: Vec2, radius: f32) -> impl Iterator<Item = &MeshGroup> {
+        self.loaded.iter().filter(move |(key, _)| distance_to(**key, point) <= radius).map(|(_, region)| &region.meshes.opaque)
     }
 
     /// Lakes, ponds and rivers, drawn in the water pass.
-    pub fn water(&self) -> impl Iterator<Item = &GpuMesh> {
-        self.loaded.values().flat_map(|region| &region.meshes.water)
+    pub fn water(&self) -> impl Iterator<Item = &MeshGroup> {
+        self.loaded.values().map(|region| &region.meshes.water)
     }
 
     /// Additive light geometry (lamp pools, halos), drawn after the opaque chunks.
-    pub fn glow(&self) -> impl Iterator<Item = &GpuMesh> {
-        self.loaded.values().flat_map(|region| &region.meshes.glow)
+    pub fn glow(&self) -> impl Iterator<Item = &MeshGroup> {
+        self.loaded.values().map(|region| &region.meshes.glow)
     }
 
     /// Additive lights that nearer geometry hides (the malls' signs and canopies), drawn with them.
-    pub fn occluded_glow(&self) -> impl Iterator<Item = &GpuMesh> {
-        self.loaded.values().flat_map(|region| &region.meshes.occluded_glow)
+    pub fn occluded_glow(&self) -> impl Iterator<Item = &MeshGroup> {
+        self.loaded.values().map(|region| &region.meshes.occluded_glow)
     }
 }
 

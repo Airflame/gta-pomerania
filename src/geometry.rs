@@ -1,7 +1,7 @@
 //! 2D geometry helpers working in the world x/z plane (stored as Vec2 {x, y=z}).
 
+use crate::hashing::QuickMap;
 use macroquad::math::Vec2;
-use std::collections::HashMap;
 
 /// Area of a polygon, positive when counter-clockwise in x/y. Taken about its first point:
 /// with world coordinates in the thousands the textbook sum would lose whole square metres.
@@ -308,7 +308,7 @@ pub fn hash01(x: f32, y: f32, seed: u32) -> f32 {
 /// Spatial hash of items with bounding boxes.
 pub struct Grid {
     pub cell_size: f32,
-    pub cells: HashMap<(i32, i32), Vec<u32>>,
+    cells: QuickMap<(i32, i32), Vec<u32>>,
 }
 
 impl Grid {

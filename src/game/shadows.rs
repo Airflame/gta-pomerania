@@ -19,6 +19,14 @@ const TRAIN_MARGIN: f32 = 100.0;
 /// A train's car reaches at most this far from its middle, m.
 const TRAIN_CAR_REACH: f32 = 15.0;
 
+/// What casts shadows from the lamps and moves, near enough to the camera for them to show: found
+/// once a frame, for all the lights whose maps are drawn in it.
+pub(super) struct LampCasters {
+    /// the numbers of the vehicles and of the pedestrians in the game's lists
+    vehicles: Vec<usize>,
+    people: Vec<usize>,
+}
+
 impl Game {
     /// Draws the key light's shadow maps for a camera at `eye` looking at `target`, with a
     /// vertical field of view `field_of_view` (radians) and the width:height `aspect`, `changed`
@@ -53,7 +61,7 @@ impl Game {
         let renderer = &self.renderer;
         let camera = Vec2::new(renderer.camera_position.x, renderer.camera_position.z);
         if let Some(location) = self.location() {
-            draw_visible(renderer, location.opaque());
+            draw_visible(renderer, [location.opaque()]);
             self.draw_assistant();
             if let Some(person) = &self.on_foot {
                 self.person_model.draw(renderer, &person.pose(self.camera.pitch), &PLAYER_LOOK);
@@ -61,17 +69,9 @@ impl Game {
             return;
         }
         renderer.set_ground_casts(true);
-        for ground in self.world.streaming.ground() {
-            if renderer.is_visible(ground.min, ground.max) {
-                renderer.draw(ground, Mat4::IDENTITY, [1.0; 3]);
-            }
-        }
+        draw_visible(renderer, self.world.streaming.ground());
         renderer.set_ground_casts(false);
-        for chunk in self.world.streaming.opaque() {
-            if renderer.is_visible(chunk.min, chunk.max) {
-                renderer.draw(chunk, Mat4::IDENTITY, [1.0; 3]);
-            }
-        }
+        draw_visible(renderer, self.world.streaming.opaque());
         for vehicle in self.vehicles.iter().filter(|vehicle| vehicle_in_view(renderer, vehicle)) {
             self.draw_vehicle(vehicle);
         }
@@ -82,26 +82,31 @@ impl Game {
         }
     }
 
-    /// Everything that casts a shadow within the reach of `light`, for its shadow map: the
+    /// What moves and casts shadows from the lamps (see `LampCasters`).
+    pub(super) fn lamp_casters(&self) -> LampCasters {
+        let eye = self.renderer.camera_position;
+        let camera = Vec2::new(eye.x, eye.z);
+        let vehicles = (0..self.vehicles.len()).filter(|index| self.vehicles[*index].position.distance(camera) < MOVING_SHADOW_DISTANCE);
+        LampCasters { vehicles: vehicles.collect(), people: self.pedestrians.casting_lamp_shadows(eye).collect() }
+    }
+
+    /// Everything that casts a shadow within the reach of `light`, for its shadow map (`near`:
+    /// what moves near the camera, see `lamp_casters`): the
     /// world's opaque chunks, the vehicles (but the one it belongs to), the pedestrians, the trains
     /// and the player on foot; inside a location, the location and the player.
-    pub(super) fn draw_light_casters(&self, light: &Light) {
+    pub(super) fn draw_light_casters(&self, light: &Light, near: &LampCasters) {
         let renderer = &self.renderer;
         let plan = Vec2::new(light.position.x, light.position.z);
         if let Some(location) = self.location() {
-            draw_visible(renderer, location.opaque());
+            draw_visible(renderer, [location.opaque()]);
             self.draw_assistant();
         } else {
             draw_visible(renderer, self.world.streaming.opaque_near(plan, light.range));
-            let near = light.range + VEHICLE_REACH;
-            let camera = Vec2::new(renderer.camera_position.x, renderer.camera_position.z);
-            let casts = |vehicle: &Vehicle| vehicle.position.distance(plan) < near && vehicle.position.distance(camera) < MOVING_SHADOW_DISTANCE;
-            for (_, vehicle) in self.vehicles.iter().enumerate().filter(|(index, vehicle)| Some(*index) != light.owner && casts(vehicle)) {
-                if vehicle_in_view(renderer, vehicle) {
-                    self.draw_vehicle(vehicle);
-                }
+            let casts = |vehicle: &Vehicle| vehicle.position.distance(plan) < light.range + VEHICLE_REACH && vehicle_in_view(renderer, vehicle);
+            for index in near.vehicles.iter().filter(|index| Some(**index) != light.owner && casts(&self.vehicles[**index])) {
+                self.draw_vehicle(&self.vehicles[*index]);
             }
-            self.draw_pedestrian_lamp_shadows(plan, light.range);
+            self.draw_pedestrian_lamp_shadows(&near.people, plan, light.range);
             self.trains.draw_opaque(renderer, &self.world, plan, light.range + TRAIN_CAR_REACH);
         }
         if let Some(person) = &self.on_foot

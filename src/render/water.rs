@@ -46,7 +46,7 @@ impl WaterPass {
     /// The pipeline (blended over the scene with premultiplied alpha), the terrain's water map and
     /// the sea's mesh.
     pub(super) fn new(context: &mut dyn RenderingBackend, attributes: &[VertexAttribute]) -> WaterPass {
-        let images = [&["water_map"][..], &SCENE_IMAGES].concat();
+        let images = [&[c"water_map"][..], &SCENE_IMAGES].concat();
         let shader = shader_with_optional_derivatives(context, "water", &shaders::water_vertex(), shaders::water_fragment, uniforms::water_layout, &images);
         let params = PipelineParams {
             cull_face: CullFace::Nothing,
