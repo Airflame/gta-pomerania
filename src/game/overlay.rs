@@ -130,10 +130,10 @@ impl Game {
     pub(super) fn draw_overlay(&mut self) {
         let (position, heading) = self.player_pose();
         let player = Pose { position, heading };
-        // (the minimap is always close enough for the stores)
-        let stores = if !self.show_map || self.hud.full_map_shows_stores(self.map_zoom) { self.world.stores.as_slice() } else { &[] };
-        let mut others: Vec<(Vec2, Color)> = self
-            .vehicles
+        // (the minimap is always close enough for them)
+        let close_enough = !self.show_map || self.hud.full_map_shows_stores_and_vehicles(self.map_zoom);
+        let (vehicles, stores) = if close_enough { (self.vehicles.as_slice(), self.world.stores.as_slice()) } else { (&[][..], &[][..]) };
+        let mut others: Vec<(Vec2, Color)> = vehicles
             .iter()
             .filter(|vehicle| !vehicle.is_player)
             .map(|vehicle| (vehicle.position, if vehicle.traffic.is_some() { TRAFFIC_DOT } else { PARKED_DOT }))

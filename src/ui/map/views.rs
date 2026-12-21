@@ -26,8 +26,8 @@ const NORTH_MARK_SIZE: f32 = 18.0;
 /// The full-screen maps: the background of the main one, and the player's arrow.
 const FULL_MAP_BACKGROUND: Color = Color::from_rgba(8, 4, 20, 235);
 pub(super) const FULL_MAP_ARROW_SIZE: f32 = 12.0;
-/// The Żabka stores are on it from this many screen pixels per metre (Koszalin about fills the
-/// screen): zoomed out further, their dots would cover the towns.
+/// The Żabka stores and the other vehicles are on it from this many screen pixels per metre
+/// (Koszalin about fills the screen): zoomed out further, their dots would cover the towns.
 const STORES_SCALE: f32 = 0.12;
 /// Names keep this far (pixels) around the player's arrow.
 const PLAYER_CLEARANCE: f32 = 28.0;
@@ -130,8 +130,8 @@ impl Hud {
         self.draw_captions(HELP);
     }
 
-    /// Is the full-screen map at `zoom` close enough to show the Żabka stores?
-    pub fn full_map_shows_stores(&self, zoom: f32) -> bool {
+    /// Is the full-screen map at `zoom` close enough for the dots (see `STORES_SCALE`)?
+    pub fn full_map_shows_stores_and_vehicles(&self, zoom: f32) -> bool {
         self.map.full_map_scale(zoom) >= STORES_SCALE
     }
 
