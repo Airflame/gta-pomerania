@@ -20,7 +20,7 @@ const SPRINT_SPEED: f32 = 8.0;
 const BACKWARDS_SHARE: f32 = 0.6;
 /// The person is a circle this wide against walls and vehicles, tested this high above the feet.
 pub(super) const PERSON_RADIUS: f32 = 0.35;
-const COLLISION_HEIGHT: f32 = 0.5;
+pub(super) const COLLISION_HEIGHT: f32 = 0.5;
 /// A vehicle can be entered from this far beyond its ends.
 const ENTER_REACH: f32 = 3.5;
 /// A vehicle can be left below this height (m) and speed (m/s); the player steps out this far

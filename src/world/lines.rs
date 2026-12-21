@@ -40,7 +40,8 @@ impl Density {
         Density(counts)
     }
 
-    fn urban(&self, point: Vec2) -> bool {
+    /// Is `point` in a built-up area?
+    pub(super) fn urban(&self, point: Vec2) -> bool {
         let (column, row) = Self::cell(point);
         let neighbourhood = (-1..=1).flat_map(|column_step| (-1..=1).map(move |row_step| (column + column_step, row + row_step)));
         let buildings: u32 = neighbourhood.map(|cell| self.0.get(&cell).copied().unwrap_or(0)).sum();
@@ -215,8 +216,8 @@ fn junction_cuts(data: &MapData, junctions: &HashMap<u64, Vec<u32>>, way_index: 
 const RESORT_PEDESTRIAN_COLOR: [u8; 3] = [232, 204, 178];
 const RESORT_FOOTPATH_COLOR: [u8; 3] = [222, 196, 176];
 /// Pavements beside urban streets: this wide, this high, and their kerbs.
-const PAVEMENT_WIDTH: f32 = 2.3;
-const PAVEMENT_LIFT: f32 = 0.31;
+pub(super) const PAVEMENT_WIDTH: f32 = 2.3;
+pub(super) const PAVEMENT_LIFT: f32 = 0.31;
 const PAVEMENT_COLOR: [u8; 3] = [176, 160, 176];
 const KERB_WIDTH: f32 = 0.25;
 const KERB_LIFT: f32 = 0.33;
@@ -256,6 +257,11 @@ fn road_map_line(kind: RoadKind, half_width: f32) -> ([u8; 3], f32) {
     }
 }
 
+/// Does a road whose middle point is `middle` have pavements?
+pub(super) fn has_pavement(kind: RoadKind, density: &Density, middle: Vec2) -> bool {
+    matches!(kind, RoadKind::Major | RoadKind::Minor) && density.urban(middle)
+}
+
 /// A road: its surface (and pavements in town), bridges and tunnels, lamps and markings, the
 /// segments for lookups, the street name and the 2D map's lines.
 fn road_feature(part: &mut LinesPart, context: &LinesContext, way_index: usize, line: Option<usize>, profile: &Profile, style: RoadStyle) {
@@ -276,7 +282,7 @@ fn road_feature(part: &mut LinesPart, context: &LinesContext, way_index: usize, 
     };
     let material = if kind.drivable() { MATERIAL_WET } else { MATERIAL_TINT };
     ribbon(&mut part.chunks, points, profile, half_width, lift, color, true, material);
-    let pavement = matches!(kind, RoadKind::Major | RoadKind::Minor) && context.density.urban(middle);
+    let pavement = has_pavement(kind, context.density, middle);
     if pavement {
         // pavement on both sides, with a kerb line
         ribbon(&mut part.chunks, points, profile, half_width + PAVEMENT_WIDTH, PAVEMENT_LIFT, PAVEMENT_COLOR, false, MATERIAL_TINT);

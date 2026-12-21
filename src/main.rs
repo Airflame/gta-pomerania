@@ -10,6 +10,7 @@ mod cli;
 mod environment;
 mod game;
 mod geometry;
+mod hashing;
 mod osm;
 mod parallel;
 mod radio;

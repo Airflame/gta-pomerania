@@ -50,8 +50,9 @@ const VAN_SPEED_FACTOR: f32 = 0.9;
 
 impl Vehicle {
     /// AI step: follow the road graph, keep to the right, brake for vehicles ahead (when
-    /// `blocked`); `caution` is the share of the usual speed the weather allows.
-    pub fn follow_traffic(&mut self, dt: f32, world: &World, blocked: bool, caution: f32) {
+    /// `blocked`); `caution` is the share of the usual speed the weather allows. A car that is not
+    /// `near` the player does not lean with the road: nobody sees it.
+    pub fn follow_traffic(&mut self, dt: f32, world: &World, blocked: bool, caution: f32, near: bool) {
         let speed_factor = self.kind_speed_factor() * caution;
         let Some(traffic) = self.traffic.as_mut() else { return };
         let nodes = &world.road_graph.nodes;
@@ -128,7 +129,11 @@ impl Vehicle {
         }
         self.velocity = movement / dt.max(1e-4);
         self.position = new_position;
-        self.follow_ground(world, dt);
+        if near {
+            self.follow_ground(world, dt);
+        } else {
+            self.settle_on_ground(world, dt);
+        }
     }
 
     fn kind_speed_factor(&self) -> f32 {

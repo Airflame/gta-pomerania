@@ -10,6 +10,8 @@
 //! - `vehicles`: the physics of the player's and the parked vehicles, collisions between them,
 //!   the tractor beam, spawning
 //! - `traffic`: AI traffic around the player
+//! - `pedestrians`: the people walking around the player
+//! - `spawn_area`: where on the roads and walkways traffic and pedestrians appear
 //! - `trains`: the trains and the level crossings; boarding, riding and driving a train
 //! - `starting_place`: where the game starts
 //! - `camera`: the chase, far, hood and top cameras (kept above the ground and the waves)
@@ -24,10 +26,12 @@ mod doors;
 mod lights;
 mod on_foot;
 mod overlay;
+mod pedestrians;
 mod person;
 mod pointer;
 mod scene;
 mod shadows;
+mod spawn_area;
 mod starting_place;
 mod traffic;
 mod trains;
@@ -57,8 +61,10 @@ use crate::world::{Interior, Surroundings, World};
 use camera::Camera;
 use macroquad::prelude::*;
 use on_foot::OnFoot;
+use pedestrians::Pedestrians;
 use person::PersonModel;
 use pointer::Pointer;
+use traffic::Traffic;
 use trains::TrainSystem;
 
 /// Things further apart in height than this are on different levels (a bridge and the road
@@ -114,6 +120,8 @@ pub struct Game {
     /// shadows, propeller, afterburner and tractor beam of the aircraft
     aircraft: aircraft::Meshes,
     vehicles: Vec<Vehicle>,
+    traffic: Traffic,
+    pedestrians: Pedestrians,
     /// the player, when not in a vehicle
     on_foot: Option<OnFoot>,
     /// the trains and the level crossings
@@ -172,6 +180,7 @@ impl Game {
         let person_model = PersonModel::new(&renderer);
         let aircraft = aircraft::Meshes::new(&renderer);
         let stores = zabka::Stores::new(&renderer);
+        let pedestrians = Pedestrians::new(&renderer);
         let trains = TrainSystem::new(&world.railway, &renderer);
 
         // the year starts today (or on --date) and runs, unless a season is held; the game starts
@@ -202,6 +211,8 @@ impl Game {
             person_model,
             aircraft,
             vehicles: Vec::new(),
+            traffic: Traffic::default(),
+            pedestrians,
             on_foot: None,
             trains,
             riding: None,
@@ -393,6 +404,7 @@ impl Game {
         self.drive_traffic(dt);
         self.collide_vehicles();
         self.manage_traffic();
+        self.update_pedestrians(dt);
         if let Some((_, time_left)) = self.message.as_mut() {
             *time_left -= dt;
             if *time_left <= 0.0 {

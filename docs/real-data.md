@@ -142,7 +142,12 @@
   bales on some fields. They grow in clumps, and keep off roads, paths and buildings.
 * **Traffic** drives on the real street graph. It respects one-way streets and roundabouts and keeps
   to the right-hand side (Polish traffic). It brakes for cars ahead and slows down for turns.
-  A hard crash knocks a car out of traffic.
+  A hard crash knocks a car out of traffic. It reaches as far as the render distance, up to 2.2 km from
+  the player, and there are more cars where there are more and faster roads.
+* **Pedestrians** walk along the real footpaths and pedestrian streets, and on the pavements of the streets in
+  town. There are more of them in the pedestrian streets and in Mielno, fewer at night and in the rain. They wait at the kerb for
+  cars, which stop for those already on the road, and jump out of the way of a car coming straight at them. Those
+  who are hit fall over and get up again.
 * **Trains** (see `src/world/railway/`) run on the real tracks between the real stations and halts
   (`railway=station` / `halt`), on the routes of the services that call there:
   * Polregio line 202 Słupsk – Sławno – Koszalin – Białogard – Szczecin and PKP Intercity on the same line,

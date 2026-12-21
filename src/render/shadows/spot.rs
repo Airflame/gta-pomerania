@@ -3,8 +3,9 @@
 //! atlas's top; the further ones smaller and smaller ones, below (a light far off covers a few
 //! pixels of the screen, and a small map draws its shadows as sharply as they show).
 
-use crate::render::lights::Light;
+use crate::render::lights::{Light, MAX_SHADOWED_LIGHTS};
 use macroquad::prelude::{Mat4, Vec3};
+use std::ops::Range;
 
 /// The light atlas's side, in texels.
 pub const LIGHT_ATLAS_SIZE: u32 = 4096;
@@ -34,6 +35,15 @@ pub(super) fn tier(index: usize) -> usize {
         first += count;
     }
     TIERS.len() - 1
+}
+
+/// The squares of each size, in the order of `TIERS`.
+pub(super) fn tier_squares() -> impl Iterator<Item = Range<usize>> {
+    let mut first: usize = 0;
+    TIERS.iter().map(move |(count, _)| {
+        let end = first.saturating_add(*count).min(MAX_SHADOWED_LIGHTS);
+        std::mem::replace(&mut first, end)..end
+    })
 }
 
 /// Where square `index` lies in the atlas: its corner and its side, in texels.
@@ -66,7 +76,7 @@ pub fn light_clip(light: &Light, camera: Vec3) -> Mat4 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render::lights::{ANY_DISTANCE, MAX_SHADOWED_LIGHTS};
+    use crate::render::lights::ANY_DISTANCE;
 
     fn lamp() -> Light {
         Light { position: Vec3::new(1200.0, 30.0, -800.0), color: [1.0; 3], range: 25.0, direction: Vec3::NEG_Y, cone: 1.2, falloff: 4.0, owner: None, indoor: false, reach: ANY_DISTANCE }
@@ -109,6 +119,12 @@ mod tests {
             let shader = Vec3::new(offset.dot(side) / spread, offset.dot(above) / spread, depth);
             assert!((shader - expected).abs().max_element() < 1e-4, "{shader:?} {expected:?}");
         }
+    }
+
+    #[test]
+    fn every_square_is_among_those_of_its_size() {
+        let sizes: Vec<usize> = tier_squares().enumerate().flat_map(|(size, squares)| squares.map(move |_| size)).collect();
+        assert_eq!(sizes, (0..MAX_SHADOWED_LIGHTS).map(tier).collect::<Vec<_>>());
     }
 
     #[test]

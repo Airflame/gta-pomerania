@@ -14,26 +14,26 @@ const SECTION_SIDES: usize = 8;
 
 /// A tapered section of a part: the centre and the x and z radii of its bottom, then of its top
 /// (m, around the part's joint).
-type Section = ([f32; 3], [f32; 2], [f32; 3], [f32; 2]);
+pub(super) type Section = ([f32; 3], [f32; 2], [f32; 3], [f32; 2]);
 /// A box of a part: two opposite corners (m, around the part's joint).
 type Block = ([f32; 3], [f32; 3]);
 
-const BELT: [u8; 3] = [40, 32, 30];
+pub(super) const BELT: [u8; 3] = [40, 32, 30];
 const BUCKLE: [u8; 3] = [190, 180, 150];
 const EYES: [u8; 3] = [30, 26, 36];
 const MOUTH: [u8; 3] = [150, 80, 80];
 const SOLE: [u8; 3] = [45, 42, 50];
-const SHOE: [u8; 3] = [228, 228, 235];
+pub(super) const SHOE: [u8; 3] = [228, 228, 235];
 const SHOE_STRIPE: [u8; 3] = [255, 70, 160];
 
 /// The pelvis, around the middle of the hips: the trousers' seat, then the belt (over the hem of
 /// the shirt) and its buckle.
-const PELVIS: [Section; 1] = [([0.0, -0.09, 0.0], [0.1, 0.155], [0.0, 0.065, 0.0], [0.1, 0.146])];
-const BELT_SECTION: Section = ([0.0, 0.035, 0.0], [0.104, 0.15], [0.0, 0.065, 0.0], [0.104, 0.15]);
+pub(super) const PELVIS: [Section; 1] = [([0.0, -0.09, 0.0], [0.1, 0.155], [0.0, 0.065, 0.0], [0.1, 0.146])];
+pub(super) const BELT_SECTION: Section = ([0.0, 0.035, 0.0], [0.104, 0.15], [0.0, 0.065, 0.0], [0.104, 0.15]);
 const BUCKLE_BLOCK: Block = ([0.1, 0.04, -0.018], [0.11, 0.06, 0.018]);
 
 /// The torso, from the waist: the belly, the chest, the slope of the shoulders to the neck.
-const TORSO: [Section; 3] = [
+pub(super) const TORSO: [Section; 3] = [
     ([0.0, 0.0, 0.0], [0.1, 0.145], [0.0, 0.2, 0.0], [0.11, 0.16]),
     ([0.0, 0.2, 0.0], [0.11, 0.16], [0.0, 0.4, 0.0], [0.12, 0.175]),
     ([0.0, 0.4, 0.0], [0.12, 0.175], [0.0, 0.5, 0.0], [0.085, 0.13]),
@@ -41,7 +41,7 @@ const TORSO: [Section; 3] = [
 
 /// The head, from the base of the neck: the neck, the jaw, the cranium and the crown; then the
 /// nose and the ears.
-const HEAD: [Section; 4] = [
+pub(super) const HEAD: [Section; 4] = [
     ([0.01, -0.05, 0.0], [0.05, 0.05], [0.015, 0.1, 0.0], [0.048, 0.048]),
     ([0.015, 0.06, 0.0], [0.075, 0.06], [0.02, 0.13, 0.0], [0.1, 0.08]),
     ([0.02, 0.13, 0.0], [0.1, 0.08], [0.015, 0.24, 0.0], [0.105, 0.085]),
@@ -57,7 +57,7 @@ const EYE_BLOCKS: [Block; 2] = [([0.108, 0.175, -0.045], [0.118, 0.192, -0.022])
 const MOUTH_BLOCK: Block = ([0.1, 0.105, -0.022], [0.109, 0.113, 0.022]);
 
 /// The hair, around the same joint as the head: over the top, down the back; and the eyebrows.
-const HAIR: [Section; 2] = [
+pub(super) const HAIR: [Section; 2] = [
     ([0.015, 0.215, 0.0], [0.112, 0.092], [0.008, 0.325, 0.0], [0.07, 0.06]),
     ([-0.03, 0.1, 0.0], [0.085, 0.084], [-0.02, 0.23, 0.0], [0.1, 0.093]),
 ];
@@ -65,27 +65,27 @@ const EYEBROWS: [Block; 2] = [([0.11, 0.198, -0.05], [0.12, 0.207, -0.02]), ([0.
 
 /// The upper arm, in its sleeve, from the shoulder: the sleeve down to the elbow, the round of
 /// the shoulder.
-const UPPER_ARM: [Section; 2] = [
+pub(super) const UPPER_ARM: [Section; 2] = [
     ([0.0, -UPPER_ARM_LENGTH, 0.0], [0.046, 0.048], [0.0, 0.0, 0.0], [0.062, 0.066]),
     ([0.0, 0.0, 0.0], [0.062, 0.066], [0.0, 0.065, 0.0], [0.035, 0.04]),
 ];
 
 /// The forearm, from the elbow, and the hand (flat, its palm to the side): the wrist, the
 /// fingers.
-const FOREARM: [Section; 3] = [
+pub(super) const FOREARM: [Section; 3] = [
     ([0.0, -0.24, 0.0], [0.033, 0.034], [0.0, 0.03, 0.0], [0.044, 0.045]),
     ([0.0, -0.31, 0.0], [0.038, 0.02], [0.0, -0.23, 0.0], [0.034, 0.024]),
     ([0.005, -0.35, 0.0], [0.024, 0.014], [0.0, -0.31, 0.0], [0.038, 0.02]),
 ];
 
 /// The thigh, from the hip.
-const THIGH: [Section; 1] = [([0.0, -THIGH_LENGTH, 0.0], [0.06, 0.057], [0.0, 0.06, 0.0], [0.085, 0.08])];
+pub(super) const THIGH: [Section; 1] = [([0.0, -THIGH_LENGTH, 0.0], [0.06, 0.057], [0.0, 0.06, 0.0], [0.085, 0.08])];
 
 /// The shin, from the knee, down into the shoe.
-const SHIN: [Section; 1] = [([0.0, -SHIN_LENGTH + 0.02, 0.0], [0.047, 0.045], [0.0, 0.02, 0.0], [0.06, 0.057])];
+pub(super) const SHIN: [Section; 1] = [([0.0, -SHIN_LENGTH + 0.02, 0.0], [0.047, 0.045], [0.0, 0.02, 0.0], [0.06, 0.057])];
 /// The shoe around the ankle: the sole, the upper and the toe cap, from the bottom of the sole
 /// (`SOLE_BOTTOM`); and its stripes, one each side.
-const SOLE_BOTTOM: f32 = -SHIN_LENGTH - ANKLE_HEIGHT;
+pub(super) const SOLE_BOTTOM: f32 = -SHIN_LENGTH - ANKLE_HEIGHT;
 const SOLE_BLOCK: Block = ([-0.07, SOLE_BOTTOM, -0.052], [0.17, SOLE_BOTTOM + 0.025, 0.052]);
 const SHOE_BLOCKS: [Block; 2] = [([-0.065, SOLE_BOTTOM + 0.025, -0.048], [0.11, SOLE_BOTTOM + 0.11, 0.048]), ([0.11, SOLE_BOTTOM + 0.025, -0.045], [0.165, SOLE_BOTTOM + 0.07, 0.045])];
 const SHOE_STRIPES: [Block; 2] = [([0.0, SOLE_BOTTOM + 0.04, -0.05], [0.08, SOLE_BOTTOM + 0.06, -0.048]), ([0.0, SOLE_BOTTOM + 0.04, 0.048], [0.08, SOLE_BOTTOM + 0.06, 0.05])];

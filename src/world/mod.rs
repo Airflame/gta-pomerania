@@ -13,6 +13,7 @@ pub mod indoor;
 mod lines;
 pub mod locations;
 mod map2d;
+mod network;
 mod places;
 mod polyline;
 mod queries;
@@ -29,6 +30,7 @@ mod surroundings;
 #[cfg(test)]
 mod testing;
 mod vegetation;
+mod walkways;
 mod water_names;
 
 use crate::geometry::{self, Grid};
@@ -52,6 +54,7 @@ pub use indoor::Interior;
 pub use locations::{Location, Locations};
 pub use lines::{Surface, SurfaceSegment, TUNNEL_LIGHT_COLOR};
 pub use map2d::{join_chains, Map2D, MapLine, StreetLabel};
+pub use network::{Link, Network};
 pub use places::{Place, PlaceKind};
 pub use polyline::{perp, point_at, polyline_length};
 pub use queries::ray_fraction;
@@ -63,6 +66,7 @@ pub use structures::Barrier;
 pub use style::{divide_color, parse_color, parse_number, pick, scale_color, NEON_COLORS};
 pub use surroundings::Surroundings;
 pub use vegetation::{palm, palm_trunk};
+pub use walkways::{Walkway, Walkways};
 pub use water_names::{LakeName, RiverName, WaterNames};
 
 pub struct World {
@@ -83,6 +87,7 @@ pub struct World {
     pub first_store_location: usize,
     /// the landings and steps outside the doors of the locations
     doorsteps: Vec<indoor::Ramp>,
+    doorstep_grid: Grid,
     /// raised roads and railways (bridges, ramps): what vehicles can drive on above the ground
     surfaces: Vec<Surface>,
     surface_segments: Vec<SurfaceSegment>,
@@ -91,6 +96,8 @@ pub struct World {
     road_segment_grid: Grid,
     pub street_names: Vec<String>,
     pub road_graph: RoadGraph,
+    /// the ways people walk on
+    pub walkways: Walkways,
     /// the tracks, stations and train services
     pub railway: Railway,
     pub places: Vec<Place>,
@@ -112,6 +119,7 @@ const ROAD_SEGMENT_GRID_CELL: f32 = 40.0;
 const WALL_GRID_CELL: f32 = 24.0;
 const BARRIER_GRID_CELL: f32 = 24.0;
 const SURFACE_GRID_CELL: f32 = 30.0;
+const DOORSTEP_GRID_CELL: f32 = 30.0;
 /// Raised surfaces are found this far beyond their sides.
 const SURFACE_GRID_MARGIN: f32 = 1.0;
 
@@ -215,6 +223,7 @@ pub fn build(mut data: MapData, sea_triangles: &[[Vec2; 3]], renderer: &Renderer
     map.triangles.extend(stations::map_triangles(&railway.scenery));
     let first_store_location = hints.stores.open(&mut walls, &mut doorsteps, &mut locations);
     let stores = hints.stores.list.clone();
+    let walkways = Walkways::build(&data, &elevation, &density, |point| site.in_building(point));
     drop(site);
 
     // the Baltic Sea north of the coastline
@@ -241,12 +250,19 @@ pub fn build(mut data: MapData, sea_triangles: &[[Vec2; 3]], renderer: &Renderer
         surface_grid.insert_box(start.min(end) - margin, start.max(end) + margin, index as u32);
     }
 
+    let mut doorstep_grid = Grid::new(DOORSTEP_GRID_CELL);
+    for (index, doorstep) in doorsteps.iter().enumerate() {
+        let (low, high) = doorstep.bounds();
+        doorstep_grid.insert_box(low, high, index as u32);
+    }
+
     let stats = format!(
-        "{} buildings, {} road ways, {} props, {} graph nodes, {} raised lines, {} ground blocks, {} stations ({} platform ramps), {} train routes, {} Żabka stores",
+        "{} buildings, {} road ways, {} props, {} graph nodes, {} walkway nodes, {} raised lines, {} ground blocks, {} stations ({} platform ramps), {} train routes, {} Żabka stores",
         building_count,
         road_count,
         prop_count,
         road_graph.nodes.len(),
+        walkways.nodes.len(),
         surfaces.len(),
         coarse.len(),
         railway.scenery.stations.iter().filter(|station| station.served).count(),
@@ -278,6 +294,7 @@ pub fn build(mut data: MapData, sea_triangles: &[[Vec2; 3]], renderer: &Renderer
         stores,
         first_store_location,
         doorsteps,
+        doorstep_grid,
         surfaces,
         surface_segments,
         surface_grid,
@@ -285,6 +302,7 @@ pub fn build(mut data: MapData, sea_triangles: &[[Vec2; 3]], renderer: &Renderer
         road_segment_grid,
         street_names: names.list,
         road_graph,
+        walkways,
         railway,
         places,
         labels,

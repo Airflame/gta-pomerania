@@ -16,7 +16,7 @@ mod tests;
 mod traffic;
 mod wading;
 
-pub use lights::car_lights;
+pub use lights::{car_lights, LIGHTS_REACH};
 pub use models::{build_glow, build_model};
 pub use traffic::{random_kind, TrafficState};
 

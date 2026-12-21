@@ -3,7 +3,7 @@
 
 use super::lights::Light;
 use crate::terrain;
-use macroquad::prelude::{Vec2, Vec3};
+use macroquad::prelude::{Mat4, Vec2, Vec3};
 use std::f32::consts::{PI, TAU};
 
 #[repr(C)]
@@ -466,6 +466,11 @@ impl MeshBuilder {
     /// A face, not a corner, looks along +x. The rings may be offset from each other, so the
     /// prism can lean; a radius of 0 at one end makes a pyramid.
     pub fn tapered_prism(&mut self, bottom: Vec3, bottom_radii: Vec2, top: Vec3, top_radii: Vec2, sides: usize, color: [u8; 3], tinted: bool) {
+        self.posed_prism(Mat4::IDENTITY, bottom, bottom_radii, top, top_radii, sides, color, tinted);
+    }
+
+    /// As `tapered_prism`, moved and turned by `pose` before its faces are lit.
+    pub fn posed_prism(&mut self, pose: Mat4, bottom: Vec3, bottom_radii: Vec2, top: Vec3, top_radii: Vec2, sides: usize, color: [u8; 3], tinted: bool) {
         let ring = |centre: Vec3, radii: Vec2| -> Vec<Vec3> {
             (0..sides)
                 .map(|corner| {
@@ -484,13 +489,15 @@ impl MeshBuilder {
             let middle = (corners[0] + corners[1] + corners[2] + corners[3]) * 0.25;
             let outwards = Vec3::new(middle.x - axis_middle.x, 0.0, middle.z - axis_middle.z);
             let normal = if normal.dot(outwards) < 0.0 { -normal } else { normal };
-            self.quad_with_uv(corners, shade(color, normal), tinted, [PLAIN_UV; 4]);
+            let corners = corners.map(|corner| pose.transform_point3(corner));
+            self.quad_with_uv(corners, shade(color, pose.transform_vector3(normal)), tinted, [PLAIN_UV; 4]);
         }
         for (centre, cap, normal) in [(bottom, &bottom_ring, -Vec3::Y), (top, &top_ring, Vec3::Y)] {
-            let hub = self.vertex(centre, shade(color, normal), tinted, PLAIN_UV);
+            let cap_color = shade(color, pose.transform_vector3(normal));
+            let hub = self.vertex(pose.transform_point3(centre), cap_color, tinted, PLAIN_UV);
             let first = self.next_index();
             for corner in cap.iter() {
-                self.vertex(*corner, shade(color, normal), tinted, PLAIN_UV);
+                self.vertex(pose.transform_point3(*corner), cap_color, tinted, PLAIN_UV);
             }
             for side in 0..sides as u32 {
                 self.indices.extend_from_slice(&[hub, first + side, first + (side + 1) % sides as u32]);

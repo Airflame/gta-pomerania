@@ -98,6 +98,13 @@ impl Ramp {
         let fraction = (along + self.half_length) / (2.0 * self.half_length);
         Some(self.start_height + (self.end_height - self.start_height) * fraction)
     }
+
+    /// The box it lies in, in plan: its lowest and highest corner.
+    pub fn bounds(&self) -> (Vec2, Vec2) {
+        // (a margin of a millimetre for the rounding)
+        let reach = self.axis.abs() * self.half_length + self.axis.perp().abs() * self.half_width + Vec2::splat(1e-3);
+        (self.centre - reach, self.centre + reach)
+    }
 }
 
 /// What stands this close above or below a ramp is on it (for the conveyor), m.

@@ -249,7 +249,7 @@ fn traffic_car(world: &World, kind: VehicleKind, from: u32, edge: u32, distance:
 /// Runs the traffic AI of `car` for `seconds`.
 fn follow_for(car: &mut Vehicle, world: &World, seconds: f32, blocked: bool, caution: f32) {
     for _ in 0..(seconds / FRAME).round() as usize {
-        car.follow_traffic(FRAME, world, blocked, caution);
+        car.follow_traffic(FRAME, world, blocked, caution, true);
     }
 }
 
@@ -322,7 +322,7 @@ fn traffic_turns_around_at_the_end_of_a_two_way_road() {
     let mut car = traffic_car(&world, VehicleKind::Sedan, 0, 0, 0.0, ROAD_SPEED);
     let mut slowest_near_the_end = f32::MAX;
     for _ in 0..(10.0 / FRAME) as usize {
-        car.follow_traffic(FRAME, &world, false, 1.0);
+        car.follow_traffic(FRAME, &world, false, 1.0, true);
         if car.traffic.as_ref().unwrap().from_node == 0 && car.position.x > 50.0 {
             slowest_near_the_end = slowest_near_the_end.min(traffic_speed(&car));
         }
@@ -346,7 +346,7 @@ fn at_a_junction_traffic_never_turns_back_and_mostly_goes_straight_on() {
     for _ in 0..400 {
         let mut car = traffic_car(&world, VehicleKind::Sedan, 0, 0, 95.0, ROAD_SPEED);
         while car.traffic.as_ref().unwrap().from_node == 0 {
-            car.follow_traffic(FRAME, &world, false, 1.0);
+            car.follow_traffic(FRAME, &world, false, 1.0, true);
         }
         let traffic = car.traffic.as_ref().unwrap();
         assert_eq!(traffic.from_node, 1);

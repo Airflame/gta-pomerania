@@ -143,7 +143,13 @@ impl World {
         // a platform or a ramp up to one, where it is no higher than a step
         let platform = self.railway.standing_height(point).filter(|top| *top <= y + MAX_STEP_UP);
         let outdoors = platform.map_or(outdoors, |top| outdoors.max(top));
-        self.doorsteps.iter().filter_map(|ramp| ramp.height_at(point)).filter(|height| *height <= y + MAX_STEP_UP).fold(outdoors, f32::max)
+        let mut highest = outdoors;
+        self.doorstep_grid.query(point, point, |index| {
+            if let Some(step) = self.doorsteps[index as usize].height_at(point).filter(|step| *step <= y + MAX_STEP_UP) {
+                highest = highest.max(step);
+            }
+        });
+        highest
     }
 
     /// Fraction along `from`-`to` of the first building wall hit (1.0 if none).

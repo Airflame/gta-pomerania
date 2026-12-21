@@ -87,9 +87,9 @@ fn list(covered: &[Option<Covered>], columns: usize, rows: usize) -> Lists {
     Lists { starts, listed }
 }
 
-/// The corners of a box round the part of `light` that it lights (a cone cut off at its range),
-/// relative to `camera`.
-fn bounds(light: &Light, camera: Vec3) -> (Vec3, Vec3) {
+/// The corners of a box round the part of `light` that it lights (a cone cut off at its range,
+/// half its angle having the tangent `cone_tangent`), relative to `camera`.
+fn bounds(light: &Light, cone_tangent: f32, camera: Vec3) -> (Vec3, Vec3) {
     let apex = light.position - camera;
     let sphere = (apex - light.range, apex + light.range);
     if light.cone >= WIDEST_BOUNDED_CONE {
@@ -97,8 +97,9 @@ fn bounds(light: &Light, camera: Vec3) -> (Vec3, Vec3) {
     }
     // the cone lies within the hull of its apex and the disc across its end
     let middle = apex + light.direction * light.range;
-    let radius = light.range * light.cone.tan();
-    let across = (Vec3::ONE - light.direction * light.direction).max(Vec3::ZERO).powf(0.5) * radius;
+    let radius = light.range * cone_tangent;
+    let across = (Vec3::ONE - light.direction * light.direction).max(Vec3::ZERO).to_array().map(f32::sqrt);
+    let across = Vec3::from(across) * radius;
     let low = apex.min(middle - across).max(sphere.0);
     let high = apex.max(middle + across).min(sphere.1);
     (low, high)
@@ -108,10 +109,10 @@ fn bounds(light: &Light, camera: Vec3) -> (Vec3, Vec3) {
 /// covers on a screen of `columns` by `rows` tiles seen through `view_projection`; None when it
 /// lies off the screen.
 fn tiles_covered(low: Vec3, high: Vec3, view_projection: Mat4, columns: usize, rows: usize, pixels: (f32, f32)) -> Option<Covered> {
-    let corners: [Vec4; 8] = std::array::from_fn(|corner| {
-        let point = Vec3::new(if corner & 1 == 0 { low.x } else { high.x }, if corner & 2 == 0 { low.y } else { high.y }, if corner & 4 == 0 { low.z } else { high.z });
-        view_projection * point.extend(1.0)
-    });
+    let first = view_projection * low.extend(1.0);
+    let size = high - low;
+    let edges = [view_projection.x_axis * size.x, view_projection.y_axis * size.y, view_projection.z_axis * size.z];
+    let corners: [Vec4; 8] = std::array::from_fn(|corner| (0..3).filter(|axis| corner >> axis & 1 == 1).fold(first, |clip, axis| clip + edges[axis]));
     let mut device_low = [f32::MAX; 2];
     let mut device_high = [f32::MIN; 2];
     let mut add = |clip: Vec4| {
@@ -160,16 +161,16 @@ impl LightTiles {
         [TILE_PIXELS as f32, self.columns as f32, self.lists_row as f32, 1.0 / self.texture_rows as f32]
     }
 
-    /// Lists `lights` (in the order the shader gets them) in the tiles of a screen `pixels` wide
+    /// Lists `lights` (in the order the shader gets them, each with the tangent of half its cone's
+    /// angle) in the tiles of a screen `pixels` wide
     /// and high, seen through `view_projection` from `camera` (camera-relative world to clip
     /// space), and uploads the lists.
-    pub fn update(&mut self, context: &mut dyn RenderingBackend, lights: &[Light], camera: Vec3, view_projection: Mat4, pixels: (i32, i32)) {
+    pub fn update<'a>(&mut self, context: &mut dyn RenderingBackend, lights: impl Iterator<Item = (&'a Light, f32)>, camera: Vec3, view_projection: Mat4, pixels: (i32, i32)) {
         let (columns, rows) = ((pixels.0.max(1) as usize).div_ceil(TILE_PIXELS), (pixels.1.max(1) as usize).div_ceil(TILE_PIXELS));
         let size = (pixels.0 as f32, pixels.1 as f32);
         let covered: Vec<Option<Covered>> = lights
-            .iter()
-            .map(|light| {
-                let (low, high) = bounds(light, camera);
+            .map(|(light, cone_tangent)| {
+                let (low, high) = bounds(light, cone_tangent, camera);
                 tiles_covered(low, high, view_projection, columns, rows, size)
             })
             .collect();
@@ -216,7 +217,7 @@ mod tests {
     #[test]
     fn a_cone_is_bounded_tighter_than_its_sphere() {
         let lamp = Light { position: Vec3::new(10.0, 8.0, 0.0), color: [1.0; 3], range: 10.0, direction: Vec3::NEG_Y, cone: 0.5, falloff: 4.0, owner: None, indoor: false, reach: ANY_DISTANCE };
-        let (low, high) = bounds(&lamp, Vec3::ZERO);
+        let (low, high) = bounds(&lamp, lamp.cone.tan(), Vec3::ZERO);
         let spread = 10.0 * 0.5f32.tan();
         assert!((low - Vec3::new(10.0 - spread, -2.0, -spread)).abs().max_element() < 1e-4, "{low:?}");
         assert!((high - Vec3::new(10.0 + spread, 8.0, spread)).abs().max_element() < 1e-4, "{high:?}");

@@ -140,12 +140,16 @@ impl Game {
     /// Vehicles push each other apart (AI cars are not pushed, unless hit hard).
     pub(super) fn collide_vehicles(&mut self) {
         let count = self.vehicles.len();
-        for first in 0..count {
-            for second in (first + 1)..count {
-                let (vehicle_a, vehicle_b) = (&self.vehicles[first], &self.vehicles[second]);
-                if vehicle_a.traffic.is_some() && vehicle_b.traffic.is_some() {
+        // (the AI cars keep clear of each other: only pairs with one that is free matter)
+        let free: Vec<usize> = (0..count).filter(|index| self.vehicles[*index].traffic.is_none()).collect();
+        for &free_index in &free {
+            for other in 0..count {
+                // each pair once, the earlier vehicle first
+                if other == free_index || (other < free_index && self.vehicles[other].traffic.is_none()) {
                     continue;
                 }
+                let (first, second) = (free_index.min(other), free_index.max(other));
+                let (vehicle_a, vehicle_b) = (&self.vehicles[first], &self.vehicles[second]);
                 if vehicle_a.altitude() >= AIRBORNE || vehicle_b.altitude() >= AIRBORNE {
                     continue;
                 }

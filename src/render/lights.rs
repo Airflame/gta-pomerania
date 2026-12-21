@@ -15,8 +15,9 @@
 //! own lights, which need a new map every frame, cast shadows only nearer (`MOVING_SHADOW_RANGES`),
 //! to leave the others their turns.
 
-use super::shadows::{ChangedArea, Mover};
+use super::shadows::{tan_half_view, ChangedArea, Mover};
 use super::{framebuffer_size, Renderer};
+use crate::hashing::QuickMap;
 use macroquad::prelude::get_internal_gl;
 use macroquad::prelude::Vec3;
 
@@ -28,6 +29,10 @@ pub const MAX_SHADOWED_LIGHTS: usize = 7168;
 /// A vehicle's light casts shadows up to this many times its range from the camera, where what it
 /// lights covers a few dozen pixels.
 const MOVING_SHADOW_RANGES: f32 = 40.0;
+/// ...and no further off than this, m; nor do vehicles cast shadows from the lamps further off. Each
+/// one moving has maps drawn anew every frame, and the traffic reaches much further than its
+/// shadows can be made out.
+pub const MOVING_SHADOW_DISTANCE: f32 = 450.0;
 /// Up to this many times its range from the camera a light with no shadow map yet waits for it
 /// unlit (shining through the walls would show); further off it shines without it meanwhile.
 const WAITING_RANGES: f32 = 10.0;
@@ -89,7 +94,30 @@ pub(super) struct ChosenLight {
     pub weight: f32,
     /// the square of the light atlas with its shadow map, if it has one
     pub square: Option<usize>,
+    pub cone: ConeShape,
 }
+
+/// What half the angle of a light's cone comes to.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ConeShape {
+    pub cosine: f32,
+    pub tangent: f32,
+    /// see `tan_half_view`
+    pub tan_half_view: f32,
+}
+
+impl ConeShape {
+    fn of(light: &Light) -> ConeShape {
+        ConeShape { cosine: light.cone.cos(), tangent: light.cone.tan(), tan_half_view: tan_half_view(light) }
+    }
+}
+
+/// The shapes of the cones met so far, by the bits of `Light::cone`: thousands of lights share a
+/// few, and working them out for each every frame takes its time.
+pub(super) type ConeShapes = QuickMap<u32, ConeShape>;
+/// More of them than this are forgotten and begun again (a beam that widens or narrows has a new
+/// one every frame).
+const MAX_CONE_SHAPES: usize = 1024;
 
 /// What the scene shader gets of the lights with every draw (see `lights.glsl`; the lights
 /// themselves it gets once a frame, see `light_data`).
@@ -191,18 +219,16 @@ fn crossover(fog_end: f32, light_distance: f32) -> (f32, f32) {
     (fog_end.min(light_distance * (1.0 - DISTANCE_FADE)), (fog_end + CROSSOVER).min(light_distance))
 }
 
-/// From `candidates`, the lights that reach into the view of `renderer` (short of the fog's end
-/// and the light distance) or stand within `ALL_ROUND_DISTANCE`, nearest to `camera` first, at
-/// most `MAX_LIGHTS`; and where they fade out (see `crossover`).
-fn choose(renderer: &Renderer, camera: Vec3, candidates: &[Light]) -> (Vec<ChosenLight>, (f32, f32)) {
-    let sight = renderer.light_sight();
-    let mut in_reach: Vec<(f32, &Light)> = candidates
-        .iter()
-        .map(|light| (light.position.distance(camera), light))
-        .filter(|(distance, light)| *distance < light.reach && *distance < sight + light.range)
-        .filter(|(distance, light)| *distance < ALL_ROUND_DISTANCE || renderer.is_visible(light.position - light.range, light.position + light.range))
-        .collect();
-    in_reach.sort_by(|(distance_a, _), (distance_b, _)| distance_a.total_cmp(distance_b));
+/// From `candidates`, the lights that show to the camera of `renderer` at `camera` (see
+/// `Renderer::light_shows`), the nearest first, at most `MAX_LIGHTS`; and where they fade out
+/// (see `crossover`).
+fn choose(renderer: &Renderer, cones: &mut ConeShapes, camera: Vec3, candidates: &[Light]) -> (Vec<ChosenLight>, (f32, f32)) {
+    // (sorted as whole numbers, which keep the order of distances: the distance, then the place
+    // among the candidates)
+    let in_order = |(index, light): (usize, &Light)| (light.position.distance(camera).to_bits() as u64) << u32::BITS | index as u64;
+    let mut in_reach: Vec<u64> = candidates.iter().enumerate().filter(|(_, light)| renderer.light_shows(light)).map(in_order).collect();
+    in_reach.sort_unstable();
+    let in_reach: Vec<(f32, &Light)> = in_reach.into_iter().map(|key| (f32::from_bits((key >> u32::BITS) as u32), &candidates[key as u32 as usize])).collect();
     let (mut fade_start, mut fade_end) = crossover(renderer.fog_end, renderer.light_distance);
     if let Some((distance, _)) = in_reach.get(MAX_LIGHTS) {
         fade_end = fade_end.min(distance.max(MIN_COVER));
@@ -215,7 +241,8 @@ fn choose(renderer: &Renderer, camera: Vec3, candidates: &[Light]) -> (Vec<Chose
             // (a small light fades out by its own reach too, sooner)
             let shown = |start: f32, end: f32| 1.0 - crate::geometry::smoothstep(start, end, *distance);
             let own = if light.reach.is_finite() { shown(light.reach - CROSSOVER.min(light.reach * NEARBY_FADE), light.reach) } else { 1.0 };
-            ChosenLight { light: **light, weight: shown(fade_start, fade_end) * own, square: None }
+            let cone = *cones.entry(light.cone.to_bits()).or_insert_with(|| ConeShape::of(light));
+            ChosenLight { light: **light, weight: shown(fade_start, fade_end) * own, square: None, cone }
         })
         .filter(|chosen| chosen.weight > 0.0)
         .collect();
@@ -229,6 +256,22 @@ impl Renderer {
         self.fog_end.min(self.light_distance)
     }
 
+    /// Whether `light` may light what the camera sees: it reaches into the view, short of the
+    /// fog's end and the light distance, or stands within `ALL_ROUND_DISTANCE`.
+    pub fn light_shows(&self, light: &Light) -> bool {
+        let distance = light.position.distance(self.camera_position);
+        distance < light.reach
+            && distance < self.light_sight() + light.range
+            && (distance < ALL_ROUND_DISTANCE || self.is_visible(light.position - light.range, light.position + light.range))
+    }
+
+    /// Whether lights within `radius` (m) of `centre`, with all they light, may show (see
+    /// `light_shows`).
+    pub fn lights_show_around(&self, centre: Vec3, radius: f32) -> bool {
+        let distance = centre.distance(self.camera_position) - radius;
+        distance < self.light_sight() && (distance < ALL_ROUND_DISTANCE || self.is_visible(centre - radius, centre + radius))
+    }
+
     /// Picks the lights of the frame from `candidates` (for the camera set last) and starts their
     /// shadow maps, `movers` being what moves and casts shadows near them, and `changed` what has
     /// changed in the world since the last frame; drawing at most `budget` maps (all of them with
@@ -237,16 +280,21 @@ impl Renderer {
     /// `end_shadows` is not needed).
     pub fn begin_lights(&mut self, candidates: &[Light], movers: &[Mover], changed: &[ChangedArea], budget: Option<usize>) -> Vec<usize> {
         let camera = self.camera_position;
-        let (chosen, (fade_start, fade_end)) = choose(self, camera, candidates);
+        let mut cones = std::mem::take(&mut self.cone_shapes);
+        if cones.len() > MAX_CONE_SHAPES {
+            cones.clear();
+        }
+        let (chosen, (fade_start, fade_end)) = choose(self, &mut cones, camera, candidates);
+        self.cone_shapes = cones;
         let within = |light: &Light, ranges: f32| light.position.distance(camera) < light.range * ranges;
-        let casts_shadows = |light: &Light| light.owner.is_none() || within(light, MOVING_SHADOW_RANGES);
-        let shadowed: Vec<Light> = chosen.iter().map(|chosen| chosen.light).filter(casts_shadows).take(MAX_SHADOWED_LIGHTS).collect();
+        let casts_shadows = |light: &Light| light.owner.is_none() || (within(light, MOVING_SHADOW_RANGES) && light.position.distance(camera) < MOVING_SHADOW_DISTANCE);
+        let shadowed: Vec<&Light> = chosen.iter().map(|chosen| &chosen.light).filter(|light| casts_shadows(light)).take(MAX_SHADOWED_LIGHTS).collect();
         let (squares, to_draw) = self.shadows.light_squares.assign(&shadowed, movers, changed, budget.unwrap_or(usize::MAX));
         // the lights to light the scene with: all but those near by that wait for their maps
         let mut shown_index = vec![usize::MAX; shadowed.len()];
         let mut shown = Vec::with_capacity(chosen.len());
         let mut ranked_squares = squares.into_iter().enumerate();
-        for chosen in chosen {
+        for chosen in &chosen {
             // (the lights casting shadows come in the same order)
             let ranked = if casts_shadows(&chosen.light) { ranked_squares.next() } else { None };
             let square = ranked.and_then(|(_, square)| square);
@@ -256,14 +304,13 @@ impl Renderer {
             if let Some((rank, _)) = ranked {
                 shown_index[rank] = shown.len();
             }
-            shown.push(ChosenLight { square, ..chosen });
+            shown.push(ChosenLight { square, ..*chosen });
         }
         let to_draw: Vec<usize> = to_draw.into_iter().map(|rank| shown_index[rank]).collect();
         {
-            let lights: Vec<Light> = shown.iter().map(|chosen| chosen.light).collect();
             let mut gl = unsafe { get_internal_gl() };
             gl.flush();
-            self.light_tiles.update(gl.quad_context, &lights, camera, self.camera_relative_view_projection, framebuffer_size());
+            self.light_tiles.update(gl.quad_context, shown.iter().map(|chosen| (&chosen.light, chosen.cone.tangent)), camera, self.camera_relative_view_projection, framebuffer_size());
         }
         self.chosen_lights = shown;
         self.scene_lights = SceneLights::none();

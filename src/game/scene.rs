@@ -3,8 +3,9 @@
 //! and snow. Inside a location only the location and the people in it are drawn, under the sky.
 
 use super::person::PLAYER_LOOK;
+use super::shadows::VEHICLE_REACH;
 use super::{CameraMode, Game};
-use crate::render::{GpuMesh, Renderer, SurfaceKind};
+use crate::render::{MeshGroup, Renderer, SurfaceKind};
 use crate::scenery::mielno;
 use crate::terrain;
 use crate::vehicle::Vehicle;
@@ -49,6 +50,10 @@ const SPLIT_OVERLAP: f32 = 0.97;
 /// The rain and snow fall with the time of day wrapped round at this many seconds (keeping it
 /// precise as an f32).
 const PRECIPITATION_TIME_WRAP: f64 = 1000.0;
+
+/// Additive light has faded out this far from the camera (see `shown` in `scene.frag`), m; the
+/// vehicles' lights are drawn a little further, as they reach out from them.
+const GLOW_SIGHT: f32 = 450.0;
 
 impl Game {
     /// Draws the scene from `eye` looking at `target`.
@@ -174,10 +179,12 @@ impl Game {
         let camera = Vec2::new(renderer.camera_position.x, renderer.camera_position.z);
         let location = self.location();
         if let Some(location) = location {
-            draw_visible(renderer, location.opaque());
+            draw_visible(renderer, [location.opaque()]);
         } else {
-            draw_visible(renderer, self.world.streaming.ground());
-            draw_visible(renderer, self.world.streaming.opaque());
+            // (the ground last: the roads and the fields draped over it hide most of it)
+            for mesh in renderer.visible_nearest_first(self.world.streaming.opaque()).into_iter().chain(renderer.visible_nearest_first(self.world.streaming.ground())) {
+                renderer.draw(mesh, Mat4::IDENTITY, [1.0; 3]);
+            }
         }
         // vehicles, their shadows and the player stay clean of snow
         renderer.set_surface(SurfaceKind::Vehicle);
@@ -187,10 +194,11 @@ impl Game {
                     continue;
                 }
                 self.aircraft.draw_shadow(renderer, &self.world, vehicle);
-                if overlay != Some(index) {
+                if overlay != Some(index) && vehicle_in_view(renderer, vehicle) {
                     self.draw_vehicle(vehicle);
                 }
             }
+            self.draw_pedestrians();
             self.trains.draw_opaque(renderer, &self.world, camera, renderer.fog_end);
         }
         self.draw_assistant();
@@ -207,10 +215,8 @@ impl Game {
         let renderer = &self.renderer;
         renderer.begin_water();
         renderer.draw_sea(&self.waves, self.world.sea.as_ref());
-        for water in self.world.streaming.water() {
-            if renderer.is_visible(water.min, water.max) {
-                renderer.draw_lakes(water, &self.waves);
-            }
+        for water in renderer.visible(self.world.streaming.water()) {
+            renderer.draw_lakes(water, &self.waves);
         }
     }
 
@@ -220,9 +226,9 @@ impl Game {
         let renderer = &self.renderer;
         let camera = Vec2::new(renderer.camera_position.x, renderer.camera_position.z);
         if let Some(location) = self.location() {
-            draw_visible(renderer, location.glow());
+            draw_visible(renderer, [location.glow()]);
             renderer.begin_occluded_glow();
-            draw_visible(renderer, location.occluded_glow());
+            draw_visible(renderer, [location.occluded_glow()]);
             self.draw_swirl();
             renderer.end_occluded_glow();
             return;
@@ -233,7 +239,7 @@ impl Game {
         renderer.end_occluded_glow();
         self.trains.draw_glow(renderer, &self.world, camera, renderer.fog_end);
         for (index, vehicle) in self.vehicles.iter().enumerate() {
-            if vehicle.position.distance(camera) > renderer.fog_end {
+            if vehicle.position.distance(camera) > renderer.fog_end.min(GLOW_SIGHT) {
                 continue;
             }
             // (a beam reaches down into the scene, so it is drawn with it even from the overlay)
@@ -259,11 +265,16 @@ impl Game {
     }
 }
 
-/// Draws the meshes in view of the renderer's camera.
-pub(super) fn draw_visible<'a>(renderer: &Renderer, meshes: impl IntoIterator<Item = &'a GpuMesh>) {
-    for mesh in meshes {
-        if renderer.is_visible(mesh.min, mesh.max) {
-            renderer.draw(mesh, Mat4::IDENTITY, [1.0; 3]);
-        }
+/// Is the vehicle in view of the renderer's camera (or of the shadow map being drawn)?
+pub(super) fn vehicle_in_view(renderer: &Renderer, vehicle: &Vehicle) -> bool {
+    let low = Vec3::new(vehicle.position.x - VEHICLE_REACH, vehicle.y - VEHICLE_REACH, vehicle.position.y - VEHICLE_REACH);
+    let high = Vec3::new(vehicle.position.x + VEHICLE_REACH, vehicle.y + VEHICLE_REACH, vehicle.position.y + VEHICLE_REACH);
+    renderer.is_visible(low, high)
+}
+
+/// Draws the meshes in view of the renderer's camera (or of the shadow map being drawn).
+pub(super) fn draw_visible<'a>(renderer: &Renderer, groups: impl IntoIterator<Item = &'a MeshGroup>) {
+    for mesh in renderer.visible(groups) {
+        renderer.draw(mesh, Mat4::IDENTITY, [1.0; 3]);
     }
 }
