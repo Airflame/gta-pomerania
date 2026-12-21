@@ -1,11 +1,12 @@
 //! Finding the stores on the map. A store is either a node with its name, somewhere in (or just
 //! outside) the building it is in, or a whole building. Its front goes on the stretch of wall
-//! near the node that faces a way to walk to it from, with nothing standing before it.
+//! near the node that faces a way to walk to it from, with nothing standing before it. A few
+//! stores the map data does not have yet are listed here by hand, as a point in their building.
 
 use super::front::Front;
 use super::{Store, Stores, DOOR_HALF_WIDTH};
 use crate::geometry::{self, hash01};
-use crate::osm::{tag, MapData, Tags};
+use crate::osm::{self, tag, MapData, Tags};
 use crate::scenery::buildings::{normalise, out_normal};
 use crate::world::{Place, PlaceKind, Site};
 use macroquad::math::Vec2;
@@ -13,6 +14,12 @@ use macroquad::math::Vec2;
 /// The names the stores go by on the map, in lower case (as misspelt there too; keep in sync with
 /// `pbf2json`).
 const NAMES: [&str; 3] = ["żabka", "žabka", "zabka"];
+/// Stores missing from the map data: a point inside their building (latitude and longitude,
+/// degrees), and their street and number.
+const UNMAPPED: [(f64, f64, &str, &str); 1] = [
+    // Polanów; a plain house in the map data (way 661928679)
+    (54.121977, 16.691413, "Partyzancka", "12"),
+];
 /// A node belongs to a building at most this far away, m; buildings it is not inside of count as
 /// this much further off.
 const BUILDING_REACH: f32 = 14.0;
@@ -64,17 +71,19 @@ struct Candidate {
 }
 
 impl Stores {
-    /// Finds the stores: first the buildings that are one, then the nodes. `names` are the names of
-    /// the streets (see `Roads::street_at`).
+    /// Finds the stores: first the buildings that are one, then the nodes, then those in
+    /// `UNMAPPED`. `names` are the names of the streets (see `Roads::street_at`).
     pub fn find(data: &MapData, site: &Site, places: &[Place], names: &[String]) -> Stores {
         let mut stores = Stores::default();
         for area in data.areas.iter().filter(|area| area.tags.contains_key("building") && is_store(&area.tags)) {
             stores.add(best_front(site, &[&area.outer], None), &area.tags, site, places, names);
         }
         for node in data.points.iter().filter(|node| is_store(&node.tags)) {
-            let reach = Vec2::splat(BUILDING_REACH);
-            let buildings = site.footprints_near(node.position - reach, node.position + reach);
-            stores.add(best_front(site, &buildings, Some(node.position)), &node.tags, site, places, names);
+            stores.add(front_near(site, node.position), &node.tags, site, places, names);
+        }
+        for (latitude, longitude, street, number) in UNMAPPED {
+            let tags = Tags::from([("addr:street".to_string(), street.to_string()), ("addr:housenumber".to_string(), number.to_string())]);
+            stores.add(front_near(site, osm::project(latitude, longitude)), &tags, site, places, names);
         }
         stores
     }
@@ -105,6 +114,12 @@ fn town_at(places: &[Place], point: Vec2) -> &str {
         .filter(|place| matches!(place.kind, PlaceKind::City | PlaceKind::Town | PlaceKind::Village))
         .min_by(|place_a, place_b| share(place_a).total_cmp(&share(place_b)))
         .map_or("", |place| place.name.as_str())
+}
+
+/// The best front for a store with its node at `node`, on the buildings around it.
+fn front_near(site: &Site, node: Vec2) -> Option<Candidate> {
+    let reach = Vec2::splat(BUILDING_REACH);
+    best_front(site, &site.footprints_near(node - reach, node + reach), Some(node))
 }
 
 /// The best front on the walls of `buildings` (their outlines in the map data) for a store with

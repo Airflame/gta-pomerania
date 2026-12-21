@@ -1,5 +1,6 @@
-//! The stores on their map: hexagons, the links between neighbours, the beam from the store the
-//! player is in to the one picked, and their addresses where there is room.
+//! The stores on their map: hexagons, the links between neighbours (and between groups of them),
+//! the beam from the store the player is in to the one picked, and their addresses where there is
+//! room.
 
 use super::{StoreMap, LEAP_TIME};
 use crate::scenery::zabka::Store;
@@ -44,17 +45,66 @@ const NAME_SIZE: f32 = 15.0;
 const NAME_COLOR: Color = Color::new(0.62, 0.95, 0.78, 1.0);
 const POINTED_NAME_SIZE: f32 = 19.0;
 
-/// The pairs of stores that are linked: each with its `LINKED` nearest.
+/// The pairs of stores that are linked: each with its `LINKED` nearest, and then, where that
+/// leaves groups of stores apart, the shortest links that join them all into one network (a
+/// minimum spanning tree over the groups).
 pub(super) fn links(stores: &[Store]) -> Vec<(usize, usize)> {
+    let distance = |(from, to): (usize, usize)| stores[from].position.distance(stores[to].position);
     let mut links = Vec::new();
     for (index, store) in stores.iter().enumerate() {
         let mut others: Vec<usize> = (0..stores.len()).filter(|other| *other != index).collect();
         others.sort_by(|other_a, other_b| stores[*other_a].position.distance(store.position).total_cmp(&stores[*other_b].position.distance(store.position)));
         links.extend(others.into_iter().take(LINKED).map(|other| (index.min(other), index.max(other))));
     }
+    let mut groups = Groups::new(stores.len());
+    for &(from, to) in &links {
+        groups.join(from, to);
+    }
+    let mut pairs: Vec<(usize, usize)> = (0..stores.len()).flat_map(|from| (from + 1..stores.len()).map(move |to| (from, to))).collect();
+    pairs.sort_by(|pair_a, pair_b| distance(*pair_a).total_cmp(&distance(*pair_b)));
+    for (from, to) in pairs {
+        if groups.join(from, to) {
+            links.push((from, to));
+        }
+    }
     links.sort_unstable();
     links.dedup();
     links
+}
+
+/// Which stores are joined by links already: each store points towards another of its group,
+/// and the one that points to itself stands for the group (a disjoint-set forest).
+struct Groups {
+    parent: Vec<usize>,
+}
+
+impl Groups {
+    fn new(count: usize) -> Groups {
+        Groups { parent: (0..count).collect() }
+    }
+
+    /// The store that stands for the group of `store`.
+    fn head(&mut self, store: usize) -> usize {
+        let mut head = store;
+        while self.parent[head] != head {
+            head = self.parent[head];
+        }
+        // every store on the way now points straight at it
+        let mut on_the_way = store;
+        while self.parent[on_the_way] != head {
+            let next = self.parent[on_the_way];
+            self.parent[on_the_way] = head;
+            on_the_way = next;
+        }
+        head
+    }
+
+    /// Joins the groups of two stores; false if they were one already.
+    fn join(&mut self, store_a: usize, store_b: usize) -> bool {
+        let (head_a, head_b) = (self.head(store_a), self.head(store_b));
+        self.parent[head_a] = head_b;
+        head_a != head_b
+    }
 }
 
 /// The store nearest to the point `at` of the screen, within `reach` pixels.
@@ -234,6 +284,18 @@ mod tests {
     fn neighbours_are_linked_once() {
         let stores: Vec<Store> = [0.0, 100.0, 250.0, 900.0].map(|x| Store::for_tests("Koszalin", vec2(x, 0.0))).into();
         assert_eq!(links(&stores), [(0, 1), (0, 2), (1, 2), (1, 3), (2, 3)]);
+    }
+
+    #[test]
+    fn groups_apart_are_joined_by_their_shortest_link() {
+        // two towns of three stores, the second with one more beyond it
+        let places = [(0.0, 0.0), (100.0, 0.0), (50.0, 80.0), (5000.0, 0.0), (5100.0, 0.0), (5050.0, 80.0), (9000.0, 0.0)];
+        let stores: Vec<Store> = places.map(|(x, y)| Store::for_tests("Koszalin", vec2(x, y))).into();
+        let nearest = [(0, 1), (0, 2), (1, 2), (3, 4), (3, 5), (4, 5), (4, 6), (5, 6)];
+        let mut expected = nearest.to_vec();
+        expected.push((1, 3));
+        expected.sort_unstable();
+        assert_eq!(links(&stores), expected, "the towns joined once, by their nearest stores");
     }
 
     #[test]

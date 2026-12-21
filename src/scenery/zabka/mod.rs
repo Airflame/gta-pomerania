@@ -1,11 +1,11 @@
-//! The Żabka convenience stores, each where OpenStreetMap has one: a shop front on the street side
-//! of the real building, and behind its door an inside to walk in (a location of its own, see
-//! `world::locations`). The insides follow the look of the real ones (the counter with the
-//! roller grill by the door, fridges along the back, shelves between them) but are laid out
-//! anew for every store: its size, which side the counter is on, how the shelves run, the look
-//! and the goods all come from hashes of where it stands. In every one a portal opposite the
-//! door, "Żabi Skok" (the frog's leap), takes the player to any of the others (see
-//! `game::zabka` and `ui::map::network`).
+//! The Żabka convenience stores, each where OpenStreetMap has one (and the few it misses, see
+//! `sites`): a shop front on the street side of the real building, and behind its door an inside
+//! to walk in (a location of its own, see `world::locations`). The insides follow the look of the
+//! real ones (the counter with the roller grill by the door, fridges along the back, shelves
+//! between them) but are laid out anew for every store: its size, which side the counter is on,
+//! how the shelves run, the look and the goods all come from hashes of where it stands. In every
+//! one a portal opposite the door, "Żabi Skok" (the frog's leap), takes the player to any of the
+//! others (see `game::zabka` and `ui::map::network`).
 //!
 //! - `sites`: the stores on the map, and the wall each has its front on
 //! - `front`: the shop front, outside
