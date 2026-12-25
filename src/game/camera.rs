@@ -93,15 +93,14 @@ const LOOK_AHEAD: f32 = 2.0;
 const HOOD_LOOK_DISTANCE: f32 = 10.0;
 const COCKPIT_LOOK_DOWN: f32 = -0.03;
 const HOOD_LOOK_DOWN: f32 = -0.05;
-/// The hood camera sits this share of the vehicle's length forward of its middle, at the eye
-/// height in a vehicle. On foot it is the player's eyes: this high, this far forward of the
-/// middle of the body.
-const HOOD_FORWARD_SHARE: f32 = 0.1;
-const HOOD_HEIGHT_VEHICLE: f32 = 1.35;
 /// In a train the camera follows its floor, this high above the rails, m; the hood camera is
-/// this share of the car's length forward of its middle (in the cab of a leading car).
+/// this share of the car's length forward of its middle (in the cab of a leading car), at the
+/// eye height of someone sitting.
 const TRAIN_FLOOR: f32 = 1.25;
 const TRAIN_HOOD_FORWARD_SHARE: f32 = 0.42;
+const TRAIN_HOOD_HEIGHT: f32 = 1.35;
+/// On foot the hood camera is the player's eyes: this high, this far forward of the middle of
+/// the body.
 const EYE_HEIGHT: f32 = 1.68;
 const EYE_FORWARD: f32 = 0.12;
 /// The top camera is this high above the player and this far behind (times the zoom).
@@ -214,9 +213,12 @@ impl Game {
                     let eye = followed + heading_ahead * eye_forward + Vec3::Y * eye_height;
                     (eye, eye + look * HOOD_LOOK_DISTANCE)
                 } else {
-                    // (in a train: at the front of the car, in its cab when driving)
-                    let forward_share = if ridden.is_some() { TRAIN_HOOD_FORWARD_SHARE } else { HOOD_FORWARD_SHARE };
-                    let eye = followed + heading_ahead * (length * forward_share) + Vec3::Y * HOOD_HEIGHT_VEHICLE;
+                    let eye = match self.hood_vehicle() {
+                        // before its windscreen, leaning with it
+                        Some(index) => self.vehicles[index].transform().transform_point3(self.vehicles[index].kind.hood_eye()),
+                        // in a train: at the front of the car, in its cab when driving
+                        None => followed + heading_ahead * (length * TRAIN_HOOD_FORWARD_SHARE) + Vec3::Y * TRAIN_HOOD_HEIGHT,
+                    };
                     (eye, eye + Vec3::new(yaw.cos(), HOOD_LOOK_DOWN, yaw.sin()) * HOOD_LOOK_DISTANCE)
                 }
             }
@@ -254,6 +256,12 @@ impl Game {
         // on foot the chase cameras look where the player looks, from wherever the eye ended up
         let target = if on_foot && behind_player { eye + look * HOOD_LOOK_DISTANCE } else { target };
         (eye, target, up)
+    }
+
+    /// The road vehicle the hood camera looks over the bonnet of, if it does.
+    pub(super) fn hood_vehicle(&self) -> Option<usize> {
+        let driving = self.camera.mode == CameraMode::Hood && self.on_foot.is_none() && self.riding.is_none();
+        self.player_index().filter(|index| driving && !self.vehicles[*index].kind.flies())
     }
 
     /// The eye moved towards the target until no building stands between them.

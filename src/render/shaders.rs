@@ -4,6 +4,14 @@
 const SKY_COMMON: &str = include_str!("shaders/sky_common.glsl");
 /// Noise, the colour grade, rain ripples and lake ice, shared by the scene and the water.
 const SURFACE_COMMON: &str = include_str!("shaders/surface_common.glsl");
+/// Noise, stripes and dots that the scene's surfaces are made of.
+const PATTERNS: &str = include_str!("shaders/patterns.glsl");
+/// Man-made ground: asphalt, slabs, setts, gravel and so on (the scene's).
+const PAVING: &str = include_str!("shaders/paving.glsl");
+/// Which pattern each ground layer gets (the scene's).
+const GROUND: &str = include_str!("shaders/ground.glsl");
+/// Walls with their windows, and roofs (the scene's).
+const FACADES: &str = include_str!("shaders/facades.glsl");
 /// Tree crowns and the ground covers in the colours of the season (the scene's).
 const NATURE: &str = include_str!("shaders/nature.glsl");
 /// Looking up the shadow maps (the scene's and the water's).
@@ -43,7 +51,7 @@ fn fragment(body: &str, derivatives: bool) -> String {
 /// The scene's fragment shader. Derivatives give it time-of-day face shading; without them it
 /// keeps the baked light.
 pub fn scene_fragment(derivatives: bool) -> String {
-    fragment(&format!("{SURFACE_COMMON}\n{NATURE}\n{SHADOWS}\n{LIGHTS}\n{SCENE_FRAGMENT}"), derivatives)
+    fragment(&format!("{SURFACE_COMMON}\n{PATTERNS}\n{NATURE}\n{PAVING}\n{GROUND}\n{FACADES}\n{SHADOWS}\n{LIGHTS}\n{SCENE_FRAGMENT}"), derivatives)
 }
 
 /// The water's vertex shader.

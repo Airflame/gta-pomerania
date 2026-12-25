@@ -1,16 +1,14 @@
 // Nature in the scene: tree crowns, reeds and grass in the colours of the season, and the ground
-// layers. Each land-use layer has a ground cover (`GroundCover` in mesh.rs) with a pattern of its
+// layers. Each land-use layer has a ground cover (`GroundCover` in patterns.rs) with a pattern of its
 // own: farmland with a crop of its own per field, lawns, meadows in flower, the forest floor,
 // rippled sand that turns wet by the water, wetland with pools, heath, scrub, allotments and
 // flowerbeds. Every pattern fades into its average once a pixel covers a good part of it, so that
 // nothing shimmers from afar.
 
-const float PI = 3.14159265;
-const float TAU = 6.28318531;
-
-// Kinds of tree crown (see `Crown` in mesh.rs).
+// Kinds of tree crown (see `Crown` in patterns.rs).
 const float CROWN_BROADLEAF = 0.0;
 const float CROWN_BIRCH = 1.0;
+const float CROWN_CONIFER = 2.0;
 const float CROWN_GRASS = 4.0;
 
 // uv.y of the ground: below GROUND_LAYER_BELOW a ground layer; the bare ground (`GROUND_UV`) and
@@ -26,7 +24,7 @@ const float GROUND_COVER_VALUE_MARGIN = 0.1;
 const float GROUND_COVER_VALUE_SPAN = 0.8;
 const float COVER_FARMLAND = 0.0;
 // An area's pattern direction (uv.x, radians) is the middle of one of this many steps over 0..π
-// (`PATTERN_DIRECTIONS` in render/mesh.rs): the step's number seeds the area's random choices.
+// (`PATTERN_DIRECTIONS` in render/patterns.rs): the step's number seeds the area's random choices.
 // Interpolation moves uv.x by an ulp or so from pixel to pixel, which would scatter a hash of
 // it into noise (two crops fighting over a field), but never by half a step.
 const float PATTERN_DIRECTIONS = 256.0;
@@ -38,6 +36,7 @@ const float COVER_WETLAND = 5.0;
 const float COVER_HEATH = 6.0;
 const float COVER_SCRUB = 7.0;
 const float COVER_ALLOTMENTS = 8.0;
+const float COVER_FLOWERBED = 9.0;
 
 // Green ground turns with the seasons from this much more green than red and blue (shares 0..1).
 const vec2 GREEN_GROUND = vec2(0.01, 0.07);
@@ -46,8 +45,7 @@ const float TONE_PATCH = 23.0;
 const float TONE_FIELD = 61.0;
 const float TONE_SHARE = 0.2;
 
-// Dots (`speckles`): their radius, as a share of their cell.
-const float DOT_RADIUS = 0.2;
+// A flower's radius, as a share of its cell.
 const float FLOWER_RADIUS = 0.11;
 
 // Wildflowers: daisies, buttercups, cornflowers and poppies in drifts this big (m), one in a cell
@@ -118,53 +116,6 @@ float near_ground_detail(float view_distance) {
     return 1.0 - smoothstep(40.0, 160.0, view_distance);
 }
 
-// How much of a pattern with features `size` apart shows to a pixel `footprint` wide (1 near, 0
-// far; as `value_noise_smooth`).
-float detail(float footprint, float size) {
-    return 1.0 - smoothstep(0.35, 0.9, footprint / size);
-}
-
-// Value noise with features `size` apart (m), moved by `salt`, fading to its mean from afar.
-float noise_at(vec2 position, float size, float footprint, float salt) {
-    return value_noise_smooth(position / size + salt, footprint / size);
-}
-
-// Stripes: 1 where fract(position) >= threshold, else 0, averaged over the pixel_width periods a
-// pixel spans, so that they blur into their mean instead of shimmering when a pixel covers much
-// of a stripe. (The width is held above 0.02: the position runs to thousands of periods, where
-// fract keeps ~0.001 of a period.)
-float stripes(float position, float threshold, float pixel_width) {
-    pixel_width = max(pixel_width, 0.02);
-    vec2 ends = vec2(position - 0.5 * pixel_width, position + 0.5 * pixel_width);
-    vec2 fractions = fract(ends);
-    return ((floor(ends.y) - floor(ends.x)) * (1.0 - threshold) + max(fractions.y - threshold, 0.0) - max(fractions.x - threshold, 0.0)) / pixel_width;
-}
-
-// Distance along `direction` (radians) and how much of it a pixel spans.
-vec2 along_direction(vec2 position, float direction, float footprint) {
-    float along = dot(position, vec2(cos(direction), sin(direction)));
-#ifdef HAS_DERIVATIVES
-    return vec2(along, fwidth(along));
-#else
-    return vec2(along, footprint);
-#endif
-}
-
-// Dots in a grid of cells `cell` wide (m): in `density` (0..1) of the cells a round dot of
-// `radius` (share of the cell) at a random spot, a little bigger or smaller. Returns how much of
-// the pixel they cover, fading into their mean cover from afar; `pick` (0..1) tells them apart.
-float speckles(vec2 position, float cell, float radius, float density, float footprint, float salt, out float pick) {
-    vec2 scaled = position / cell;
-    vec2 cell_index = floor(scaled);
-    vec2 centre = vec2(0.5) + (vec2(hash(cell_index + salt), hash(cell_index + salt + 17.0)) - 0.5) * (1.0 - 2.0 * radius);
-    float present = step(hash(cell_index + salt + 31.0), density);
-    pick = hash(cell_index + salt + 47.0);
-    float dot_radius = radius * (0.7 + 0.6 * fract(pick * 7.0));
-    float edge = max(footprint / cell, 0.02);
-    float dot_cover = present * (1.0 - smoothstep(dot_radius - edge, dot_radius + edge, length(fract(scaled) - centre)));
-    return mix(PI * radius * radius * density, dot_cover, detail(footprint, cell));
-}
-
 // Daisies, buttercups, cornflowers and poppies (WILDFLOWER_MEAN is their mean by these shares).
 vec3 wildflower_color(float pick) {
     if (pick < 0.35) return vec3(0.92, 0.92, 0.86);
@@ -180,11 +131,6 @@ vec3 with_flowers(vec3 color, vec2 position, float density, float footprint, flo
     vec3 flower = mix(WILDFLOWER_MEAN, wildflower_color(pick), detail(footprint, FLOWER_CELL));
     return mix(color, flower, cover);
 }
-
-// Value noise is aligned to its grid: the octaves of a texture are turned against each other
-// (by about 37 and 61 degrees) so that the grid does not show.
-const mat2 TURN_A = mat2(0.799, 0.602, -0.602, 0.799);
-const mat2 TURN_B = mat2(0.485, 0.875, -0.875, 0.485);
 
 // Blades, tufts and clumps of grass, and a hue drifting between lush and dry over tens of
 // metres: what to multiply the ground's colour by (about 1). `strength`: how rough the grass is
@@ -232,6 +178,28 @@ vec3 foliage_color(vec3 color, float kind, float seed) {
     color = mix(color, autumn * (luminance * 1.9 + 0.04), turned);
     // bare branches: a grey-violet haze of twigs
     return mix(color, vec3(0.50, 0.42, 0.46) * (luminance * 1.4 + 0.08), bare);
+}
+
+// Leaves of a crown in clumps this big (m), each of twigs this big; how much darker the gaps
+// between them are.
+const float LEAF_CLUMP = 0.5;
+const float LEAF_TWIG = 0.16;
+const float CROWN_GAPS = 0.26;
+
+// The leaves of a crown of this `kind`: what to multiply its colour by (about 1). `position`: in
+// the world.
+vec3 crown_texture(vec3 position, float kind, float footprint) {
+    if (kind > CROWN_CONIFER + 0.5) return vec3(1.0);
+    position = vec3(fine_position(position.xz), position.y).xzy;
+    // boughs of needles lie flat
+    if (kind > CROWN_CONIFER - 0.5) position.y *= 2.2;
+    float clumps = noise_in_space(position, LEAF_CLUMP, footprint);
+    float twigs = noise_in_space(position.zxy, LEAF_TWIG, footprint);
+    float lit = clumps * 0.5 + twigs * 0.5;
+    float gaps = 1.0 - smoothstep(0.22, 0.5, lit);
+    // the outermost leaves catch the light, yellower
+    vec3 tint = mix(vec3(0.94, 0.98, 1.06), vec3(1.08, 1.04, 0.86), lit);
+    return tint * (0.76 + 0.6 * lit) * (1.0 - CROWN_GAPS * gaps);
 }
 
 // Farmland: each field (`seed`; `direction` turns its rows) grows a crop of its own, in the
@@ -385,32 +353,4 @@ vec3 flowerbed_color(vec3 color, vec2 position, float footprint) {
     float blooms = speckles(position, 0.2, DOT_RADIUS, 0.9 * (1.0 - foliage.y), footprint, 7.0, pick);
     vec3 bloom = pick < 0.3 ? vec3(0.92, 0.18, 0.22) : (pick < 0.5 ? vec3(1.0, 0.55, 0.75) : (pick < 0.7 ? vec3(1.0, 0.82, 0.2) : (pick < 0.85 ? vec3(0.95, 0.95, 0.92) : vec3(0.55, 0.35, 0.85))));
     return mix(color, mix(vec3(0.85, 0.55, 0.5), bloom, detail(footprint, 0.2)), blooms);
-}
-
-// The colour of a ground layer (or the bare ground) whose uv is `uv`: its cover's pattern in the
-// colours of the season, over tone patches. `footprint`: how wide a pixel is there (m).
-vec3 ground_color(vec3 color, vec2 uv, vec2 position, float footprint, float view_distance, vec3 view_direction, vec3 sun_direction) {
-    float tone = noise_at(position, TONE_PATCH, footprint, 0.0) * 0.5 + noise_at(position, TONE_FIELD, footprint, 7.0) * 0.5;
-    color *= 1.0 - 0.5 * TONE_SHARE + TONE_SHARE * tone;
-    if (uv.y > GROUND_COVERS_BELOW) {
-        // plain layers and the bare ground (not the beds under water): grass where green
-        float green = smoothstep(GREEN_GROUND.x, GREEN_GROUND.y, color.g - max(color.r, color.b));
-        vec3 texture = uv.y > BARE_GROUND - 0.01 ? grass_texture(position, footprint, 0.4) : vec3(1.0);
-        return seasonal_grass(color) * mix(vec3(1.0), texture, green);
-    }
-    float code = GROUND_COVER_UV_START - uv.y;
-    float cover = floor(code);
-    float value = clamp((code - cover - GROUND_COVER_VALUE_MARGIN) / GROUND_COVER_VALUE_SPAN, 0.0, 1.0);
-    float direction = uv.x;
-    float seed = floor(direction / PI * PATTERN_DIRECTIONS);
-    if (cover < COVER_FARMLAND + 0.5) return farmland_color(color, direction, seed, position, footprint, view_distance);
-    if (cover < COVER_LAWN + 0.5) return lawn_color(color, direction, position, footprint);
-    if (cover < COVER_MEADOW + 0.5) return meadow_color(color, direction, seed, position, footprint);
-    if (cover < COVER_FOREST_FLOOR + 0.5) return forest_floor_color(color, direction, position, footprint);
-    if (cover < COVER_SAND + 0.5) return sand_color(color, direction, value, position, footprint, view_direction, sun_direction);
-    if (cover < COVER_WETLAND + 0.5) return wetland_color(color, direction, position, footprint, view_direction, sun_direction);
-    if (cover < COVER_HEATH + 0.5) return heath_color(color, position, footprint);
-    if (cover < COVER_SCRUB + 0.5) return scrub_color(color, position, footprint);
-    if (cover < COVER_ALLOTMENTS + 0.5) return allotments_color(color, direction, seed, position, footprint);
-    return flowerbed_color(color, position, footprint);
 }

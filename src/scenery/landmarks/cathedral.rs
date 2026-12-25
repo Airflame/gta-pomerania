@@ -4,7 +4,7 @@
 use super::parts::{buttress_step, clock, cross, gable, turned, EAVES_DROP, ROOF_OVERHANG};
 use super::{GOLD, HELM, ROOF_TILE};
 use crate::geometry;
-use crate::render::{shade, to_3d, Facade, Light, MeshBuilder, MATERIAL_POOL};
+use crate::render::{shade, to_3d, Facade, Light, MeshBuilder, Surface, MATERIAL_POOL};
 use crate::scenery::buildings::{facade_walls, no_shops};
 use crate::scenery::shapes::{oriented_box, upward_normal, Frame, STANDARD_FLOOR_HEIGHT};
 use macroquad::math::{Vec2, Vec3};
@@ -132,7 +132,7 @@ pub(super) fn cathedral(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, outer: &
             to_3d(frame.point(chancel_start, sign * nave_half_width), top),
             to_3d(frame.point(nave_start, sign * nave_half_width), top),
         ];
-        mesh.quad(corners, shade(ROOF_TILE, upward_normal(corners[0], corners[1], corners[3])));
+        mesh.surface_polygon(&corners, shade(ROOF_TILE, upward_normal(corners[0], corners[1], corners[3])), Surface::Tiles);
     }
     // chancel with a three-sided apse
     let apse: Vec<Vec2> = APSE_CORNER_DEGREES
@@ -157,7 +157,7 @@ pub(super) fn cathedral(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, outer: &
     let apse_eaves = |corner: Vec2| to_3d(corner + (corner - apse_centre).normalize_or_zero() * ROOF_OVERHANG, NAVE_HEIGHT - EAVES_DROP);
     for pair in apse.windows(2) {
         let (start, end) = (apse_eaves(pair[0]), apse_eaves(pair[1]));
-        mesh.triangle(start, end, ridge_end, shade(ROOF_TILE, upward_normal(start, end, ridge_end)));
+        mesh.surface_polygon(&[start, end, ridge_end], shade(ROOF_TILE, upward_normal(start, end, ridge_end)), Surface::Tiles);
     }
     // stepped buttresses along the aisles and around the chancel
     let mut x = nave_start + AISLE_BUTTRESS_START;

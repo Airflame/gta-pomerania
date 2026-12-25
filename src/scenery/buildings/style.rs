@@ -86,11 +86,22 @@ struct Facts<'a> {
     second_seed: f32,
 }
 
+/// Sheds and garages are of corrugated metal up to this seed, of brick up to the next, the others
+/// plastered.
+const METAL_SHED_SHARE: f32 = 0.3;
+const BRICK_SHED_SHARE: f32 = 0.55;
+
 /// The facade style; the seeds pick among the styles that suit (the numbers are the shares).
 fn choose_facade(facts: &Facts) -> Facade {
     let &Facts { kind, area, levels, height, house, small, church, historic, old_town, rural, seed, second_seed } = facts;
     if small {
-        return Facade::House;
+        return if seed < METAL_SHED_SHARE {
+            Facade::Industrial
+        } else if seed < BRICK_SHED_SHARE {
+            Facade::Brick
+        } else {
+            Facade::House
+        };
     }
     if church {
         return Facade::Gothic;

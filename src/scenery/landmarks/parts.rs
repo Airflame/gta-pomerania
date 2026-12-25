@@ -1,6 +1,6 @@
 //! Parts the landmarks are built from: gable roofs, clocks, helms and crosses.
 
-use crate::render::{shade, to_3d, Light, MeshBuilder, MATERIAL_ADDITIVE, MATERIAL_GLOW, MATERIAL_PLAIN, PLAIN_UV};
+use crate::render::{shade, to_3d, Light, MeshBuilder, Surface, MATERIAL_ADDITIVE, MATERIAL_GLOW, MATERIAL_PLAIN, PLAIN_UV};
 use crate::scenery::shapes::{oriented_box, upward_normal, Frame};
 use macroquad::math::{Vec2, Vec3};
 use std::f32::consts::TAU;
@@ -27,7 +27,7 @@ pub(super) fn gable(mesh: &mut MeshBuilder, frame: &Frame, start: f32, end: f32,
     let ridge_start = to_3d(frame.point(roof_start, 0.0), height + rise);
     let ridge_end = to_3d(frame.point(roof_end, 0.0), height + rise);
     for corners in [[first_eaves_start, first_eaves_end, ridge_end, ridge_start], [second_eaves_start, second_eaves_end, ridge_end, ridge_start]] {
-        mesh.quad(corners, shade(roof, upward_normal(corners[0], corners[1], corners[3])));
+        mesh.surface_polygon(&corners, shade(roof, upward_normal(corners[0], corners[1], corners[3])), Surface::of_roof(roof));
     }
     for (along, walled, sign) in [(start, gable_walls.0, -1.0f32), (end, gable_walls.1, 1.0)] {
         if walled {

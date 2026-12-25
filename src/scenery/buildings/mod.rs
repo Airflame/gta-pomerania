@@ -66,8 +66,6 @@ pub(crate) const PATTERN_FLOOR_HEIGHT: f32 = 3.0;
 pub(crate) const MIN_WINDOWED_WALL: f32 = 2.5;
 /// The window pattern starts this many cells in (so that u stays clear of the style's start).
 pub(crate) const PATTERN_START_CELLS: f32 = 4.0;
-/// v of walls without windows (see `render::PLAIN_UV`).
-const PLAIN_V: f32 = -1.0;
 
 /// The lit windows' light on the street before a wall: a light at least every this far along it
 /// (m), at this share of the lowest floor's height, this far out from the wall (m), aimed out and
@@ -99,15 +97,14 @@ pub fn facade_walls(mesh: &mut MeshBuilder, ring: &[Vec2], bottom: f32, top: f32
         let color = shade(wall, Vec3::new(normal.x, 0.0, normal.y));
         let has_windows = windows && length > MIN_WINDOWED_WALL;
         // windows centred on the wall
-        let first_u = (length % cell) * 0.5 + cell * PATTERN_START_CELLS + facade.uv_offset(has_windows && shop_of(start, end));
-        let (start_u, end_u) = if has_windows { (first_u, first_u + length) } else { (0.0, 0.0) };
-        let top_v = if has_windows { (top - bottom) * window_scale } else { PLAIN_V };
-        let bottom_v = if has_windows { 0.0 } else { PLAIN_V };
+        let start_u = if has_windows { (length % cell) * 0.5 + cell * PATTERN_START_CELLS + facade.uv_offset(shop_of(start, end)) } else { facade.blind_uv_offset() };
+        let end_u = start_u + length;
+        let top_v = (top - bottom) * window_scale;
         mesh.quad_with_uv(
             [to_3d(start, bottom), to_3d(end, bottom), to_3d(end, top), to_3d(start, top)],
             color,
             true,
-            [[start_u, bottom_v], [end_u, bottom_v], [end_u, top_v], [start_u, top_v]],
+            [[start_u, 0.0], [end_u, 0.0], [end_u, top_v], [start_u, top_v]],
         );
         if has_windows {
             let height = bottom + (top - bottom).min(floor_height) * WINDOW_LIGHT_HEIGHT_SHARE;

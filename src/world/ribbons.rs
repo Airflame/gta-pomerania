@@ -5,7 +5,7 @@ use super::chunks::Chunks;
 use super::elevation::Profile;
 use super::polyline::{perp, point_at, polyline_length, position_at, PolylinePosition};
 use crate::geometry;
-use crate::render::{to_3d, Light, MeshBuilder, MATERIAL_WATER};
+use crate::render::{to_3d, GroundCover, Light, MeshBuilder, MATERIAL_WATER};
 use crate::terrain::{self, height, GROUND_UV};
 use macroquad::math::{Vec2, Vec3};
 use std::collections::HashMap;
@@ -14,12 +14,12 @@ use std::collections::HashMap;
 const CAP_SIDES: usize = 10;
 
 /// Round cap at `centre`; `height_at` gives the height at a point.
-pub(super) fn disc(mesh: &mut MeshBuilder, centre: Vec2, radius: f32, height_at: impl Fn(Vec2) -> f32, color: [u8; 3], material: u8) {
-    let first = mesh.vertex_with_material(to_3d(centre, height_at(centre)), color, material, GROUND_UV);
+pub(super) fn disc(mesh: &mut MeshBuilder, centre: Vec2, radius: f32, height_at: impl Fn(Vec2) -> f32, color: [u8; 3], material: u8, uv: [f32; 2]) {
+    let first = mesh.vertex_with_material(to_3d(centre, height_at(centre)), color, material, uv);
     for side in 0..CAP_SIDES {
         let angle = side as f32 / CAP_SIDES as f32 * std::f32::consts::TAU;
         let point = centre + Vec2::new(angle.cos(), angle.sin()) * radius;
-        mesh.vertex_with_material(to_3d(point, height_at(point)), color, material, GROUND_UV);
+        mesh.vertex_with_material(to_3d(point, height_at(point)), color, material, uv);
     }
     for side in 0..CAP_SIDES as u32 {
         mesh.indices.extend_from_slice(&[first, first + 1 + side, first + 1 + (side + 1) % CAP_SIDES as u32]);
@@ -107,10 +107,10 @@ pub(super) fn height_beside_segment(start: Vec2, end: Vec2, offsets: (f32, f32),
 }
 
 /// Quad of a ground layer, heights absolute.
-pub(super) fn ground_quad(mesh: &mut MeshBuilder, corners: [Vec3; 4], color: [u8; 3], material: u8) {
+fn ground_quad(mesh: &mut MeshBuilder, corners: [Vec3; 4], color: [u8; 3], material: u8, uv: [f32; 2]) {
     let first = mesh.next_index();
     for corner in corners {
-        mesh.vertex_with_material(corner, color, material, GROUND_UV);
+        mesh.vertex_with_material(corner, color, material, uv);
     }
     mesh.indices.extend_from_slice(&[first, first + 1, first + 2, first, first + 2, first + 3]);
 }
@@ -126,9 +126,10 @@ const RAISED_PIECE_LENGTH: f32 = 6.0;
 /// Builds a ribbon of half width `half_width` along a polyline, `lift` above its elevation
 /// profile, distributing segments into chunks. Segments that follow the ground are cut along
 /// the terrain, the others into short pieces that follow the profile. With `caps`, the ends and
-/// the sharp corners get round caps.
+/// the sharp corners get round caps. `cover`: what it is paved with (None: plain).
 #[allow(clippy::too_many_arguments)]
-pub(super) fn ribbon(chunks: &mut Chunks, points: &[Vec2], profile: &Profile, half_width: f32, lift: f32, color: [u8; 3], caps: bool, material: u8) {
+pub(super) fn ribbon(chunks: &mut Chunks, points: &[Vec2], profile: &Profile, half_width: f32, lift: f32, color: [u8; 3], caps: bool, material: u8, cover: Option<GroundCover>) {
+    let uv = cover.map_or(GROUND_UV, |cover| cover.uv(0.0, 0.0));
     let count = points.len();
     if count < 2 {
         return;
@@ -163,8 +164,8 @@ pub(super) fn ribbon(chunks: &mut Chunks, points: &[Vec2], profile: &Profile, ha
         let (start_left, end_left, start_right, end_right) = (start - offsets[index], end - offsets[index + 1], start + offsets[index], end + offsets[index + 1]);
         if let Some(ground_offsets) = profile.ground_offsets(index) {
             let height_at = height_beside_segment(start, end, ground_offsets, lift);
-            conformed(mesh, [start_left, end_left, end_right], &height_at, color, material, &|_| GROUND_UV);
-            conformed(mesh, [start_left, end_right, start_right], &height_at, color, material, &|_| GROUND_UV);
+            conformed(mesh, [start_left, end_left, end_right], &height_at, color, material, &|_| uv);
+            conformed(mesh, [start_left, end_right, start_right], &height_at, color, material, &|_| uv);
             continue;
         }
         let pieces = (start.distance(end) / RAISED_PIECE_LENGTH).ceil().max(1.0) as usize;
@@ -175,7 +176,7 @@ pub(super) fn ribbon(chunks: &mut Chunks, points: &[Vec2], profile: &Profile, ha
         let mut previous_edge = edge(0.0);
         for piece in 1..=pieces {
             let next_edge = edge(piece as f32 / pieces as f32);
-            ground_quad(mesh, [previous_edge.0, next_edge.0, next_edge.1, previous_edge.1], color, material);
+            ground_quad(mesh, [previous_edge.0, next_edge.0, next_edge.1, previous_edge.1], color, material, uv);
             previous_edge = next_edge;
         }
     }
@@ -193,10 +194,10 @@ pub(super) fn ribbon(chunks: &mut Chunks, points: &[Vec2], profile: &Profile, ha
                         let ring: Vec<Vec2> =
                             (0..CAP_SIDES).map(|side| points[index] + Vec2::from_angle(side as f32 / CAP_SIDES as f32 * std::f32::consts::TAU) * half_width).collect();
                         for side in 0..CAP_SIDES {
-                            conformed(mesh, [points[index], ring[side], ring[(side + 1) % CAP_SIDES]], &height_at, color, material, &|_| GROUND_UV);
+                            conformed(mesh, [points[index], ring[side], ring[(side + 1) % CAP_SIDES]], &height_at, color, material, &|_| uv);
                         }
                     }
-                    None => disc(mesh, points[index], half_width, |point| profile.height_at(points, segment, fraction, point) + lift, color, material),
+                    None => disc(mesh, points[index], half_width, |point| profile.height_at(points, segment, fraction, point) + lift, color, material, uv),
                 }
             }
         }
@@ -314,6 +315,44 @@ const MARKING_HALF_WIDTH: f32 = 0.08;
 /// Long dashes are built in pieces of at most this length, so they follow the road.
 const DASH_PIECE_LENGTH: f32 = 5.0;
 
+/// A stripe of paint along a road.
+#[derive(Clone, Copy)]
+pub(super) struct Stripe {
+    /// distance of its middle from the centre line (to the left), and half its width, m
+    pub offset: f32,
+    pub half_width: f32,
+    /// height above the road's profile
+    pub lift: f32,
+    pub color: [u8; 3],
+    pub material: u8,
+    pub uv: [f32; 2],
+}
+
+/// Draws `stripe` from `start` to `end` (distances along the road).
+pub(super) fn painted_stripe(mesh: &mut MeshBuilder, points: &[Vec2], profile: &Profile, stripe: &Stripe, start: f32, end: f32) {
+    let &Stripe { offset, half_width, lift, color, material, uv } = stripe;
+    // a point of the stripe, `side` to the side of its middle, at distance `distance`
+    let edge_point = |distance: f32, side: f32| {
+        let PolylinePosition { point, direction, segment, fraction } = position_at(points, distance);
+        let beside = point + perp(direction) * (offset + side);
+        to_3d(beside, profile.height_at(points, segment, fraction, beside) + lift)
+    };
+    let (start_right, end_right) = (edge_point(start, -half_width), edge_point(end, -half_width));
+    let (start_segment, end_segment) = (position_at(points, start).segment, position_at(points, end).segment);
+    match (profile.ground_offsets(start_segment), profile.ground_offsets(end_segment)) {
+        (Some(_), Some(_)) => {
+            // offsets of a ground-following stretch are all but zero: take the stripe's own
+            let stripe_offset = (start_right.y - height(Vec2::new(start_right.x, start_right.z)) + end_right.y - height(Vec2::new(end_right.x, end_right.z))) * 0.5;
+            let height_at = |point: Vec2| height(point) + stripe_offset;
+            let (start_left, end_left) = (edge_point(start, half_width), edge_point(end, half_width));
+            let flat = |point: Vec3| Vec2::new(point.x, point.z);
+            conformed(mesh, [flat(start_right), flat(end_right), flat(end_left)], &height_at, color, material, &|_| uv);
+            conformed(mesh, [flat(start_right), flat(end_left), flat(start_left)], &height_at, color, material, &|_| uv);
+        }
+        _ => ground_quad(mesh, [start_right, end_right, edge_point(end, half_width), edge_point(start, half_width)], color, material, uv),
+    }
+}
+
 /// Dashed line along a road; not drawn on other roads (`cuts`).
 pub(super) fn dashed(chunks: &mut Chunks, points: &[Vec2], profile: &Profile, pattern: DashPattern, cuts: &Cuts) {
     let DashPattern { offset, lift, dash, gap, color, material } = pattern;
@@ -321,12 +360,7 @@ pub(super) fn dashed(chunks: &mut Chunks, points: &[Vec2], profile: &Profile, pa
     if total < MIN_MARKED_LENGTH {
         return;
     }
-    // a point of the line, `offset` and `side` to the side, at distance `distance`
-    let edge_point = |distance: f32, side: f32| {
-        let PolylinePosition { point, direction, segment, fraction } = position_at(points, distance);
-        let beside = point + perp(direction) * (offset + side);
-        to_3d(beside, profile.height_at(points, segment, fraction, beside) + lift)
-    };
+    let stripe = Stripe { offset, half_width: MARKING_HALF_WIDTH, lift, color, material, uv: GROUND_UV };
     let middle_point = |distance: f32| {
         let (point, direction) = point_at(points, distance);
         point + perp(direction) * offset
@@ -341,20 +375,7 @@ pub(super) fn dashed(chunks: &mut Chunks, points: &[Vec2], profile: &Profile, pa
             let piece_end = dash_start + dash * (piece + 1) as f32 / pieces as f32;
             cuts.free(piece_start, piece_end, middle_point, &mut stretches);
             for &(start, end) in &stretches {
-                let (start_right, end_right) = (edge_point(start, -MARKING_HALF_WIDTH), edge_point(end, -MARKING_HALF_WIDTH));
-                let (start_segment, end_segment) = (position_at(points, start).segment, position_at(points, end).segment);
-                match (profile.ground_offsets(start_segment), profile.ground_offsets(end_segment)) {
-                    (Some(_), Some(_)) => {
-                        // offsets of a ground-following stretch are all but zero: take the dash's own
-                        let dash_offset = (start_right.y - height(Vec2::new(start_right.x, start_right.z)) + end_right.y - height(Vec2::new(end_right.x, end_right.z))) * 0.5;
-                        let height_at = |point: Vec2| height(point) + dash_offset;
-                        let (start_left, end_left) = (edge_point(start, MARKING_HALF_WIDTH), edge_point(end, MARKING_HALF_WIDTH));
-                        let flat = |point: Vec3| Vec2::new(point.x, point.z);
-                        conformed(mesh, [flat(start_right), flat(end_right), flat(end_left)], &height_at, color, material, &|_| GROUND_UV);
-                        conformed(mesh, [flat(start_right), flat(end_left), flat(start_left)], &height_at, color, material, &|_| GROUND_UV);
-                    }
-                    _ => ground_quad(mesh, [start_right, end_right, edge_point(end, MARKING_HALF_WIDTH), edge_point(start, MARKING_HALF_WIDTH)], color, material),
-                }
+                painted_stripe(mesh, points, profile, &stripe, start, end);
             }
         }
         dash_start += dash + gap;

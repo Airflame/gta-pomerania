@@ -17,7 +17,7 @@ use crate::world::roads::{road_style, RoadKind, RoadSegment, Roads};
 use crate::world::skyline::SkylinePatch;
 use crate::world::{segment_grid, vegetation, ROAD_SEGMENT_GRID_CELL, WALL_GRID_CELL};
 use macroquad::math::Vec2;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Features within this distance of a region are built with it (what a feature puts in a chunk
 /// stands within its bounds, or close to them), m.
@@ -35,6 +35,8 @@ pub(in crate::world) struct RegionSource {
     pub(in crate::world) hints: landmarks::Hints,
     /// the roads meeting at each junction (see `lines::road_junctions`)
     pub(in crate::world) junctions: HashMap<u64, Vec<u32>>,
+    /// the nodes where footways cross roads (see `road_details::crossing_nodes`)
+    pub(in crate::world) crossings: HashSet<u64>,
     /// street name of each way
     pub(in crate::world) way_names: Vec<Option<u32>>,
     /// the ground layers' sub-layer lifts (see `areas::layer_lifts`)
@@ -115,7 +117,7 @@ impl RegionSource {
         let points = ids_within(&index.points, near_low, near_high);
 
         // in the order the whole world was once built in, which is the order of the meshes in a chunk
-        let context = LinesContext { data: &self.data, elevation: &self.elevation, density: &self.density, way_names: &self.way_names, junctions: &self.junctions };
+        let context = LinesContext { data: &self.data, elevation: &self.elevation, density: &self.density, way_names: &self.way_names, junctions: &self.junctions, crossings: &self.crossings };
         let (_, mut meshes) = lines::linear_features(&context, &ways, keep);
         let (_, area_meshes) = areas::area_features(&self.data, &areas, &self.lifts, site, &self.hints, keep);
         meshes.extend(area_meshes);

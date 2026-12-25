@@ -38,6 +38,9 @@ mod trains;
 mod vehicles;
 mod zabka;
 
+#[cfg(test)]
+pub use scene::OVERLAY_NEAR_PLANE;
+
 pub use camera::CameraMode;
 pub use scene::HIGH_VIEW_DISTANCE;
 

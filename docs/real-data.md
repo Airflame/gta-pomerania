@@ -122,7 +122,9 @@
   lamps at the marinas on Jezioro Jamno (Unieście, Jamno, Mielno), groynes, sailboats on the lake and striped
   umbrellas along the beaches.
 * **About 17,500 roads and paths**: widths come from the road class and lane count, with centre and edge markings,
-  red cycle paths, paved footways and pedestrian zones such as Rynek Staromiejski.
+  red cycle paths, paved footways and pedestrian zones such as Rynek Staromiejski. The OSM `surface` tag gives
+  each its paving: asphalt, slabs, setts, concrete plates, gravel or earth (unpaved roads have no markings). Zebra
+  crossings are where the map has a crossing of a road that is not tagged as unmarked; the manholes are made up.
 * **Land use**: parks, forests (including the woods of Góra Chełmska), farmland, lawns, meadows, heath, scrub,
   wetlands, cemeteries, allotments, water (Jezioro Jamno, Jezioro Lubiatowo, Dzierżęcinka and other streams),
   the Baltic Sea north of the real coastline, beaches, car parks and railways (including the narrow-gauge line).
@@ -132,7 +134,8 @@
   * the forest floor is leaf litter, needles and moss; heath is heather that flowers purple in August;
   * beaches have wind ripples, shells, a line of washed-up wrack and wet sand at the waterline;
   * wetlands are sedge with reed streaks and pools of dark water, frozen in a hard winter;
-  * allotment gardens are split into plots with vegetable beds between paths.
+  * allotment gardens are split into plots with vegetable beds between paths;
+  * squares and car parks are paved, yards worn grass, industrial land gravel.
 * **Trees**: individually mapped trees and tree rows, plus forests and parks filled procedurally (never on water).
   Forests take their mix from OSM `leaf_type`: spruces with tiered crowns, pines with flat crowns on tall orange
   trunks, birches, poplars and round broadleaf trees, the odd copper beech, and palms for the neon look. Trees that

@@ -4,7 +4,7 @@
 
 use super::parts::{EAVES_DROP, ROOF_OVERHANG};
 use crate::geometry;
-use crate::render::{shade, to_3d, Facade, Light, MeshBuilder, MATERIAL_POOL, PLAIN_UV};
+use crate::render::{shade, to_3d, Facade, Light, MeshBuilder, Surface, MATERIAL_POOL, PLAIN_UV};
 use crate::scenery::buildings::{facade_walls, no_shops};
 use crate::scenery::shapes::{oriented_box, upward_normal, Frame};
 use macroquad::math::{Vec2, Vec3};
@@ -246,9 +246,9 @@ pub(super) fn hipped_roof(mesh: &mut MeshBuilder, frame: &Frame, eaves: f32, ris
     let ridge = |along: f32| to_3d(frame.point(along * half_ridge, 0.0), eaves + rise);
     for side in [-1.0f32, 1.0] {
         let corners = [corner(-1.0, side), corner(1.0, side), ridge(1.0), ridge(-1.0)];
-        mesh.quad(corners, shade(color, upward_normal(corners[0], corners[1], corners[2])));
+        mesh.surface_polygon(&corners, shade(color, upward_normal(corners[0], corners[1], corners[2])), Surface::of_roof(color));
         let (start, end, top) = (corner(side, -1.0), corner(side, 1.0), ridge(side));
-        mesh.triangle(start, end, top, shade(color, upward_normal(start, end, top)));
+        mesh.surface_polygon(&[start, end, top], shade(color, upward_normal(start, end, top)), Surface::of_roof(color));
     }
     // (the soffit shows from below, under the overhang)
     mesh.quad([corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0)], shade(color, Vec3::NEG_Y));
@@ -331,16 +331,17 @@ impl Apse<'_> {
         let start = to_3d(frame.point(start_along, ridge_across), ridge_height);
         let middle = geometry::centroid(&ring);
         let eaves = |corner: Vec2| to_3d(corner + (corner - middle).normalize_or_zero() * ROOF_OVERHANG, self.height - EAVES_DROP);
+        let surface = Surface::of_roof(roof);
         for (index, pair) in ring.windows(2).enumerate() {
             let (from, to) = (eaves(pair[0]), eaves(pair[1]));
             let color = shade(roof, upward_normal(from, to, end));
             // the first and the last slope run along the ridge, the others up to its end
             if index == 0 {
-                mesh.quad([from, to, end, start], color);
+                mesh.surface_polygon(&[from, to, end, start], color, surface);
             } else if index == last {
-                mesh.quad([from, to, start, end], color);
+                mesh.surface_polygon(&[from, to, start, end], color, surface);
             } else {
-                mesh.triangle(from, to, end, color);
+                mesh.surface_polygon(&[from, to, end], color, surface);
             }
         }
         if geometry::signed_area(&ring) < 0.0 {

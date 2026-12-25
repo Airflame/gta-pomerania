@@ -24,7 +24,7 @@ const float MATERIAL_TINT = 255.0;
 const float MATERIAL_ADDITIVE_TINT = 192.0;
 // half the gap between two material codes
 const float MATERIAL_TOLERANCE = 8.0;
-// `PLAIN_UV` in mesh.rs: no windows, not a ground layer
+// `PLAIN_UV` in patterns.rs: no windows, not a ground layer
 const vec2 PLAIN_UV = vec2(0.0, -1.0);
 
 void main() {

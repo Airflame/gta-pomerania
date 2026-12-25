@@ -7,7 +7,7 @@
 use super::masonry::{band, bay, brick_box, hipped_roof, Apse, Arch, Face};
 use super::parts::{buttress_step, cross, gable, turned, EAVES_DROP, ROOF_OVERHANG};
 use super::GOLD;
-use crate::render::{shade, to_3d, MeshBuilder};
+use crate::render::{shade, to_3d, MeshBuilder, Surface};
 use crate::scenery::shapes::{from_angle, upward_normal, Frame};
 use macroquad::math::Vec3;
 use std::f32::consts::TAU;
@@ -201,7 +201,7 @@ fn naves(mesh: &mut MeshBuilder, frame: &Frame) {
         let corner = |along: f32, across: f32, y: f32| to_3d(frame.point(along, across), y);
         let (start, end) = NAVES_ALONG;
         let slope = [corner(start, outer + overhang, AISLES_HEIGHT - EAVES_DROP), corner(end, outer + overhang, AISLES_HEIGHT - EAVES_DROP), corner(end, inner, AISLES_ROOF_TOP), corner(start, inner, AISLES_ROOF_TOP)];
-        mesh.quad(slope, shade(COPPER, upward_normal(slope[0], slope[1], slope[2])));
+        mesh.surface_polygon(&slope, shade(COPPER, upward_normal(slope[0], slope[1], slope[2])), Surface::SheetMetal);
         for (along, sign) in [(start, -1.0f32), (end, 1.0)] {
             let normal = to_3d(frame.axis * sign, 0.0);
             mesh.triangle(corner(along, outer, AISLES_HEIGHT), corner(along, inner, AISLES_HEIGHT), corner(along, inner, AISLES_ROOF_TOP), shade(BRICK, Vec3::new(normal.x, 0.0, normal.z)));

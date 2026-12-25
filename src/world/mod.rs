@@ -19,6 +19,7 @@ mod polyline;
 mod queries;
 pub mod railway;
 mod ribbons;
+mod road_details;
 mod road_graph;
 mod roads;
 mod skyline;
@@ -186,8 +187,9 @@ pub fn build(mut data: MapData, sea_triangles: &[[Vec2; 3]], renderer: &Renderer
     let mut names = StreetNames::default();
     let way_names = way_names(&data, &mut names);
     let junctions = lines::road_junctions(&data);
+    let crossings = road_details::crossing_nodes(&data);
     let all_ways: Vec<u32> = (0..data.ways.len() as u32).collect();
-    let context = LinesContext { data: &data, elevation: &elevation, density: &density, way_names: &way_names, junctions: &junctions };
+    let context = LinesContext { data: &data, elevation: &elevation, density: &density, way_names: &way_names, junctions: &junctions, crossings: &crossings };
     let (lines, _) = lines::linear_features(&context, &all_ways, keep);
     let LinesPart { chunks: _, mut barriers, surfaces, surface_segments, road_segments, map_lines, named, road_count } = lines;
     let labels = build_labels(named);
@@ -277,6 +279,7 @@ pub fn build(mut data: MapData, sea_triangles: &[[Vec2; 3]], renderer: &Renderer
         density,
         hints,
         junctions,
+        crossings,
         way_names,
         lifts,
         road_segments: road_segments.clone(),

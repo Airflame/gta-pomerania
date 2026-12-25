@@ -37,9 +37,9 @@ const MIN_FAR_PLANE: f32 = 3000.0;
 const WINGSPAN: f32 = 10.4;
 const VEHICLE_REACH_MARGIN: f32 = 1.0;
 const VEHICLE_MIDDLE_HEIGHT: f32 = 1.5;
-/// The depth range of the player's vehicle drawn over the scene: from this near to past twice
-/// the scene's near plane by this much.
-const OVERLAY_NEAR_PLANE: f32 = 0.3;
+/// The depth range of the player's vehicle drawn over the scene: from this near (the hood camera
+/// relies on it, see `VehicleKind::hood_eye`) to past twice the scene's near plane by this much.
+pub const OVERLAY_NEAR_PLANE: f32 = 0.2;
 const OVERLAY_FAR_MARGIN: f32 = 100.0;
 /// The depth range is split in two where the split is this many times the near plane at least,
 /// and this share of the fog's end at most.
@@ -59,6 +59,7 @@ impl Game {
     /// Draws the scene from `eye` looking at `target`.
     pub(super) fn draw_world(&mut self, eye: Vec3, target: Vec3, up: Vec3) {
         let player = self.player_index().filter(|_| self.on_foot.is_none());
+        let hood_vehicle = self.hood_vehicle();
         let indoors = self.location().is_some();
         let renderer = &mut self.renderer;
         renderer.set_time_of_day(self.time_of_day, self.calendar.declination());
@@ -93,7 +94,10 @@ impl Game {
         let mut near = (NEAR_PLANE_SHARE * free.min(MAX_FREE_SPACE)).max(MIN_NEAR_PLANE);
         // The player's vehicle may be closer than that: then it gets a pass of its own.
         let mut overlay = None;
-        if let Some(index) = player.filter(|_| near > MIN_NEAR_PLANE) {
+        if hood_vehicle.is_some() {
+            overlay = hood_vehicle;
+            near = MIN_NEAR_PLANE;
+        } else if let Some(index) = player.filter(|_| near > MIN_NEAR_PLANE) {
             let vehicle = &self.vehicles[index];
             let distance = eye.distance(Vec3::new(vehicle.position.x, vehicle.y + VEHICLE_MIDDLE_HEIGHT, vehicle.position.y));
             let reach = vehicle.kind.spec().length.max(WINGSPAN) * 0.5 + VEHICLE_REACH_MARGIN;
@@ -146,7 +150,8 @@ impl Game {
                 self.renderer.set_camera(eye, target, up, field_of_view, aspect, range_near, range_far);
             }
             self.renderer.begin_glow();
-            self.draw_glow(overlay);
+            // (from the bonnet, the headlight beams belong in the scene, whose walls hide them)
+            self.draw_glow(overlay.filter(|_| hood_vehicle.is_none()));
             // (the rain is all near: in the near part, over the lights)
             if last {
                 for particles in &precipitation {
@@ -166,8 +171,10 @@ impl Game {
             renderer.set_surface(SurfaceKind::Vehicle);
             self.draw_vehicle(vehicle);
             renderer.set_surface(SurfaceKind::World);
-            renderer.begin_glow();
-            self.draw_vehicle_glow(vehicle);
+            if hood_vehicle.is_none() {
+                renderer.begin_glow();
+                self.draw_vehicle_glow(vehicle);
+            }
             renderer.end();
         }
     }

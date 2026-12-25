@@ -6,7 +6,7 @@ use super::indoor::Ramp;
 use super::locations::Location;
 use super::map2d::Map2D;
 use super::ribbons::conformed_in_chunks;
-use super::roads::{RoadKind, Roads};
+use super::roads::{unpaved, RoadKind, Roads};
 use super::style::{area_style, ground_cover, AreaStyle, PARKING_COLOR, WATER_COLOR};
 use super::vegetation::{plant_area, shore_value};
 use crate::geometry::{self, Grid, IndexedPolygon};
@@ -278,14 +278,14 @@ fn area_feature(part: &mut AreasPart, area: &Area, sub_layer_lift: f32, site: &S
             .collect();
         // lakes and rivers go to the water pass
         let water = color == WATER_COLOR;
+        let cover = ground_cover(&area.tags);
         let material = if color == WATER_COLOR {
             MATERIAL_WATER
-        } else if color == PARKING_COLOR {
+        } else if color == PARKING_COLOR && !cover.is_some_and(unpaved) {
             MATERIAL_WET
         } else {
             MATERIAL_TINT
         };
-        let cover = ground_cover(&area.tags);
         let uv_at = |point: Vec2| match cover {
             Some(GroundCover::Sand) => GroundCover::Sand.uv(direction, shore_value(point)),
             Some(cover) => cover.uv(direction, 0.0),

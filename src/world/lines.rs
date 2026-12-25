@@ -5,18 +5,19 @@
 use super::chunks::{Chunks, Keep};
 use super::elevation::{Elevation, Profile, RAISED_OFFSET};
 use super::map2d::{label_rank, MapLine};
+use super::road_details::{manholes, zebra_crossings};
 use super::ribbons::{dashed, line_lights, ribbon, Cuts, DashPattern};
-use super::roads::{hidden_tunnel, oneway, rail_style, road_style, waterway_half_width, RailStyle, RoadKind, RoadSegment, RoadStyle};
+use super::roads::{hidden_tunnel, oneway, rail_style, road_style, unpaved, waterway_half_width, RailStyle, RoadKind, RoadSegment, RoadStyle};
 use super::street_lamps::street_lamps;
 use super::structures::{self, Barrier, Deck};
 use super::style::WATER_COLOR;
 use crate::geometry;
 use crate::osm::{MapData, Tags, Way};
 use crate::parallel;
-use crate::render::{MATERIAL_GLOW, MATERIAL_TINT, MATERIAL_WATER, MATERIAL_WET};
+use crate::render::{GroundCover, MATERIAL_GLOW, MATERIAL_TINT, MATERIAL_WATER, MATERIAL_WET};
 use crate::scenery::mielno;
 use macroquad::math::Vec2;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Number of buildings per cell of the map: streets in built-up areas get pavements.
 pub(super) struct Density(HashMap<(i32, i32), u32>);
@@ -143,6 +144,8 @@ pub(super) struct LinesContext<'a> {
     pub(super) way_names: &'a [Option<u32>],
     /// the roads meeting at each junction (see `road_junctions`)
     pub(super) junctions: &'a HashMap<u64, Vec<u32>>,
+    /// the nodes where footways cross roads (see `road_details::crossing_nodes`)
+    pub(super) crossings: &'a HashSet<u64>,
 }
 
 /// Priority at a junction: a road's markings stop on roads of the same or a higher class.
@@ -186,7 +189,7 @@ pub(super) fn road_junctions(data: &MapData) -> HashMap<u64, Vec<u32>> {
 /// The asphalt of the other roads at the junctions of road `way_index` that its markings must
 /// not cross: those of priority `min_priority` or higher, within reach of the markings near each
 /// junction.
-fn junction_cuts(data: &MapData, junctions: &HashMap<u64, Vec<u32>>, way_index: usize, min_priority: u8) -> Cuts {
+pub(super) fn junction_cuts(data: &MapData, junctions: &HashMap<u64, Vec<u32>>, way_index: usize, min_priority: u8) -> Cuts {
     /// Stretches of the other roads this close to the junction count.
     const REACH: f32 = 30.0;
     let way = &data.ways[way_index];
@@ -267,7 +270,7 @@ pub(super) fn has_pavement(kind: RoadKind, density: &Density, middle: Vec2) -> b
 fn road_feature(part: &mut LinesPart, context: &LinesContext, way_index: usize, line: Option<usize>, profile: &Profile, style: RoadStyle) {
     let way = &context.data.ways[way_index];
     let tags = &way.tags;
-    let RoadStyle { half_width, color, lift, kind } = style;
+    let RoadStyle { half_width, color, lift, kind, cover } = style;
     if hidden_tunnel(tags, kind) {
         return;
     }
@@ -280,13 +283,13 @@ fn road_feature(part: &mut LinesPart, context: &LinesContext, way_index: usize, 
         RoadKind::Foot if resort => RESORT_FOOTPATH_COLOR,
         _ => color,
     };
-    let material = if kind.drivable() { MATERIAL_WET } else { MATERIAL_TINT };
-    ribbon(&mut part.chunks, points, profile, half_width, lift, color, true, material);
+    let material = if kind.drivable() && !unpaved(cover) { MATERIAL_WET } else { MATERIAL_TINT };
+    ribbon(&mut part.chunks, points, profile, half_width, lift, color, true, material, Some(cover));
     let pavement = has_pavement(kind, context.density, middle);
     if pavement {
         // pavement on both sides, with a kerb line
-        ribbon(&mut part.chunks, points, profile, half_width + PAVEMENT_WIDTH, PAVEMENT_LIFT, PAVEMENT_COLOR, false, MATERIAL_TINT);
-        ribbon(&mut part.chunks, points, profile, half_width + KERB_WIDTH, KERB_LIFT, KERB_COLOR, false, MATERIAL_TINT);
+        ribbon(&mut part.chunks, points, profile, half_width + PAVEMENT_WIDTH, PAVEMENT_LIFT, PAVEMENT_COLOR, false, MATERIAL_TINT, Some(GroundCover::Slabs));
+        ribbon(&mut part.chunks, points, profile, half_width + KERB_WIDTH, KERB_LIFT, KERB_COLOR, false, MATERIAL_TINT, Some(GroundCover::Kerb));
     }
     let neon = if resort { RESORT_TRIM_COLOR } else { NEON_TRIM_COLOR };
     if let Some(line) = line {
@@ -310,8 +313,15 @@ fn road_feature(part: &mut LinesPart, context: &LinesContext, way_index: usize, 
     }
     // markings stop at junctions: centre lines on roads of the same or a higher class, edge
     // lines at any side road (each on the other's asphalt would z-fight with its markings)
-    if matches!(kind, RoadKind::Major | RoadKind::Minor) && !oneway(tags) && half_width >= MIN_CENTRE_LINE_HALF_WIDTH {
-        let cuts = junction_cuts(context.data, context.junctions, way_index, junction_priority(kind));
+    let marked = matches!(kind, RoadKind::Major | RoadKind::Minor) && !unpaved(cover);
+    let crossings = if marked { zebra_crossings(&mut part.chunks, context, way_index, profile, half_width, lift + MARKING_LIFT) } else { Vec::new() };
+    if pavement && !unpaved(cover) {
+        manholes(&mut part.chunks, context, way_index, profile, half_width, lift + MARKING_LIFT * 0.5);
+    }
+    if marked && !oneway(tags) && half_width >= MIN_CENTRE_LINE_HALF_WIDTH {
+        let mut cuts = junction_cuts(context.data, context.junctions, way_index, junction_priority(kind));
+        // nor across the zebra crossings
+        crossings.iter().for_each(|&(start, end)| cuts.add(start, end, 0.0));
         let centre_line = DashPattern { offset: 0.0, lift: lift + MARKING_LIFT, dash: CENTRE_LINE_DASH, gap: CENTRE_LINE_GAP, color: CENTRE_LINE_COLOR, material: MATERIAL_GLOW };
         dashed(&mut part.chunks, points, profile, centre_line, &cuts);
     }
@@ -349,7 +359,7 @@ const RAILWAY_MAP_COLOR: [u8; 3] = [150, 128, 190];
 fn railway_feature(part: &mut LinesPart, context: &LinesContext, way: &Way, line: Option<usize>, profile: &Profile, style: RailStyle) {
     let RailStyle { gauge, has_rails } = style;
     let bed_half_width = gauge * 0.5 + TRACK_BED_MARGIN;
-    ribbon(&mut part.chunks, &way.points, profile, bed_half_width, TRACK_BED_LIFT, TRACK_BED_COLOR, false, MATERIAL_TINT);
+    ribbon(&mut part.chunks, &way.points, profile, bed_half_width, TRACK_BED_LIFT, TRACK_BED_COLOR, false, MATERIAL_TINT, Some(GroundCover::Gravel));
     if let Some(line) = line {
         structures::structures(&mut part.chunks, context.elevation, line, &way.points, Deck { half_width: bed_half_width, surface_lift: TRACK_BED_LIFT, trim: None }, &mut part.barriers);
         part.add_surface(&way.points, profile, bed_half_width);
@@ -357,7 +367,7 @@ fn railway_feature(part: &mut LinesPart, context: &LinesContext, way: &Way, line
     if has_rails {
         for side in [-1.0f32, 1.0] {
             let rail = geometry::offset_polyline(&way.points, side * gauge * 0.5);
-            ribbon(&mut part.chunks, &rail, profile, RAIL_HALF_WIDTH, RAIL_LIFT, RAIL_COLOR, false, MATERIAL_TINT);
+            ribbon(&mut part.chunks, &rail, profile, RAIL_HALF_WIDTH, RAIL_LIFT, RAIL_COLOR, false, MATERIAL_TINT, None);
         }
     }
     part.map_lines.extend(way.points.windows(2).map(|segment| MapLine { start: segment[0], end: segment[1], width: RAILWAY_MAP_WIDTH, color: RAILWAY_MAP_COLOR }));
@@ -386,7 +396,7 @@ fn linear_feature(part: &mut LinesPart, context: &LinesContext, way_index: usize
         let Some(style) = rail_style(tags) else { return };
         railway_feature(part, context, way, line, profile, style);
     } else if let Some(half_width) = waterway_half_width(tags) {
-        ribbon(&mut part.chunks, &way.points, profile, half_width, WATERWAY_LIFT, WATER_COLOR, true, MATERIAL_WATER);
+        ribbon(&mut part.chunks, &way.points, profile, half_width, WATERWAY_LIFT, WATER_COLOR, true, MATERIAL_WATER, None);
         let map_width = (half_width * 2.0).max(WATERWAY_MIN_MAP_WIDTH);
         part.map_lines.extend(way.points.windows(2).map(|segment| MapLine { start: segment[0], end: segment[1], width: map_width, color: WATERWAY_MAP_COLOR }));
     }

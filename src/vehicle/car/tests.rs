@@ -1,8 +1,9 @@
 use super::*;
+use crate::game::OVERLAY_NEAR_PLANE;
 use crate::vehicle::tests::{empty_world, parked, FRAME};
 use crate::vehicle::Vehicle;
 use crate::world::{Edge, World};
-use macroquad::math::Vec2;
+use macroquad::math::{Vec2, Vec3};
 use std::f32::consts::PI;
 
 const FULL_THROTTLE: DriveInput = DriveInput { throttle: 1.0, brake: 0.0, steering: 0.0, handbrake: false };
@@ -355,4 +356,46 @@ fn at_a_junction_traffic_never_turns_back_and_mostly_goes_straight_on() {
     assert_eq!(chosen[0], 0, "a car turned back at a junction");
     assert!(chosen[3] > 0, "nobody takes the side road");
     assert!(chosen[2] > chosen[3], "straight on {} times, the side road {} times", chosen[2], chosen[3]);
+}
+
+/// How far along a ray from `origin` (in units of `direction`) it meets a triangle.
+fn ray_hit(origin: Vec3, direction: Vec3, [first, second, third]: [Vec3; 3]) -> Option<f32> {
+    let (side, other_side) = (second - first, third - first);
+    let across = direction.cross(other_side);
+    let determinant = side.dot(across);
+    if determinant.abs() < 1e-7 {
+        return None;
+    }
+    let from_first = origin - first;
+    let u = from_first.dot(across) / determinant;
+    let turned = from_first.cross(side);
+    let v = direction.dot(turned) / determinant;
+    let distance = other_side.dot(turned) / determinant;
+    (u >= 0.0 && v >= 0.0 && u + v <= 1.0 && distance > 0.0).then_some(distance)
+}
+
+/// Whichever way it is turned, the hood camera's near plane must not
+/// cut into the body, or one would see inside.
+#[test]
+fn hood_camera_never_looks_into_the_body() {
+    /// Half the view's height and width at a distance of 1 (62 degrees high, 16:9).
+    const HALF_VIEW: (f32, f32) = (0.6, 1.07);
+    const TURNS: usize = 24;
+    const STEPS: i32 = 8;
+    for kind in CARS {
+        let mesh = models::model_mesh(kind);
+        let corner = |index: u32| Vec3::from(mesh.vertices[index as usize].position);
+        for turn in 0..TURNS {
+            let yaw = turn as f32 / TURNS as f32 * 2.0 * PI;
+            let (ahead, right) = (Vec3::new(yaw.cos(), 0.0, yaw.sin()), Vec3::new(-yaw.sin(), 0.0, yaw.cos()));
+            for row in -STEPS..=STEPS {
+                for column in -STEPS..=STEPS {
+                    let up = Vec3::Y * (HALF_VIEW.0 * row as f32 / STEPS as f32);
+                    let direction = ahead + up + right * (HALF_VIEW.1 * column as f32 / STEPS as f32);
+                    let nearest = mesh.indices.chunks(3).filter_map(|triangle| ray_hit(kind.hood_eye(), direction, [corner(triangle[0]), corner(triangle[1]), corner(triangle[2])])).fold(f32::MAX, f32::min);
+                    assert!(nearest > OVERLAY_NEAR_PLANE, "{kind:?} is cut {nearest} m from the eye, turned {} degrees", yaw.to_degrees());
+                }
+            }
+        }
+    }
 }

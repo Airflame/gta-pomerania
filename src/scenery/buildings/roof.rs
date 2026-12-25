@@ -5,7 +5,7 @@ use super::details::EAVES_BELOW_TOP;
 use super::style::{BuildingStyle, RoofShape, BRICK};
 use super::Footprint;
 use crate::geometry;
-use crate::render::{shade, to_3d, Facade, Light, MeshBuilder, MATERIAL_ADDITIVE};
+use crate::render::{shade, to_3d, Facade, Light, MeshBuilder, Surface, MATERIAL_ADDITIVE};
 use crate::scenery::shapes::upward_normal;
 use crate::world::{perp, pick, scale_color};
 use macroquad::math::{Vec2, Vec3};
@@ -70,8 +70,14 @@ fn flat_roof(mesh: &mut MeshBuilder, glow: &mut MeshBuilder, footprint: &Footpri
     let height = style.height;
     let across = perp(bounding.long_axis);
     let roof_color = shade(style.roof, Vec3::Y);
+    // the strips of felt run across the building
+    let felt_uv = |point: Vec2| Surface::Felt.uv((point - bounding.center).dot(bounding.long_axis), (point - bounding.center).dot(across));
     for triangle in triangles {
-        mesh.triangle(to_3d(triangle[0], height), to_3d(triangle[1], height), to_3d(triangle[2], height), roof_color);
+        let first = mesh.next_index();
+        for &corner in triangle {
+            mesh.vertex(to_3d(corner, height), roof_color, true, felt_uv(corner));
+        }
+        mesh.indices.extend_from_slice(&[first, first + 1, first + 2]);
     }
     // rooftop clutter: machine rooms, AC units, aerials
     if area <= MIN_CLUTTER_AREA || matches!(style.facade, Facade::House | Facade::Timber | Facade::Gothic) {
@@ -125,26 +131,29 @@ fn pitched_roof(mesh: &mut MeshBuilder, footprint: &Footprint, style: &BuildingS
         let ridge_half_length = (half_length - half_width).max(0.0);
         (to_3d(centre - axis * ridge_half_length, ridge_height), to_3d(centre + axis * ridge_half_length, ridge_height))
     };
-    let roof_face = |mesh: &mut MeshBuilder, corners: [Vec3; 4]| {
-        mesh.quad(corners, shade(style.roof, upward_normal(corners[0], corners[1], corners[3])));
-    };
-    let roof_triangle = |mesh: &mut MeshBuilder, first: Vec3, second: Vec3, third: Vec3| {
-        mesh.triangle(first, second, third, shade(style.roof, upward_normal(first, second, third)));
+    // a face of the roof, its first edge along the eaves
+    let roof_face = |mesh: &mut MeshBuilder, corners: &[Vec3]| {
+        mesh.surface_polygon(corners, shade(style.roof, upward_normal(corners[0], corners[1], corners[corners.len() - 1])), Surface::Tiles);
     };
     let eaves = height - EAVES_BELOW_TOP;
-    roof_face(mesh, [to_3d(eaves_corner(-1.0, 1.0), eaves), to_3d(eaves_corner(1.0, 1.0), eaves), ridge_end, ridge_start]);
-    roof_face(mesh, [to_3d(eaves_corner(-1.0, -1.0), eaves), to_3d(eaves_corner(1.0, -1.0), eaves), ridge_end, ridge_start]);
+    roof_face(mesh, &[to_3d(eaves_corner(-1.0, 1.0), eaves), to_3d(eaves_corner(1.0, 1.0), eaves), ridge_end, ridge_start]);
+    roof_face(mesh, &[to_3d(eaves_corner(-1.0, -1.0), eaves), to_3d(eaves_corner(1.0, -1.0), eaves), ridge_end, ridge_start]);
     if gabled {
         for end in [-1.0f32, 1.0] {
             let gable_centre = centre + axis * (end * half_length);
             let (left, right) = (gable_centre + across * half_width, gable_centre - across * half_width);
             let peak = to_3d(gable_centre, ridge_height - GABLE_BELOW_RIDGE);
             let outwards = axis * end;
-            mesh.triangle(to_3d(left, height), to_3d(right, height), peak, shade(style.wall, Vec3::new(outwards.x, 0.0, outwards.y)));
+            // (the wall's pattern goes on up the gable)
+            let (first, color) = (mesh.next_index(), shade(style.wall, Vec3::new(outwards.x, 0.0, outwards.y)));
+            for (corner, along) in [(to_3d(left, height), 0.0), (to_3d(right, height), half_width * 2.0), (peak, half_width)] {
+                mesh.vertex(corner, color, true, [style.facade.blind_uv_offset() + along, corner.y]);
+            }
+            mesh.indices.extend_from_slice(&[first, first + 1, first + 2]);
         }
     } else {
-        roof_triangle(mesh, to_3d(eaves_corner(-1.0, -1.0), eaves), to_3d(eaves_corner(-1.0, 1.0), eaves), ridge_start);
-        roof_triangle(mesh, to_3d(eaves_corner(1.0, -1.0), eaves), to_3d(eaves_corner(1.0, 1.0), eaves), ridge_end);
+        roof_face(mesh, &[to_3d(eaves_corner(-1.0, -1.0), eaves), to_3d(eaves_corner(-1.0, 1.0), eaves), ridge_start]);
+        roof_face(mesh, &[to_3d(eaves_corner(1.0, -1.0), eaves), to_3d(eaves_corner(1.0, 1.0), eaves), ridge_end]);
     }
     // the ceiling under the roof
     let ceiling_color = shade(style.roof, -Vec3::Y);

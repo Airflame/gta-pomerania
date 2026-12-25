@@ -5,7 +5,7 @@
 use super::{prism_sides, Spread};
 use crate::geometry;
 use crate::osm::Tags;
-use crate::render::{shade, to_3d, Crown, MeshBuilder, PLAIN_UV};
+use crate::render::{shade, to_3d, Crown, MeshBuilder, Surface, PLAIN_UV};
 use crate::world::style::pick;
 use macroquad::math::{Vec2, Vec3};
 use std::f32::consts::TAU;
@@ -180,13 +180,17 @@ pub fn fruit_tree(mesh: &mut MeshBuilder, point: Vec2, seed: f32) {
 
 /// A trunk: a triangular prism `height` tall, turned by `turn` (radians).
 fn trunk(mesh: &mut MeshBuilder, point: Vec2, radius: f32, height: f32, color: [u8; 3], turn: f32) {
+    /// A side of a triangle is this many times as long as the radius of the circle round it.
+    const SIDE_PER_RADIUS: f32 = 1.732;
     let first = mesh.next_index();
     for side in 0..3 {
         let angle = side as f32 / 3.0 * TAU + turn;
         let offset = Vec2::new(angle.cos(), angle.sin()) * radius;
         let color = shade(color, Vec3::new(offset.x, 0.0, offset.y));
-        mesh.vertex(to_3d(point + offset, 0.0), color, true, PLAIN_UV);
-        mesh.vertex(to_3d(point + offset, height), color, true, PLAIN_UV);
+        // (the third side runs back over the pattern of the other two)
+        let along = side as f32 * radius * SIDE_PER_RADIUS;
+        mesh.vertex(to_3d(point + offset, 0.0), color, true, Surface::Bark.uv(along, 0.0));
+        mesh.vertex(to_3d(point + offset, height), color, true, Surface::Bark.uv(along, height));
     }
     prism_sides(mesh, first);
 }

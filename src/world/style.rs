@@ -1,5 +1,6 @@
 //! Colours and styles of the map features, and tag parsing helpers.
 
+use super::roads::surface_cover;
 use crate::osm::Tags;
 use crate::render::GroundCover;
 use crate::water::LAKE_SURFACE_LIFT;
@@ -158,8 +159,14 @@ pub(super) fn area_style(tags: &Tags) -> Option<AreaStyle> {
 /// The tags are looked at in the order of `area_style`.
 pub(super) fn ground_cover(tags: &Tags) -> Option<GroundCover> {
     let tag = |key: &str| tags.get(key).map(|value| value.as_str());
-    if tag("natural") == Some("water") || tag("highway").is_some() || tag("amenity") == Some("parking") {
+    if tag("natural") == Some("water") || matches!(tag("landuse"), Some("reservoir" | "basin")) || tag("waterway") == Some("riverbank") {
         return None;
+    }
+    if tag("highway").is_some() {
+        return Some(surface_cover(tags).unwrap_or(GroundCover::Setts));
+    }
+    if tag("amenity") == Some("parking") {
+        return Some(surface_cover(tags).unwrap_or(GroundCover::Asphalt));
     }
     if let Some(leisure) = tag("leisure") {
         return matches!(leisure, "park" | "garden" | "pitch").then_some(GroundCover::Lawn);
@@ -183,6 +190,10 @@ pub(super) fn ground_cover(tags: &Tags) -> Option<GroundCover> {
         "grass" | "village_green" | "recreation_ground" | "orchard" | "vineyard" | "plant_nursery" | "cemetery" => Some(GroundCover::Lawn),
         "allotments" => Some(GroundCover::Allotments),
         "flowerbed" => Some(GroundCover::Flowerbed),
+        "residential" => Some(GroundCover::Yard),
+        "commercial" | "retail" => Some(GroundCover::ConcretePlates),
+        "industrial" | "garages" | "railway" | "depot" => Some(GroundCover::Gravel),
+        "farmyard" | "construction" | "brownfield" | "landfill" => Some(GroundCover::Earth),
         _ => None,
     }
 }
@@ -198,7 +209,10 @@ mod tests {
         assert_eq!(ground_cover(&tags(&[("natural", "wood"), ("landuse", "forest")])), Some(GroundCover::ForestFloor));
         assert_eq!(ground_cover(&tags(&[("natural", "wetland"), ("wetland", "wet_meadow")])), Some(GroundCover::Meadow));
         assert_eq!(ground_cover(&tags(&[("natural", "water"), ("landuse", "reservoir")])), None);
-        assert_eq!(ground_cover(&tags(&[("landuse", "residential")])), None);
+        assert_eq!(ground_cover(&tags(&[("landuse", "residential")])), Some(GroundCover::Yard));
+        assert_eq!(ground_cover(&tags(&[("landuse", "military")])), None);
+        assert_eq!(ground_cover(&tags(&[("amenity", "parking"), ("surface", "gravel")])), Some(GroundCover::Gravel));
+        assert_eq!(ground_cover(&tags(&[("amenity", "parking")])), Some(GroundCover::Asphalt));
     }
 
     #[test]

@@ -2,6 +2,7 @@
 //! `MeshBuilder` with its shape primitives.
 
 use super::lights::Light;
+use super::patterns::{leaf_uv, Crown, Surface, PLAIN_UV};
 use crate::terrain;
 use macroquad::prelude::{Mat4, Vec2, Vec3};
 use std::f32::consts::{PI, TAU};
@@ -17,62 +18,6 @@ pub struct MeshVertex {
     pub uv: [f32; 2],
 }
 
-/// uv of geometry without a facade pattern.
-pub const PLAIN_UV: [f32; 2] = [0.0, -1.0];
-
-/// What covers a ground layer: the shader draws a pattern of its own on each (see `nature.glsl`,
-/// keep the codes in sync with `COVER_*` there).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum GroundCover {
-    /// a crop of its own per field, in rows
-    Farmland = 0,
-    /// mowing stripes
-    Lawn = 1,
-    /// tall grass in tussocks, dry patches and drifts of wildflowers
-    Meadow = 2,
-    /// moss, leaf litter and ferns
-    ForestFloor = 3,
-    /// rippled sand, wet near the water
-    Sand = 4,
-    /// sedge and reeds with pools of open water
-    Wetland = 5,
-    /// heather, purple in late summer
-    Heath = 6,
-    /// bushes and rough grass
-    Scrub = 7,
-    /// garden plots: vegetable beds, lawns and paths
-    Allotments = 8,
-    /// flowers
-    Flowerbed = 9,
-}
-
-/// Ground covers are coded in uv.y from here down, one unit each...
-const GROUND_COVER_UV_START: f32 = -2.0;
-/// ...a cover's own value (0..1, see `GroundCover::uv`) in this span of the unit, this far in
-/// from its ends, so that it never spills into the next cover's code.
-const GROUND_COVER_VALUE_MARGIN: f32 = 0.1;
-const GROUND_COVER_VALUE_SPAN: f32 = 0.8;
-
-/// Ground patterns run in one of this many directions over 0..π, each the middle of its step, so
-/// that the shader can tell the step's number exactly (keep in sync with `nature.glsl`).
-const PATTERN_DIRECTIONS: f32 = 256.0;
-
-impl GroundCover {
-    /// The direction (radians, 0..π) of the pattern of an area with random `share` (0..1).
-    pub fn direction(share: f32) -> f32 {
-        let step = (share * PATTERN_DIRECTIONS).floor().clamp(0.0, PATTERN_DIRECTIONS - 1.0);
-        (step + 0.5) / PATTERN_DIRECTIONS * std::f32::consts::PI
-    }
-
-    /// The uv of a ground layer with this cover. `direction` (from `direction`) turns its pattern
-    /// (crop rows, mowing stripes, plots) and makes each area a little different; `value`
-    /// (0..1) is the cover's own, varying over the layer: on sand, how far the water is (see
-    /// `planting::SHORE_REACH`).
-    pub fn uv(self, direction: f32, value: f32) -> [f32; 2] {
-        [direction, GROUND_COVER_UV_START - self as i32 as f32 - GROUND_COVER_VALUE_MARGIN - GROUND_COVER_VALUE_SPAN * value.clamp(0.0, 1.0)]
-    }
-}
-
 /// Light direction used for baked shading. The scene shader divides this back out and relights
 /// faces by the time of day (keep in sync with `BAKED_LIGHT` in `scene.frag`).
 pub const BAKED_LIGHT_DIRECTION: Vec3 = Vec3::new(-0.78, 0.52, -0.34);
@@ -80,54 +25,6 @@ pub const BAKED_LIGHT_DIRECTION: Vec3 = Vec3::new(-0.78, 0.52, -0.34);
 pub const BAKED_AMBIENT: f32 = 0.52;
 /// Extra brightness of a face turned fully towards the baked light (keep in sync with `scene.frag`).
 pub const BAKED_DIFFUSE: f32 = 0.55;
-
-/// Facade styles: the facade uv.x is `style * FACADE_STYLE_STRIDE + distance along the facade`.
-/// Adding `FACADE_SHOP_STYLES` to the style marks a street-facing facade with shop-front neon.
-pub const FACADE_STYLE_STRIDE: f32 = 4000.0;
-pub const FACADE_SHOP_STYLES: f32 = 10.0;
-/// From this far along a style's stretch of uv.x on, its walls have no windows (keep in sync with
-/// `scene.frag`).
-const FACADE_BLIND_START: f32 = 2000.0;
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Facade {
-    House = 0,
-    Tenement = 1,
-    Prefab = 2,
-    Glass = 3,
-    Industrial = 4,
-    Gothic = 5,
-    Brick = 6,
-    Storefront = 7,
-    Timber = 8,
-    Modernist = 9,
-}
-
-impl Facade {
-    /// Width of a window cell (must match the shader).
-    pub fn window_cell_width(self) -> f32 {
-        match self {
-            Facade::House => 3.6,
-            Facade::Tenement | Facade::Timber => 2.8,
-            Facade::Prefab | Facade::Brick => 3.0,
-            Facade::Glass => 1.6,
-            Facade::Industrial => 6.0,
-            Facade::Gothic => 4.2,
-            Facade::Storefront => 3.3,
-            Facade::Modernist => 1.8,
-        }
-    }
-
-    /// The uv.x offset that selects this style (with shop-front neon if `shop`).
-    pub fn uv_offset(self, shop: bool) -> f32 {
-        (self as i32 as f32 + if shop { FACADE_SHOP_STYLES } else { 0.0 }) * FACADE_STYLE_STRIDE
-    }
-
-    /// The uv.x offset that selects this style's wall without its windows.
-    pub fn blind_uv_offset(self) -> f32 {
-        self.uv_offset(false) + FACADE_BLIND_START
-    }
-}
 
 // Material codes, stored in the vertex colour alpha.
 /// plain, lit by the baked light and graded
@@ -155,29 +52,6 @@ pub const MATERIAL_LEAF: u8 = 160;
 pub const MATERIAL_INDOOR: u8 = 224;
 /// additive light indoors: on day and night
 pub const MATERIAL_ADDITIVE_INDOOR: u8 = 208;
-
-/// Kinds of tree crown, for the colours of the seasons.
-#[derive(Clone, Copy)]
-pub enum Crown {
-    /// turns gold, orange, red or rust in autumn and is bare in winter; some blossom in spring
-    Broadleaf = 0,
-    /// birches and poplars: turn gold
-    Birch = 1,
-    /// evergreen
-    Conifer = 2,
-    Palm = 3,
-    /// reeds and tall grass: green in summer, straw in autumn and winter, like the meadows
-    Grass = 4,
-}
-
-/// Largest fraction a seed may have in `leaf_uv`, so that it stays below the next kind.
-const MAX_SEED_FRACTION: f32 = 0.999;
-
-/// uv of a tree crown's vertices: its kind and a random number of its own (0..1), which spreads
-/// out when each tree turns and drops its leaves and picks its autumn colour.
-pub fn leaf_uv(kind: Crown, seed: f32) -> [f32; 2] {
-    [kind as i32 as f32 + seed.rem_euclid(1.0).min(MAX_SEED_FRACTION), -1.0]
-}
 
 /// A colour with the face shading of the baked light for a face with this normal.
 pub fn shade(color: [u8; 3], normal: Vec3) -> [u8; 3] {
@@ -392,6 +266,21 @@ impl MeshBuilder {
         }
     }
 
+    /// A flat polygon (its corners in order; fanned out from the first) with the pattern of
+    /// `surface`, which runs along its first edge and up from it. `color` as shaded.
+    pub fn surface_polygon(&mut self, corners: &[Vec3], color: [u8; 3], surface: Surface) {
+        let along = (corners[1] - corners[0]).normalize_or_zero();
+        let first = self.next_index();
+        for &corner in corners {
+            let offset = corner - corners[0];
+            let distance = offset.dot(along);
+            self.vertex(corner, color, true, surface.uv(distance, (offset - along * distance).length()));
+        }
+        for corner in 1..corners.len() as u32 - 1 {
+            self.indices.extend_from_slice(&[first, first + corner, first + corner + 1]);
+        }
+    }
+
     /// Appends another mesh as it is (already placed).
     pub fn extend(&mut self, other: &MeshBuilder) {
         let first = self.next_index();
@@ -556,6 +445,17 @@ mod tests {
             mesh.triangle(Vec3::new(5.0, 1.0, 5.0), Vec3::new(6.0, 1.0, 5.0), Vec3::new(5.0, 2.0, 6.0), [9, 9, 9]);
             assert_eq!((mesh.min, mesh.max), (Vec3::new(5.0, 1.0, 5.0), Vec3::new(6.0, 2.0, 6.0)));
         }
+    }
+
+    #[test]
+    fn surface_patterns_run_along_the_first_edge() {
+        let mut mesh = MeshBuilder::new();
+        // a roof slope 10 m long, rising 3 m over 4 m
+        let corners = [Vec3::ZERO, Vec3::new(10.0, 0.0, 0.0), Vec3::new(10.0, 3.0, 4.0), Vec3::new(0.0, 3.0, 4.0)];
+        mesh.surface_polygon(&corners, [9, 9, 9], Surface::Tiles);
+        let uvs: Vec<[f32; 2]> = mesh.vertices.iter().map(|vertex| vertex.uv).collect();
+        assert_eq!(uvs, vec![[0.0, 1500.0], [10.0, 1500.0], [10.0, 1505.0], [0.0, 1505.0]]);
+        assert_eq!(mesh.indices, vec![0, 1, 2, 0, 2, 3]);
     }
 
     #[test]

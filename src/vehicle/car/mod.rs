@@ -4,6 +4,7 @@
 //! - `driving`: arcade driving physics
 //! - `lights`: the headlights and the underglow lighting the scene near the camera
 //! - `models`: meshes (bodies, headlight beams, underglow)
+//! - `parts`: what the bodies share: wheels, lamps, mirrors, number plates, the seams of the doors
 //! - `traffic`: AI traffic following the road graph
 //! - `wading`: driving into the water, and drowning the engine
 //! - `tests`: driving and traffic on a small world without the GPU (`World::for_tests`)
@@ -11,6 +12,7 @@
 mod driving;
 mod lights;
 mod models;
+mod parts;
 #[cfg(test)]
 mod tests;
 mod traffic;

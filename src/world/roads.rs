@@ -4,6 +4,7 @@ use super::railway::underpass::UNDERPASS_TAG;
 use super::style::parse_number;
 use crate::geometry::{self, Grid};
 use crate::osm::Tags;
+use crate::render::GroundCover;
 use macroquad::math::Vec2;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -58,6 +59,8 @@ pub struct RoadStyle {
     /// height of the surface above the ground, m
     pub lift: f32,
     pub kind: RoadKind,
+    /// what it is paved with
+    pub cover: GroundCover,
 }
 
 const ASPHALT: [u8; 3] = [50, 48, 60];
@@ -72,7 +75,8 @@ const MIN_LANE_TAGGED_SHARE: f32 = 0.7;
 /// Every class has a height of its own, so that where roads meet the higher class lies on top
 /// rather than z-fighting: major 0.40 (markings 0.44), minor 0.35 (markings 0.39, under major
 /// asphalt), living 0.34, kerb 0.33, service 0.32, pavement 0.31, plazas (`area_style`)
-/// 0.30-0.31 over the pedestrian ways across them at 0.29, track 0.28, cycle 0.26, foot 0.24.
+/// 0.30-0.31 over the pedestrian ways across them at 0.29, track 0.28, cycle 0.26, foot 0.24;
+/// and up to 8 mm more by what they are paved with (`cover_lift`).
 pub fn road_style(tags: &Tags) -> Option<RoadStyle> {
     let highway = tags.get("highway")?.as_str();
     if matches!(tags.get("area").map(|value| value.as_str()), Some("yes")) {
@@ -98,7 +102,64 @@ pub fn road_style(tags: &Tags) -> Option<RoadStyle> {
         (RoadKind::Major, Some(lanes)) => (lanes * LANE_WIDTH + LANE_EDGES_WIDTH).max(width * MIN_LANE_TAGGED_SHARE),
         _ => width,
     };
-    Some(RoadStyle { half_width: width * 0.5, color, lift, kind })
+    let cover = surface_cover(tags).unwrap_or(match (kind, highway) {
+        (RoadKind::Track, _) | (_, "path" | "bridleway") => GroundCover::Earth,
+        (RoadKind::Pedestrian, _) => GroundCover::Setts,
+        (RoadKind::Foot, _) => GroundCover::Slabs,
+        _ => GroundCover::Asphalt,
+    });
+    Some(RoadStyle { half_width: width * 0.5, color: paved_color(kind, cover).unwrap_or(color), lift: lift + cover_lift(cover), kind, cover })
+}
+
+/// What a road or a car park is paved with, from its `surface` tag; None without one that tells.
+pub fn surface_cover(tags: &Tags) -> Option<GroundCover> {
+    Some(match tags.get("surface")?.as_str() {
+        "asphalt" | "chipseal" => GroundCover::Asphalt,
+        "paving_stones" | "bricks" | "grass_paver" | "concrete:slabs" | "concrete:blocks" | "granite_slabs" | "granite slabs" => GroundCover::Slabs,
+        "sett" | "sett:plates" | "cobblestone" | "cobblestone:flattened" | "unhewn_cobblestone" | "stone" => GroundCover::Setts,
+        "concrete" | "concrete:plates" | "concrete:lanes" => GroundCover::ConcretePlates,
+        "gravel" | "fine_gravel" | "compacted" | "unpaved" | "pebblestone" => GroundCover::Gravel,
+        "ground" | "dirt" | "earth" | "mud" | "grass" | "sand" | "wood" | "woodchips" => GroundCover::Earth,
+        _ => return None,
+    })
+}
+
+/// The colour of a road paved with something else than is usual for its kind; None: the kind's.
+fn paved_color(kind: RoadKind, cover: GroundCover) -> Option<[u8; 3]> {
+    match (kind, cover) {
+        // (tracks have the colour of earth, cycleways are red whatever they are paved with)
+        (RoadKind::Cycle, _) | (RoadKind::Track, GroundCover::Earth) => None,
+        (_, GroundCover::Earth) => Some([138, 112, 96]),
+        (_, GroundCover::Gravel) => Some([158, 144, 136]),
+        (RoadKind::Pedestrian | RoadKind::Foot, GroundCover::Asphalt) => Some([112, 104, 120]),
+        (RoadKind::Pedestrian | RoadKind::Foot, _) => None,
+        (_, GroundCover::Asphalt) => (kind == RoadKind::Track).then_some([84, 80, 92]),
+        (_, GroundCover::Slabs) => Some([112, 102, 116]),
+        (_, GroundCover::Setts) => Some([104, 96, 108]),
+        (_, GroundCover::ConcretePlates) => Some([132, 126, 134]),
+        _ => None,
+    }
+}
+
+/// Roads of one kind paved with different things lie this much apart (m), so that they do not
+/// z-fight where they meet; all of them stay under the next kind (see `road_style`).
+const COVER_LIFT_STEP: f32 = 0.0015;
+
+fn cover_lift(cover: GroundCover) -> f32 {
+    let step = match cover {
+        GroundCover::Earth => 1.0,
+        GroundCover::Gravel => 2.0,
+        GroundCover::ConcretePlates => 3.0,
+        GroundCover::Slabs => 4.0,
+        GroundCover::Setts => 5.0,
+        _ => 0.0,
+    };
+    step * COVER_LIFT_STEP
+}
+
+/// Is a road with this cover without a hard surface (and so without markings or a wet shine)?
+pub fn unpaved(cover: GroundCover) -> bool {
+    matches!(cover, GroundCover::Gravel | GroundCover::Earth)
 }
 
 /// How a railway is drawn.
