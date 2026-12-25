@@ -75,7 +75,7 @@ const ATTRIBUTION_COLOR: Color = Color::from_rgba(220, 200, 240, 170);
 
 /// The help: headings and lines of the controls.
 const HELP_HEADINGS: [&str; 5] = ["CONTROLS", "ON FOOT", "TRAINS", "FLYING", "FLYING SAUCER"];
-const HELP: [&str; 33] = [
+const HELP: [&str; 35] = [
     "CONTROLS",
     "W / S, arrows   accelerate / brake, reverse",
     "A / D           steer",
@@ -97,8 +97,10 @@ const HELP: [&str; 33] = [
     "T (hold) / P    fast-forward / pause the time of day (and the year)",
     "K / L           change the weather / the season (also in Settings)",
     "TRAINS",
-    "F               board a train standing at the platform / get off",
-    "E               on board: take over the driving / hand it back",
+    "F               board a train at the platform (or walk in) / get off",
+    "W / S, A / D    walk through the cars   (Shift: hurry)",
+    "E               take a seat / get up; at the driver's cab: drive / hand back",
+    "V / C           from inside to the views from outside, and back",
     "W / S           driving: power / brake (stop at the platforms yourself)",
     "FLYING",
     "W / S           throttle up / down (S also brakes on the ground)",

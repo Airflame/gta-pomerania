@@ -12,9 +12,9 @@ use macroquad::math::Vec2;
 /// them), m.
 pub const RAIL_TOP: f32 = 0.38;
 /// In curves a train keeps its sideways acceleration under this, m/s²...
-const LATERAL_ACCELERATION: f32 = 1.0;
+const LATERAL_ACCELERATION: f32 = 2.0;
 /// ...measuring the curve's radius over this distance each way of a point, m.
-const CURVE_WINDOW: f32 = 30.0;
+const CURVE_WINDOW: f32 = 40.0;
 /// A curve gentler than this (turning angle over the window, radians) does not slow a train.
 const MIN_CURVE_ANGLE: f32 = 1e-3;
 

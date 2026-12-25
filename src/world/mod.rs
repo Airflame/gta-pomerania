@@ -181,6 +181,7 @@ pub fn build(mut data: MapData, sea_triangles: &[[Vec2; 3]], renderer: &Renderer
     // ---- elevations of roads, railways and waterways (bridges, ramps)
     // (before the elevation: station underpasses are built like the tunnels of roads)
     railway::underpass::mark(&mut data);
+    railway::loops::add(&mut data);
     let elevation = elevation::solve(&data);
 
     // ---- linear features: roads, rails, waterways

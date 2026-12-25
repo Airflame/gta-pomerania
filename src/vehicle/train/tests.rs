@@ -1,13 +1,15 @@
 //! Tests of running trains on the hand-made line of `world::railway::testing`.
 
-use super::dispatch::Dispatch;
+use super::dispatch::{Claim, Dispatch, Plan};
 use super::running::{Rider, TrainState};
-use super::Trains;
+use super::layout::car_boundary;
+use super::{CarKind, CarPose, Trains};
 use crate::osm;
 use crate::world::railway::testing::{line_with_loop, shuttle};
-use crate::world::railway::{Railway, Terminus};
-use macroquad::math::Vec2;
+use crate::world::railway::{Railway, Step, Terminus};
+use macroquad::math::{Vec2, Vec3};
 use std::collections::HashSet;
+use std::f32::consts::{PI, TAU};
 
 /// Seconds simulated per step.
 const STEP: f32 = 0.5;
@@ -19,17 +21,48 @@ fn edges_under(trains: &Trains, railway: &Railway, index: usize) -> HashSet<u32>
     (0..path.steps.len()).filter(|segment| path.distances[segment + 1] > train.rear() && path.distances[*segment] < train.front).map(|segment| path.steps[segment].edge).collect()
 }
 
+/// Edges run over from their starts.
+fn steps(edges: &[u32]) -> Vec<Step> {
+    edges.iter().map(|&edge| Step { edge, forward: true }).collect()
+}
+
+/// The line over `edges`, up to a place where trains pass.
+fn claim(edges: &[u32]) -> Claim {
+    Claim { taken: steps(edges), ..Claim::default() }
+}
+
 #[test]
 fn an_edge_belongs_to_one_train_at_a_time() {
     let mut dispatch = Dispatch::default();
-    assert!(dispatch.try_reserve(0, &[1, 2, 3]));
-    assert!(!dispatch.try_reserve(1, &[3, 4]), "edge 3 is taken");
+    assert!(dispatch.try_reserve(0, claim(&[1, 2, 3]), Plan::default(), 0.0, true));
+    assert!(!dispatch.try_reserve(1, claim(&[3, 4]), Plan::default(), 0.0, true), "edge 3 is taken");
     assert_eq!(dispatch.owner(4), None, "a refused reservation takes nothing");
-    assert!(dispatch.try_reserve(0, &[3, 4]), "a train may take its own edges again");
+    assert!(dispatch.try_reserve(0, claim(&[3, 4]), Plan::default(), 0.0, true), "a train may take its own edges again");
     dispatch.release(1, 2);
     assert_eq!(dispatch.owner(2), Some(0), "only the owner gives an edge back");
     dispatch.release_all(0);
-    assert!(dispatch.try_reserve(1, &[1, 2, 3, 4]));
+    assert!(dispatch.try_reserve(1, claim(&[1, 2, 3, 4]), Plan::default(), 0.0, true));
+}
+
+#[test]
+fn trains_follow_each_other_but_never_meet_on_a_single_track() {
+    let mut dispatch = Dispatch::default();
+    // train 0 is on the last of three edges, going forward
+    assert!(dispatch.try_reserve(0, claim(&[3]), Plan::default(), 0.0, true));
+    let backward = Step { edge: 3, forward: false };
+    assert!(!dispatch.try_reserve(1, Claim { taken: steps(&[1]), beyond: vec![Step { edge: 2, forward: true }, backward], place: Vec::new() }, Plan::default(), 0.0, true), "train 0 comes the other way");
+    assert!(dispatch.try_reserve(1, Claim { taken: steps(&[1]), beyond: steps(&[2, 3]), place: steps(&[4]) }, Plan::default(), 0.0, true), "train 0 goes the same way");
+}
+
+#[test]
+fn a_train_may_not_close_a_ring_of_waiting_trains() {
+    let plan = |resting: u32, wanted: u32| Plan { resting: steps(&[resting]), next: claim(&[wanted]) };
+    let mut dispatch = Dispatch::default();
+    assert!(dispatch.try_reserve(0, claim(&[1]), plan(1, 2), 0.0, true));
+    assert!(dispatch.try_reserve(1, claim(&[2]), plan(2, 3), 0.0, true));
+    assert!(!dispatch.try_reserve(2, claim(&[3]), plan(3, 1), 0.0, true), "0 waits for 1, 1 for 2 and 2 for 0");
+    assert_eq!(dispatch.owner(3), None);
+    assert!(dispatch.try_reserve(2, claim(&[3]), plan(3, 4), 0.0, true));
 }
 
 /// Two trains run the single-track line the opposite ways for hours: they pass each other at the
@@ -95,20 +128,53 @@ fn a_passenger_keeps_the_train_on_the_map() {
         if rider {
             trains.trains[0].rider = Some(Rider { car: 0, driving: false });
         }
-        let mut left_the_map = false;
+        let (mut left_the_map, mut furthest_move, mut calls_on_way_back) = (false, 0.0f32, 0);
+        let middle = |trains: &Trains| trains.poses(&railway, 0).iter().map(|pose| pose.position).sum::<Vec2>() / trains.trains[0].cars.len() as f32;
         for _ in 0..(1800.0 / STEP) as usize {
+            let before = middle(&trains);
             trains.update(&railway, STEP);
-            left_the_map |= !trains.trains[0].visible();
+            let train = &trains.trains[0];
+            left_the_map |= !train.visible();
+            furthest_move = furthest_move.max(middle(&trains).distance(before));
+            calls_on_way_back += (train.route == 1 && matches!(train.state, TrainState::Dwelling { .. })) as usize;
         }
-        (left_the_map, trains)
+        (left_the_map, furthest_move, calls_on_way_back)
     };
-    let (left, _) = run(false);
+    let (left, ..) = run(false);
     assert!(left, "without a passenger the train runs off the map");
-    let (left, trains) = run(true);
-    assert!(!left, "with a passenger it stays");
-    let train = &trains.trains[0];
-    let route = &railway.routes[train.route];
-    let last = route.stops.len() - 1;
-    assert!(train.standing() && (train.front - train.stopping_point(route, last)).abs() < 1.0, "it waits at Gamma: {} {:?}", train.front, train.state);
+    let (left, furthest_move, calls_on_way_back) = run(true);
+    assert!(!left, "with a passenger it stays in sight");
+    // (at 200 km/h it moves less than this in a step)
+    assert!(furthest_move < 56.0 * STEP + 1.0, "it moves smoothly, also turning back at the edge: {furthest_move} m in a step");
+    assert!(calls_on_way_back > 0, "it calls at the stations on its way back");
 }
 
+#[test]
+fn walking_into_the_next_car_goes_on_where_it_was_left() {
+    let pose = |along: f32, reversed: bool| CarPose { kind: CarKind::ElectricCab, position: Vec2::new(along, 0.0), y: 0.0, heading: 0.0, pitch: 0.0, reversed };
+    let boundary = car_boundary(CarKind::ElectricCab);
+    // from the back of the leading car into one that stands the other way round, and back
+    let (front, back) = (pose(boundary, false), pose(-boundary, true));
+    let leaving = Vec2::new(-boundary - 0.01, 0.2);
+    let (position, heading) = front.step_into(&back, leaving, PI);
+    let world = |car: &CarPose, place: Vec2| car.transform().transform_point3(Vec3::new(place.x, 0.0, place.y));
+    assert!(world(&front, leaving).distance(world(&back, position)) < 0.05, "{position}");
+    assert!((heading + back.model_heading() - PI).rem_euclid(TAU).min(TAU - (heading + back.model_heading() - PI).rem_euclid(TAU)) < 1e-4, "still walking back: {heading}");
+    let (position, heading) = back.step_into(&front, position, heading);
+    assert!(position.distance(leaving) < 0.05 && (heading - PI).abs() < 1e-4, "and back: {position} {heading}");
+}
+
+#[test]
+fn doors_open_at_the_stops_and_are_shut_on_the_way() {
+    let railway = line_with_loop(vec![shuttle(1)]);
+    let mut trains = Trains::new(&railway);
+    let mut opened = 0;
+    for _ in 0..(1800.0 / STEP) as usize {
+        trains.update(&railway, STEP);
+        let train = &trains.trains[0];
+        let open = train.open_doors(0).contains(&true);
+        assert!(!open || matches!(train.state, TrainState::Dwelling { .. }) && train.speed == 0.0, "open doors while {:?}", train.state);
+        opened += open as usize;
+    }
+    assert!(opened > 0, "they open");
+}

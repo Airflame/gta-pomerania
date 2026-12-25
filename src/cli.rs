@@ -71,6 +71,10 @@ pub struct Args {
     pub date: Option<(u32, u32)>,
     /// start aboard a train (`--train N`: the Nth on the map, counting from 0)
     pub train: Option<usize>,
+    /// in this car of it, on this seat, or at its controls
+    pub car: Option<usize>,
+    pub seat: Option<usize>,
+    pub drive: bool,
 }
 
 /// "lat, lon" or "lat, lon, height" -> the point (the height defaults to `default_height`).
@@ -130,6 +134,9 @@ pub fn parse_args() -> Args {
         season: None,
         date: None,
         train: None,
+        car: None,
+        seat: None,
+        drive: false,
     };
     let words: Vec<String> = std::env::args().collect();
     let mut index = 1;
@@ -146,6 +153,12 @@ pub fn parse_args() -> Args {
             "--at" => args.landmark = next.as_deref().and_then(|text| text.parse::<usize>().ok()).map(|key| if key == 0 { 9 } else { key - 1 }),
             "--yaw" => args.yaw = degrees(),
             "--train" => args.train = next.as_deref().and_then(|text| text.parse().ok()),
+            "--car" => args.car = next.as_deref().and_then(|text| text.parse().ok()),
+            "--seat" => args.seat = next.as_deref().and_then(|text| text.parse().ok()),
+            "--drive" => {
+                args.drive = true;
+                took_value = false;
+            }
             "--pitch" => args.pitch = degrees(),
             "--loading" => {
                 args.loading = true;

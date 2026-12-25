@@ -4,6 +4,7 @@
 
 use super::person::PLAYER_LOOK;
 use super::shadows::VEHICLE_REACH;
+use super::trains::{CarsAround, INSIDE_NEAR_PLANE};
 use super::{CameraMode, Game};
 use crate::render::{MeshGroup, Renderer, SurfaceKind};
 use crate::scenery::mielno;
@@ -60,6 +61,8 @@ impl Game {
     pub(super) fn draw_world(&mut self, eye: Vec3, target: Vec3, up: Vec3) {
         let player = self.player_index().filter(|_| self.on_foot.is_none());
         let hood_vehicle = self.hood_vehicle();
+        // the train cars the camera is inside of
+        let around = self.cars_around_camera();
         let indoors = self.location().is_some();
         let renderer = &mut self.renderer;
         renderer.set_time_of_day(self.time_of_day, self.calendar.declination());
@@ -96,6 +99,8 @@ impl Game {
         let mut overlay = None;
         if hood_vehicle.is_some() {
             overlay = hood_vehicle;
+            near = MIN_NEAR_PLANE;
+        } else if around.is_some() {
             near = MIN_NEAR_PLANE;
         } else if let Some(index) = player.filter(|_| near > MIN_NEAR_PLANE) {
             let vehicle = &self.vehicles[index];
@@ -142,7 +147,7 @@ impl Game {
             } else {
                 self.renderer.begin_overlay();
             }
-            self.draw_opaque(overlay);
+            self.draw_opaque(overlay, around.as_ref());
             if !indoors {
                 self.draw_water();
             }
@@ -151,7 +156,7 @@ impl Game {
             }
             self.renderer.begin_glow();
             // (from the bonnet, the headlight beams belong in the scene, whose walls hide them)
-            self.draw_glow(overlay.filter(|_| hood_vehicle.is_none()));
+            self.draw_glow(overlay.filter(|_| hood_vehicle.is_none()), around.as_ref());
             // (the rain is all near: in the near part, over the lights)
             if last {
                 for particles in &precipitation {
@@ -177,11 +182,21 @@ impl Game {
             }
             renderer.end();
         }
+        // so are the train cars round the camera: what lies outside shows through their windows
+        if let Some(around) = &around {
+            self.renderer.set_camera(eye, target, up, field_of_view, aspect, INSIDE_NEAR_PLANE, near * 2.0 + OVERLAY_FAR_MARGIN);
+            let renderer = &self.renderer;
+            renderer.begin_overlay();
+            renderer.set_surface(SurfaceKind::Vehicle);
+            self.trains.draw_cars_around(renderer, around);
+            renderer.set_surface(SurfaceKind::World);
+            renderer.end();
+        }
     }
 
-    /// The opaque scene (all but vehicle `overlay`), for the renderer's camera: the world, or
+    /// The opaque scene (all but vehicle `overlay` and the train cars `around` the camera), for the renderer's camera: the world, or
     /// the location the player is in.
-    fn draw_opaque(&self, overlay: Option<usize>) {
+    fn draw_opaque(&self, overlay: Option<usize>, around: Option<&CarsAround>) {
         let renderer = &self.renderer;
         let camera = Vec2::new(renderer.camera_position.x, renderer.camera_position.z);
         let location = self.location();
@@ -206,7 +221,8 @@ impl Game {
                 }
             }
             self.draw_pedestrians();
-            self.trains.draw_opaque(renderer, &self.world, camera, renderer.fog_end);
+            self.trains.draw_opaque(renderer, &self.world, camera, renderer.fog_end, around);
+            self.draw_passenger();
         }
         self.draw_assistant();
         // (not when looking through the player's eyes)
@@ -214,6 +230,13 @@ impl Game {
             self.person_model.draw(renderer, &person.pose(self.camera.pitch), &PLAYER_LOOK);
         }
         renderer.set_surface(SurfaceKind::World);
+    }
+
+    /// The player aboard a train, seen from outside through its windows.
+    pub(super) fn draw_passenger(&self) {
+        if let Some(pose) = self.passenger_pose() {
+            self.person_model.draw(&self.renderer, &pose, &PLAYER_LOOK);
+        }
     }
 
     /// Lakes, rivers and the sea, blended over their beds and what is in them. Leaves the water
@@ -228,8 +251,8 @@ impl Game {
     }
 
     /// Additive lights: lamp pools and halos, the lights of the malls (hidden behind their walls),
-    /// headlights, underglow (all but vehicle `overlay`); inside a location, its own.
-    fn draw_glow(&self, overlay: Option<usize>) {
+    /// headlights, underglow (all but vehicle `overlay` and the train cars `around` the camera); inside a location, its own.
+    fn draw_glow(&self, overlay: Option<usize>, around: Option<&CarsAround>) {
         let renderer = &self.renderer;
         let camera = Vec2::new(renderer.camera_position.x, renderer.camera_position.z);
         if let Some(location) = self.location() {
@@ -244,7 +267,7 @@ impl Game {
         renderer.begin_occluded_glow();
         draw_visible(renderer, self.world.streaming.occluded_glow());
         renderer.end_occluded_glow();
-        self.trains.draw_glow(renderer, &self.world, camera, renderer.fog_end);
+        self.trains.draw_glow(renderer, &self.world, camera, renderer.fog_end, around);
         for (index, vehicle) in self.vehicles.iter().enumerate() {
             if vehicle.position.distance(camera) > renderer.fog_end.min(GLOW_SIGHT) {
                 continue;

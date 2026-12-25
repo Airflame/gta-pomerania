@@ -1,10 +1,11 @@
 //! Where each car of a train is: its bogies follow the track, its body spans them.
 
 use super::consist::{CarKind, COUPLING_GAP};
+use super::layout::car_boundary;
 use super::running::Train;
 use crate::world::railway::TrackPath;
 use macroquad::math::{Mat4, Quat, Vec2, Vec3};
-use std::f32::consts::PI;
+use std::f32::consts::{PI, TAU};
 
 #[derive(Clone, Copy, Debug)]
 pub struct CarPose {
@@ -36,6 +37,28 @@ impl CarPose {
     /// The transform for lamps at its leading end (`leading`) or its trailing end.
     pub fn end_transform(&self, leading: bool) -> Mat4 {
         self.facing(leading)
+    }
+
+    /// The heading of its model's +x end.
+    pub fn model_heading(&self) -> f32 {
+        if self.reversed { self.heading + PI } else { self.heading }
+    }
+
+    /// `point` (in plan, in the world) in the model's frame.
+    pub fn to_local(self, point: Vec2) -> Vec2 {
+        Vec2::from_angle(-self.model_heading()).rotate(point - self.position)
+    }
+
+    /// Where someone at `position` facing `heading` in this car's frame, half way through the
+    /// passage into the car `next`, is in that one's: just inside its half of the passage.
+    pub fn step_into(&self, next: &CarPose, position: Vec2, heading: f32) -> (Vec2, f32) {
+        let world = self.position + Vec2::from_angle(self.model_heading()).rotate(position);
+        let arrived = next.to_local(world);
+        // (exactly from boundary to boundary, and as far off the middle, whatever the curve)
+        let along = car_boundary(next.kind) - 1e-3;
+        let turn = self.model_heading() - next.model_heading();
+        let across = if turn.cos() < 0.0 { -position.y } else { position.y };
+        (Vec2::new(along * arrived.x.signum(), across), (heading + turn).rem_euclid(TAU))
     }
 
     /// The unit direction the train goes.

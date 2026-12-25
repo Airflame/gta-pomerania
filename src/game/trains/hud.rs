@@ -20,8 +20,8 @@ const DEPARTURE_SIZE: f32 = 20.0;
 const DEPARTURES_HEADING_SIZE: f32 = 24.0;
 /// For the departures, trains are reckoned to run at this average speed, m/s, and to stand this
 /// long at each stop on the way, s.
-const ESTIMATE_SPEED: f32 = 16.0;
-const ESTIMATE_DWELL: f32 = 30.0;
+const ESTIMATE_SPEED: f32 = 28.0;
+const ESTIMATE_DWELL: f32 = 25.0;
 /// A train standing this near (m) a stop counts as at it.
 const AT_STOP: f32 = 30.0;
 /// Seconds in a minute.
@@ -53,21 +53,25 @@ impl Game {
         let status = match train.state {
             TrainState::Dwelling { left } if train.next_stop > 0 => {
                 let at = station_name(train.next_stop - 1);
-                if train.next_stop >= route.stops.len() && route.ends_off_map {
-                    format!("{at} - the last stop on the map")
+                if train.next_stop >= route.stops.len() && !route.ends_off_map {
+                    format!("{at} - the last stop")
+                } else if train.driven() {
+                    format!("{at} - W: shut the doors and go")
+                } else if train.held_up() {
+                    format!("{at} - waiting for the line ahead")
                 } else if left > 0.0 {
                     format!("{at} - departs in {left:.0} s")
                 } else {
                     format!("{at} - departing")
                 }
             }
+            TrainState::Away { .. } => "The edge of the map - setting off back".to_string(),
             _ if train.held_up() => "Waiting for the line ahead".to_string(),
             _ if train.next_stop < route.stops.len() => {
                 let distance = train.stopping_point(route, train.next_stop) - train.front;
                 format!("Next: {}   {:.1} km", station_name(train.next_stop), distance.max(0.0) / 1000.0)
             }
-            // (held at the edge of the map while the player is aboard)
-            _ if route.ends_off_map => format!("The end of the line on the map - on to {}", route.destination),
+            _ if route.ends_off_map => "Towards the edge of the map, to turn back there".to_string(),
             _ => format!("Arriving at {}", route.destination),
         };
         let driving = train.rider.is_some_and(|rider| rider.driving);
@@ -75,7 +79,7 @@ impl Game {
             let throttle = if train.throttle > 0.0 { format!("power {:.0}%", train.throttle * 100.0) } else if train.throttle < 0.0 { "brake".to_string() } else { "coast".to_string() };
             format!("DRIVING   limit {:.0} km/h   {throttle}", train.line_limit(route) * KMH_PER_MS)
         } else {
-            "E: drive   F: get off when stopped".to_string()
+            format!("{}   F: get off when stopped   V: view", self.offer_text())
         };
         let (speed, title) = (train.speed, format!("{} to {}", spec.name(), route.destination));
         self.hud.neon_right(&format!("{:.0}", speed * KMH_PER_MS), right - SPEED_RIGHT, baseline, SPEED_SIZE, CYAN);

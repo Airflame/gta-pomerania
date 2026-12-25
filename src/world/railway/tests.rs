@@ -28,17 +28,18 @@ fn routes_call_everywhere_and_pass_at_the_loop() {
         let passing: Vec<bool> = railway.routes[route].stops.iter().map(|stop| stop.passing).collect();
         assert_eq!(passing, [false, true, false], "route {route}: only Beta has a second track");
     }
-    // each way waits short of where its track joins the single line beyond the loop
+    // each way waits short of where its track joins the single line beyond the loop, where the
+    // tracks (which part over 60 m) are far enough apart
     let hold_points = |route: usize| -> Vec<f32> {
         let path = &railway.routes[route].path;
-        railway.routes[route].holds.iter().map(|hold| path.at(*hold).point.x).collect()
+        railway.routes[route].holds.iter().filter(|hold| hold.passing).map(|hold| path.at(hold.distance).point.x).collect()
     };
     let (out, back) = (hold_points(0), hold_points(1));
-    assert!(out.iter().any(|x| (x - (LOOP_EAST - 40.0)).abs() < 1.0), "{out:?}");
-    assert!(back.iter().any(|x| (x - (LOOP_WEST + 40.0)).abs() < 1.0), "{back:?}");
+    assert!(out.iter().any(|x| (x - (LOOP_EAST - 55.0)).abs() < 1.0), "{out:?}");
+    assert!(back.iter().any(|x| (x - (LOOP_WEST + 55.0)).abs() < 1.0), "{back:?}");
     // and the last hold is the end of the path
     let route = &railway.routes[0];
-    assert!((route.holds.last().unwrap() - (route.path.length() - super::END_MARGIN)).abs() < 1e-3);
+    assert!((route.holds.last().unwrap().distance - (route.path.length() - super::END_MARGIN)).abs() < 1e-3);
 }
 
 /// A route through a station terminus reaches past it, and the way back starts where the way out

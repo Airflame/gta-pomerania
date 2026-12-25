@@ -105,6 +105,25 @@ impl Joints {
         }
     }
 
+    /// A person sitting, their thighs level and their hands in their lap.
+    fn sitting() -> Joints {
+        /// from the hips standing to the hips on a seat, m
+        const SEATED_SINK: f32 = 0.38;
+        Joints {
+            sink: SEATED_SINK,
+            chest_rise: 0.0,
+            hip_turn: 0.0,
+            torso_turn: 0.0,
+            lean: -0.08,
+            nod: 0.0,
+            thighs: [1.5; 2],
+            knees: [1.45; 2],
+            arm_spread: ARM_SPREAD,
+            arm_swings: [0.45; 2],
+            elbows: [0.75; 2],
+        }
+    }
+
     /// The joints `share` (0..1) of the way from `self` to `other`.
     pub(super) fn blend(self, other: Joints, share: f32) -> Joints {
         let mix = |from: f32, to: f32| from + (to - from) * share;
@@ -155,9 +174,18 @@ impl Pose {
     pub fn new(root: Mat4, gait: &Gait, look_pitch: f32) -> Pose {
         let walking = Joints::walking(gait, look_pitch);
         let joints = if gait.swim > 0.0 { walking.blend(Joints::swimming(gait, look_pitch), gait.swim) } else { walking };
-        let body = root * Mat4::from_translation(Vec3::new(0.0, -joints.sink, 0.0));
         // a swimmer lies in the water, the body turned forward about the hips
-        let body_pitch = gait.body_pitch();
+        Pose::of_joints(root, joints, gait.body_pitch())
+    }
+
+    /// The pose of a person sitting on a seat over `root` (on the floor, turned the way they face).
+    pub fn sitting(root: Mat4) -> Pose {
+        Pose::of_joints(root, Joints::sitting(), 0.0)
+    }
+
+    /// The pose with these `joints`, the body turned `body_pitch` forward about the hips.
+    fn of_joints(root: Mat4, joints: Joints, body_pitch: f32) -> Pose {
+        let body = root * Mat4::from_translation(Vec3::new(0.0, -joints.sink, 0.0));
         let body = if body_pitch != 0.0 {
             let hips = Vec3::new(0.0, HIP_HEIGHT, 0.0);
             body * Mat4::from_translation(hips) * Mat4::from_rotation_z(-body_pitch) * Mat4::from_translation(-hips)

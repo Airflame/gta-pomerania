@@ -3,6 +3,7 @@
 //! them are `vehicle::train`, the stations' scenery `scenery::stations`).
 //!
 //! - `graph`: the tracks in use as a graph, and routes over it
+//! - `loops`: passing loops added to the map's single tracks
 //! - `path`: a route's path along the tracks: positions, rail heights and speed limits
 //! - `stations`: stations, halts, the platforms' outlines and the station buildings put up where
 //!   none is mapped
@@ -18,6 +19,7 @@
 mod barriers;
 mod crossings;
 mod graph;
+pub mod loops;
 mod path;
 mod platform;
 mod ramps;
@@ -32,7 +34,8 @@ mod tests;
 pub use crossings::LevelCrossing;
 pub use path::TrackPath;
 pub use ramps::Ramp;
-pub use services::{Route, ServiceSpec, SERVICES};
+pub use graph::Step;
+pub use services::{Hold, Route, ServiceSpec, SERVICES};
 #[cfg(test)]
 pub use services::Terminus;
 pub use platform::{Platform, PLATFORM_EDGE_CLEARANCE};
@@ -41,8 +44,9 @@ pub use underpass::PassageWall;
 
 use super::areas::Site;
 use super::structures::Barrier;
-use graph::TrackGraph;
+use graph::{Gauge, TrackGraph};
 use path::RAIL_TOP;
+use services::TrackUse;
 use super::elevation::{Elevation, Profile};
 use crate::geometry::{self, Grid};
 use crate::osm::MapData;
@@ -90,12 +94,17 @@ pub struct RailwayScenery {
     pub crossings: Vec<LevelCrossing>,
 }
 
-/// A service and its two routes (out and back, indices into `Railway::routes`).
+/// A service, or the share of its trains that turn back on the same tracks: its two routes (out
+/// and back, indices into `Railway::routes`) and how many trains run them.
 #[derive(Clone, Copy, Debug)]
 pub struct Service {
     pub spec: &'static ServiceSpec,
     pub routes: [usize; 2],
+    pub trains: usize,
 }
+
+/// The trains of a service turn back on at most this many tracks of a terminus.
+const MAX_TERMINUS_TRACKS: usize = 2;
 
 pub struct Railway {
     pub scenery: RailwayScenery,
@@ -124,9 +133,14 @@ const PLATFORM_SEARCH_ALONG: f32 = 400.0;
 /// A train stops with its front at least this far short of the end of its path (a buffer stop),
 /// and its back at least this far past the path's start, m.
 pub const END_MARGIN: f32 = 5.0;
-/// A train waiting for the line ahead keeps its front this far short of where its track joins
-/// the other (clear of the switch), m.
+/// A train waiting for the line ahead keeps its front at least this far short of where its track
+/// joins the other, m, and as much further as it takes for the tracks to lie this far apart (from
+/// centre to centre; on the standard and the narrow gauge), so that trains pass each other clear, m.
 const HOLD_MARGIN: f32 = 40.0;
+const CLEAR_TRACK_SPACING: f32 = 3.8;
+const CLEAR_NARROW_TRACK_SPACING: f32 = 3.0;
+/// Trains going the same way follow each other this far apart, m.
+const BLOCK_LENGTH: f32 = 1500.0;
 
 impl Railway {
     /// Works out the railway of `SERVICES` from the map (see `build_with`).
@@ -142,16 +156,32 @@ impl Railway {
         let heights = RailHeights { graph: &graph, data, elevation };
         let mut stations = stations::find_stations(data, &graph);
         let mut platforms = stations::mapped_platforms(data, &graph, &heights, &stations);
-        let mut services = Vec::new();
-        let mut routes = Vec::new();
+        let mut services: Vec<Service> = Vec::new();
+        let mut routes: Vec<Route> = Vec::new();
+        let mut used = TrackUse::new();
         for (index, spec) in specs.iter().enumerate() {
-            let Some([outbound, back]) = services::service_routes(&graph, data, elevation, &stations, spec, index) else {
-                eprintln!("Railway: the route of {} to {} is not on the map", spec.name(), spec.to.name());
-                continue;
-            };
-            services.push(Service { spec, routes: [routes.len(), routes.len() + 1] });
-            routes.push(outbound);
-            routes.push(back);
+            let first_share = services.len();
+            for _ in 0..spec.trains.clamp(1, MAX_TERMINUS_TRACKS) {
+                let Some([outbound, back]) = services::service_routes(&graph, data, elevation, &stations, &platforms, spec, index, &used) else {
+                    eprintln!("Railway: the route of {} to {} is not on the map", spec.name(), spec.to.name());
+                    break;
+                };
+                // (no other track to turn back on)
+                if services[first_share..].iter().any(|share| routes[share.routes[0]].path.steps == outbound.path.steps) {
+                    break;
+                }
+                for step in outbound.path.steps.iter().chain(&back.path.steps) {
+                    *used.entry(step.edge).or_default() += spec.trains;
+                }
+                services.push(Service { spec, routes: [routes.len(), routes.len() + 1], trains: 0 });
+                routes.push(outbound);
+                routes.push(back);
+            }
+            let shares = &mut services[first_share..];
+            for train in 0..if shares.is_empty() { 0 } else { spec.trains } {
+                let share = train % shares.len();
+                shares[share].trains += 1;
+            }
         }
         for route in &mut routes {
             place_stops(&graph, &heights, route, &stations, &mut platforms);
@@ -159,7 +189,7 @@ impl Railway {
                 stations[stop.station as usize].served = true;
             }
         }
-        mark_passing_stops(&mut routes, specs);
+        mark_passing_stops(&graph, &mut routes, specs);
         let crossings = crossings::find(data, &graph);
         let crossing_at: HashMap<u32, u32> = crossings.iter().enumerate().map(|(index, crossing)| (crossing.node, index as u32)).collect();
         for route in &mut routes {
@@ -256,10 +286,35 @@ fn place_stops(graph: &TrackGraph, heights: &RailHeights, route: &mut Route, sta
     }
 }
 
+/// How far along `path` a train is clear of the track that joins it at `switch`, going along the
+/// path (`way` 1) or back (-1) from there: where the tracks are `spacing` apart.
+fn clear_of_switch(graph: &TrackGraph, path: &TrackPath, spacing: f32, switch: f32, way: f32) -> f32 {
+    /// it is looked for this far, in steps this long, m
+    const REACH: f32 = 200.0;
+    const STEP: f32 = 5.0;
+    let is_clear = |distance: f32| {
+        let point = path.at(distance).point;
+        let mut clear = true;
+        graph.edges_near(point, spacing, |edge| {
+            let (start, end) = graph.ends(edge);
+            let off = geometry::closest_point_on_segment(point, start, end).0.distance(point);
+            // (the path's own track is right under the point)
+            clear &= off > spacing || path.steps.iter().any(|step| step.edge == edge);
+        });
+        clear
+    };
+    let mut from_switch = HOLD_MARGIN;
+    while from_switch < REACH && !is_clear((switch + way * from_switch).clamp(0.0, path.length())) {
+        from_switch += STEP;
+    }
+    switch + way * from_switch
+}
+
 /// Marks the stops where a train waits on a track no route runs the other way over (a passing
 /// loop or a double-track line): there a train coming the other way can pass it. Also finds each
-/// route's holds: the ends of the stretches of such track long enough for a train to wait on.
-fn mark_passing_stops(routes: &mut [Route], specs: &[ServiceSpec]) {
+/// route's holds (see `Hold`): at the ends of the stretches of such track long enough for a train to
+/// wait on, and every block between.
+fn mark_passing_stops(graph: &TrackGraph, routes: &mut [Route], specs: &[ServiceSpec]) {
     // the ways each edge is travelled: (from its start, from its end)
     let mut travelled: HashMap<u32, (bool, bool)> = HashMap::new();
     for route in routes.iter() {
@@ -274,6 +329,7 @@ fn mark_passing_stops(routes: &mut [Route], specs: &[ServiceSpec]) {
     }
     for route in routes.iter_mut() {
         let train_length = specs[route.service].consist.length();
+        let spacing = if specs[route.service].gauge() == Gauge::Narrow { CLEAR_NARROW_TRACK_SPACING } else { CLEAR_TRACK_SPACING };
         let path = &route.path;
         let own_track: Vec<bool> = path
             .steps
@@ -287,24 +343,40 @@ fn mark_passing_stops(routes: &mut [Route], specs: &[ServiceSpec]) {
             let (first, last) = (stop.distance - train_length * 0.5, stop.distance + train_length * 0.5);
             stop.passing = (0..path.steps.len()).filter(|segment| path.distances[segment + 1] > first && path.distances[*segment] < last).all(|segment| own_track[segment]);
         }
-        let mut holds = Vec::new();
-        let mut stretch_start = None;
-        for (segment, &own) in own_track.iter().enumerate() {
-            match (own, stretch_start) {
-                (true, None) => stretch_start = Some(path.distances[segment]),
-                (false, Some(start)) => {
-                    let end = path.distances[segment];
-                    if end - start >= train_length + HOLD_MARGIN + END_MARGIN {
-                        holds.push(end - HOLD_MARGIN);
-                    }
-                    stretch_start = None;
-                }
-                _ => {}
-            }
-        }
         let end = if route.ends_off_map { path.length() } else { path.length() - END_MARGIN };
-        holds.retain(|hold| *hold < end);
-        holds.push(end);
+        let mut holds: Vec<Hold> = Vec::new();
+        // the ends of the stretches of its own track it fits on, and points every block before them
+        let mut segment = 0;
+        while segment < own_track.len() {
+            let stretch = own_track[segment..].iter().take_while(|own| **own == own_track[segment]).count();
+            let (from, to) = (path.distances[segment], path.distances[segment + stretch]);
+            if own_track[segment] {
+                let first_of_stretch = holds.len();
+                let mut hold = clear_of_switch(graph, path, spacing, to, -1.0);
+                let rear_limit = clear_of_switch(graph, path, spacing, from, 1.0);
+                while hold - train_length >= rear_limit {
+                    holds.push(Hold { distance: hold, passing: true });
+                    hold -= BLOCK_LENGTH;
+                }
+                holds[first_of_stretch..].reverse();
+            }
+            segment += stretch;
+        }
+        holds.retain(|hold| hold.distance < end);
+        holds.push(Hold { distance: end, passing: true });
+        // and points every block along the track between, for trains following each other
+        let mut following = Vec::new();
+        let mut previous = 0.0;
+        for hold in &holds {
+            let mut distance = previous + BLOCK_LENGTH;
+            while distance < hold.distance - BLOCK_LENGTH * 0.5 {
+                following.push(Hold { distance, passing: false });
+                distance += BLOCK_LENGTH;
+            }
+            previous = hold.distance;
+        }
+        holds.extend(following);
+        holds.sort_by(|hold_a, hold_b| hold_a.distance.total_cmp(&hold_b.distance));
         route.holds = holds;
     }
 }

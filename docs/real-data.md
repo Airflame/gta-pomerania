@@ -161,9 +161,10 @@
   * line 418 Darłowo – Sławno, running on to Słupsk (a diesel unit),
   * and the narrow-gauge Koszalińska Kolej Wąskotorowa from Koszalin Wąskotorowy to Rosnowo.
 
-  Line 202 is single track west of Koszalin, so trains in opposite directions pass each other on the loops at the
-  stations, as the real ones do. Each train reserves the track ahead of it, and only one train may hold a stretch
-  of track at a time. Trains keep to the tracks' `maxspeed` and slow down for curves. They stop at the
+  Most of the lines are single track, so trains in opposite directions pass each other on the loops at the
+  stations, as the real ones do, and on 23 made-up loops between them (`src/world/railway/loops.rs`), which let more
+  trains run. Each train reserves the track ahead of it, and only one train may hold a stretch of track at a time.
+  Trains run at five thirds of the tracks' `maxspeed`, up to 200 km/h, and slow down for curves. They stop at the
   real platforms (`railway=platform`), or at a made-up one beside the track where none is mapped, and they vanish
   where their line leaves the map and come back later. Stations get name boards, lamps and shelters on their
   platforms, and a brick station building where none is mapped. The mapped steps onto platforms become

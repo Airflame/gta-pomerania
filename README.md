@@ -101,7 +101,7 @@ stay at ground level, the line above is raised over them and the passage under i
 | A / D or ← / → | steer |
 | Space | handbrake (drift) |
 | F / Enter | get in / out of a car; you can take any car, including traffic; board a train standing at a platform, or get off |
-| V / C | camera mode: chase / far / bonnet / top-down (on foot: over the shoulder / far / first person / top-down) |
+| V / C | camera mode: chase / far / bonnet / top-down (on foot: over the shoulder / far / first person / top-down; aboard a train: inside / chase / far / top-down) |
 | Mouse, wheel | look around the car (the camera swings back behind it when the mouse stands still), camera distance |
 | M | full map of the region (wheel: zoom, drag: pan): the city, towns and villages, and zoomed in the districts and street names; lakes and rivers; the borders of the powiats and gminas |
 | R (on the map) | railway map: only the railway lines, the stations and the trains on their way |
@@ -154,16 +154,23 @@ turns **Żabi Skok** ("the frog's leap"), a portal to all the others. Press E at
 Trains run on the real lines between the real stations. Walk onto a platform to see the next departures. In
 Koszalin the platforms stand high on the embankment: go down the stairs into the underpass and up to the other
 platform, as at the real station. Other high platforms have their mapped stairs, or stairs or a ramp at one end. When a
-train stands at the platform, press F to board it and ride along. Press F again at a stop to get off onto the
-platform. Press E to take over the driving: W powers, S brakes, and it is up to you to stop at the platforms. Press
-E again and the driver takes over. Cars wait at the level crossings while the barriers are down. Trains do not
+train stands at the platform, walk in through its open doors or press F to board it. You are then inside, in first
+person: walk about in the cars and through the passages between them, look out of the windows and take any seat.
+V switches between the inside and the views of the train from outside. At a stop, walk out or press F to get off.
+Go up to the driver's cab at the front and press E to take over the driving: W powers, S brakes, and it is up to you to
+stop at the platforms, where the doors open by themselves and shut again when you set off. Press E again and the
+driver takes over. The fastest trains run at 200 km/h. Where the line leaves the map, a train with you aboard waits at
+the edge for a moment and comes back the other way. Cars wait at the level crossings while the barriers are down. Trains do not
 stop for anything on the track, so they push cars aside. The railway map (M, then R) shows the lines in their colours,
 the stations, and where every train is and where it goes.
 
 | Key | Action |
 |---|---|
 | F | board a train standing at the platform / get off at a stop |
-| E | take over the driving / hand it back |
+| W / S, A / D | inside: walk (Shift: hurry) |
+| Mouse | inside: turn and look |
+| E | take a seat / get up; at the driver's cab, or seen from outside: take over the driving / hand it back |
+| V / C | inside / chase / far / top-down view |
 | W / S | driving: power / brake |
 
 ### Flying
@@ -216,8 +223,10 @@ A neon, synthwave take on the real place.
 * Bridge heights are worked out from OSM tags (`bridge`, `tunnel`, `layer`) and the network, not from surveyed
   clearances, so interchange ramps are approximate. Long tunnels are not modelled as cut-and-cover tubes under a hill;
   their road just stays on the ground.
-* Trains follow the real routes and stopping patterns, but not the real timetable: they run evenly spaced, as many
-  as the line has, and turn back at once at the end of the line on the map. Freight trains are left out.
+* Trains follow the real routes and stopping patterns, but not the real timetable: they run evenly spaced, much
+  more often than the real ones, and faster: the lines' speed limits are raised by two thirds, up to 200 km/h. To let
+  so many trains pass each other, the single-track lines have 23 passing loops that do not exist. Freight trains are
+  left out.
 * There are no pedestrians, police or missions; this version is purely about driving and exploring.
 
 ## Code layout
@@ -240,8 +249,8 @@ Each module starts with a comment saying what is in it and how it is divided.
 | `src/scenery/` | what stands in the world: generic `buildings` (styles, roofs, details), street furniture, walls, piers and boats (`props`), the hand-modelled `landmarks`, the `campus` of Politechnika Koszalińska, the `park` with the Filharmonia, the `mielno` resort, the shopping `malls` Forum and Emka (outside in the world, inside as locations; their `entrances`), the `zabka` stores (likewise: finding their `sites`, the `front`, the `plan` of the inside and what is in it, the `portal`), the `landing` before a door, railway `stations` (platforms, their stairs, ramps and underpasses, station buildings, level crossings); shared mesh `shapes` and `lettering` |
 | `src/environment/` | the sky and the climate: the day and night cycle (`daynight`), the calendar (`season`), and the `weather` (spells, lightning, its look on the sky and the light, rain and snow) |
 | `src/render/` | miniquad renderer: meshes (`mesh`; the uv codes of what is drawn on them: `patterns`), GPU chunks, frustum `culling`, shader uniforms (`draw_uniforms`: those that change from draw to draw), the precipitation pass, the `water` pass (lakes, rivers and the sea with its waves), the `shadows` (cascaded shadow maps of the sun and the moon near the camera, cached maps of theirs out to the light distance, and a cached shadow map for each of the coloured `lights`, which light the scene per pixel; `light_data` hands them to the shader in a float texture and `light_tiles` lists the lights reaching each tile of the screen); GLSL shaders in `src/render/shaders/` (`ground.glsl`: picks the pattern of a ground cover; `nature.glsl`: the natural ones and the foliage; `paving.glsl`: asphalt, slabs, setts and the like; `facades.glsl`: walls, windows, shop fronts, roofs and bark; `patterns.glsl`: what these share; `shadows.glsl` and `lights.glsl`: looking up the shadow maps and adding the lights; `shadow.vert`/`.frag`: the depth-only shadow pass) |
-| `src/vehicle/` | vehicles: kinds, ground contact and collisions; `car` (driving, driving into the water, AI traffic, models), `aircraft` (flight, tractor beam, models, the light of their lamps) and `train` (consists, running to the timetable on reserved track, models) |
-| `src/game/` | the game loop: camera, input (`controls`, the mouse `pointer`), walking, wading and swimming (`on_foot`), the jointed and animated `person`, the player's and parked vehicles, `traffic` around the player and the `pedestrians` on the pavements and paths (their routes, what they do about cars, drawing them near and far; both appear at places picked by `spawn_area`), the `trains` (riding and driving them, the level crossings, the departure boards), where the game starts (`starting_place`), going through doors (`doors`), the assistant and the portal in the stores (`zabka`), drawing the scene and the HUD (`scene`, `overlay`), the shadow passes (`shadows`) and the lights near the camera (`lights`) |
+| `src/vehicle/` | vehicles: kinds, ground contact and collisions; `car` (driving, driving into the water, AI traffic, models), `aircraft` (flight, tractor beam, models, the light of their lamps) and `train` (consists, the `layout` of the cars inside, running on reserved track, the cars' `models` inside and out) |
+| `src/game/` | the game loop: camera, input (`controls`, the mouse `pointer`), walking, wading and swimming (`on_foot`), the jointed and animated `person`, the player's and parked vehicles, `traffic` around the player and the `pedestrians` on the pavements and paths (their routes, what they do about cars, drawing them near and far; both appear at places picked by `spawn_area`), the `trains` (walking about `aboard` them and driving them, the level crossings, the departure boards), where the game starts (`starting_place`), going through doors (`doors`), the assistant and the portal in the stores (`zabka`), drawing the scene and the HUD (`scene`, `overlay`), the shadow passes (`shadows`) and the lights near the camera (`lights`) |
 | `src/ui/` | the HUD (neon text, logo, fonts, text cache), the window `icon`, the minimap and full map (`map/`: borders, the names of places, lakes, rivers and streets, the `railway` map, and the `network` of Żabka stores as a hologram), the menus, the loading screen |
 | `tools/pbf2json` | separate tool: converts an `.osm.pbf` extract into the game's Overpass-style JSON |
 | `tools/dem` | separate tool: builds `assets/koszalin_dem.bin` from Terrain Tiles |
@@ -256,7 +265,8 @@ Debug flags for automated screenshots:
 latitude and longitude. `--eye lat,lon,height --look lat,lon,height` fixes the camera anywhere, for close-ups;
 both heights are metres above the ground there. `--walk lat,lon` starts on foot there, inside a mall or a Żabka if the point is in
 one (`--walk lat,lon,6` on the floor 6 m up, e.g. a mall's upper storey), facing `--yaw`. `--train 3` starts aboard a
-train (the fourth of those on the map, counting round).
+train (the fourth of those on the map, counting round), in its first car or in `--car 1`, on `--seat 9` or at the
+controls with `--drive`, looking `--yaw` to the right of the way it goes; `--cam chase` shows it from outside.
 `--time 12` or `--time 21:30` sets the starting time of day. `--season winter` and `--weather rain` hold a season or
 the weather (`auto` lets them change; both are also kept in `settings.json`), and `--date 07-15` starts the calendar on a
 given day. Screenshots use a fixed seed for the weather, so they come out the same each time. `--fly 120` starts in a plane flying 120 m up

@@ -49,9 +49,12 @@ pub const MATERIAL_POOL_TINT: u8 = 176;
 /// tree crowns: plain, but coloured by the season (uv.x: the crown's kind and seed, see `leaf_uv`)
 pub const MATERIAL_LEAF: u8 = 160;
 /// indoors: lit by its own lamps, not by the sun, the time of day or the weather, in a pastel haze
+/// (multiplied by the per-draw tint)
 pub const MATERIAL_INDOOR: u8 = 224;
 /// additive light indoors: on day and night
 pub const MATERIAL_ADDITIVE_INDOOR: u8 = 208;
+/// window glass: the sky's reflection in it (additive)
+pub const MATERIAL_GLASS: u8 = 144;
 
 /// A colour with the face shading of the baked light for a face with this normal.
 pub fn shade(color: [u8; 3], normal: Vec3) -> [u8; 3] {

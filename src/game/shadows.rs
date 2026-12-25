@@ -76,7 +76,8 @@ impl Game {
             self.draw_vehicle(vehicle);
         }
         self.draw_pedestrian_sun_shadows();
-        self.trains.draw_opaque(renderer, &self.world, camera, SUN_SHADOW_DISTANCE + TRAIN_MARGIN);
+        self.trains.draw_opaque(renderer, &self.world, camera, SUN_SHADOW_DISTANCE + TRAIN_MARGIN, None);
+        self.draw_passenger();
         if let Some(person) = &self.on_foot {
             self.person_model.draw(renderer, &person.pose(self.camera.pitch), &PLAYER_LOOK);
         }
@@ -107,7 +108,7 @@ impl Game {
                 self.draw_vehicle(&self.vehicles[*index]);
             }
             self.draw_pedestrian_lamp_shadows(&near.people, plan, light.range);
-            self.trains.draw_opaque(renderer, &self.world, plan, light.range + TRAIN_CAR_REACH);
+            self.trains.draw_opaque(renderer, &self.world, plan, light.range + TRAIN_CAR_REACH, None);
         }
         if let Some(person) = &self.on_foot
             && person.position.distance(plan) < light.range + VEHICLE_REACH

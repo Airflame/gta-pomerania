@@ -68,7 +68,7 @@ use pedestrians::Pedestrians;
 use person::PersonModel;
 use pointer::Pointer;
 use traffic::Traffic;
-use trains::TrainSystem;
+use trains::{Passenger, TrainSystem};
 
 /// Things further apart in height than this are on different levels (a bridge and the road
 /// under it), m.
@@ -131,6 +131,8 @@ pub struct Game {
     trains: TrainSystem,
     /// the train the player rides (when neither on foot nor in a vehicle)
     riding: Option<usize>,
+    /// the player aboard it
+    passenger: Passenger,
     camera: Camera,
     show_map: bool,
     /// the full-screen map shows the railway instead of the region
@@ -219,6 +221,7 @@ impl Game {
             on_foot: None,
             trains,
             riding: None,
+            passenger: Passenger::new(),
             camera: Camera::new(args.camera.unwrap_or(CameraMode::Chase), args.pitch, args.zoom),
             show_map: args.map,
             railway_map: args.railway_map,
@@ -296,7 +299,7 @@ impl Game {
             }
         }
         if let Some(number) = args.train {
-            self.ride_train(number);
+            self.ride_train(number, args);
         }
         self.show_message("Welcome to Koszalin! Press H for controls.");
         if args.store_map {
@@ -402,7 +405,7 @@ impl Game {
         self.walk(arrows, dt);
         self.use_doors();
         self.move_vehicles(arrows, dt);
-        self.update_trains(dt);
+        self.update_trains(arrows, dt);
         self.run_tractor_beam(dt);
         self.drive_traffic(dt);
         self.collide_vehicles();

@@ -89,7 +89,7 @@ impl Game {
             self.show_help = !self.show_help;
         }
         if is_key_pressed(KeyCode::V) || is_key_pressed(KeyCode::C) {
-            self.camera.mode = self.camera.mode.next();
+            self.step_camera_mode();
         }
         if is_key_pressed(KeyCode::F) || is_key_pressed(KeyCode::Enter) {
             self.get_in_or_out();
@@ -200,7 +200,7 @@ impl Game {
         }
     }
 
-    /// Mouse: on foot it turns the player and looks up and down (held middle button: looks around
+    /// Mouse: on foot and inside a train it turns the player and looks up and down (held middle button: looks around
     /// them); in a vehicle it turns the camera round it and up and down, and the camera swings
     /// back behind it when the mouse stands still; the wheel sets the camera's distance. On the
     /// map it pans and zooms.
@@ -221,13 +221,18 @@ impl Game {
                 self.camera.zoom = (self.camera.zoom * if wheel > 0.0 { CAMERA_ZOOM_STEP } else { 1.0 / CAMERA_ZOOM_STEP }).clamp(MIN_CAMERA_ZOOM, MAX_CAMERA_ZOOM);
             }
             let turn = moved * LOOK_PER_PIXEL * self.settings.mouse_sensitivity;
-            if let Some(person) = self.on_foot.as_mut() {
+            let in_train = self.inside_train();
+            let looker = match self.on_foot.as_mut() {
+                Some(person) => Some(&mut person.heading),
+                None => in_train.then_some(&mut self.passenger.heading),
+            };
+            if let Some(heading) = looker {
                 let free_look = is_mouse_button_down(MouseButton::Middle);
                 if free_look {
                     self.camera.orbit += turn.x;
                 } else {
                     if self.pointer.caught {
-                        person.heading = (person.heading + turn.x).rem_euclid(TAU);
+                        *heading = (*heading + turn.x).rem_euclid(TAU);
                     }
                     self.camera.orbit = lerp_angle(self.camera.orbit, 0.0, (ORBIT_RETURN_RATE * dt).min(1.0));
                 }

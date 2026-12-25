@@ -10,10 +10,10 @@ pub enum CarKind {
     ElectricMiddle,
     /// the end car of a diesel multiple unit, with a cab and the engine's exhaust on the roof
     DieselCab,
-    /// an electric locomotive
-    Locomotive,
-    /// a long-distance carriage
-    Carriage,
+    /// the end car of a high-speed trainset, with a cab in its long nose
+    ExpressCab,
+    /// a middle car of a high-speed trainset
+    ExpressMiddle,
     /// the narrow-gauge diesel locomotive
     NarrowLocomotive,
     /// a narrow-gauge carriage with open sides
@@ -34,16 +34,16 @@ pub struct CarSpec {
 impl CarKind {
     /// Every kind, in the order of the train models.
     pub const ALL: [CarKind; 7] =
-        [CarKind::ElectricCab, CarKind::ElectricMiddle, CarKind::DieselCab, CarKind::Locomotive, CarKind::Carriage, CarKind::NarrowLocomotive, CarKind::NarrowCarriage];
+        [CarKind::ElectricCab, CarKind::ElectricMiddle, CarKind::DieselCab, CarKind::ExpressCab, CarKind::ExpressMiddle, CarKind::NarrowLocomotive, CarKind::NarrowCarriage];
 
     pub fn spec(self) -> CarSpec {
         let spec = |length, width, height, bogie_offset| CarSpec { length, width, height, bogie_offset };
         match self {
-            CarKind::ElectricCab => spec(21.0, 2.9, 4.1, 7.5),
-            CarKind::ElectricMiddle => spec(18.0, 2.9, 4.1, 6.5),
-            CarKind::DieselCab => spec(21.5, 2.9, 3.9, 7.5),
-            CarKind::Locomotive => spec(18.5, 3.0, 4.3, 5.2),
-            CarKind::Carriage => spec(26.4, 2.9, 4.05, 9.5),
+            CarKind::ElectricCab => spec(22.0, 2.9, 4.04, 7.5),
+            CarKind::ElectricMiddle => spec(19.0, 2.9, 4.04, 6.7),
+            CarKind::DieselCab => spec(22.0, 2.9, 4.04, 7.5),
+            CarKind::ExpressCab => spec(26.0, 2.9, 4.04, 8.4),
+            CarKind::ExpressMiddle => spec(24.5, 2.9, 4.04, 8.8),
             CarKind::NarrowLocomotive => spec(10.0, 2.5, 3.4, 3.0),
             CarKind::NarrowCarriage => spec(10.5, 2.4, 3.2, 3.2),
         }
@@ -56,7 +56,7 @@ impl CarKind {
 
     /// Has it a cab (and so head and tail lamps) at its front?
     pub fn has_cab(self) -> bool {
-        matches!(self, CarKind::ElectricCab | CarKind::DieselCab | CarKind::Locomotive | CarKind::NarrowLocomotive)
+        matches!(self, CarKind::ElectricCab | CarKind::DieselCab | CarKind::ExpressCab | CarKind::NarrowLocomotive)
     }
 }
 
@@ -77,7 +77,7 @@ pub enum Consist {
     Electric(u8),
     /// a two-car diesel multiple unit (Polregio, on the lines without wires)
     Diesel,
-    /// a locomotive and carriages (PKP Intercity)
+    /// a high-speed trainset (PKP Intercity)
     Intercity,
     /// the narrow-gauge tourist train: a diesel locomotive and two carriages
     NarrowGauge,
@@ -91,24 +91,25 @@ pub struct Performance {
     pub braking: f32,
 }
 
-/// The carriages behind an Intercity locomotive, and the narrow-gauge locomotive.
-const INTERCITY_CARRIAGES: usize = 4;
+/// The middle cars of an Intercity trainset, and the carriages behind the narrow-gauge locomotive.
+const INTERCITY_MIDDLE_CARS: usize = 3;
 const NARROW_GAUGE_CARRIAGES: usize = 2;
 
 impl Consist {
     /// The cars, front to back.
     pub fn cars(self) -> Vec<Car> {
         let car = |kind, reversed| Car { kind, reversed };
+        // a cab at either end, `count` cars between them
+        let unit = |cab, middle, count| {
+            let mut cars = vec![car(cab, false)];
+            cars.extend(std::iter::repeat_n(car(middle, false), count));
+            cars.push(car(cab, true));
+            cars
+        };
         match self {
-            Consist::Electric(count) => {
-                let middles = (count as usize).saturating_sub(2);
-                let mut cars = vec![car(CarKind::ElectricCab, false)];
-                cars.extend(std::iter::repeat_n(car(CarKind::ElectricMiddle, false), middles));
-                cars.push(car(CarKind::ElectricCab, true));
-                cars
-            }
-            Consist::Diesel => vec![car(CarKind::DieselCab, false), car(CarKind::DieselCab, true)],
-            Consist::Intercity => std::iter::once(car(CarKind::Locomotive, false)).chain(std::iter::repeat_n(car(CarKind::Carriage, false), INTERCITY_CARRIAGES)).collect(),
+            Consist::Electric(count) => unit(CarKind::ElectricCab, CarKind::ElectricMiddle, (count as usize).saturating_sub(2)),
+            Consist::Diesel => unit(CarKind::DieselCab, CarKind::DieselCab, 0),
+            Consist::Intercity => unit(CarKind::ExpressCab, CarKind::ExpressMiddle, INTERCITY_MIDDLE_CARS),
             Consist::NarrowGauge => std::iter::once(car(CarKind::NarrowLocomotive, false)).chain(std::iter::repeat_n(car(CarKind::NarrowCarriage, false), NARROW_GAUGE_CARRIAGES)).collect(),
         }
     }
@@ -122,11 +123,11 @@ impl Consist {
     pub fn performance(self) -> Performance {
         let performance = |max_speed, acceleration, braking| Performance { max_speed, acceleration, braking };
         match self {
-            // 120 km/h, 160 km/h and 30 km/h
-            Consist::Electric(_) => performance(33.3, 0.9, 0.8),
-            Consist::Diesel => performance(33.3, 0.7, 0.8),
-            Consist::Intercity => performance(44.4, 0.5, 0.7),
-            Consist::NarrowGauge => performance(8.3, 0.35, 0.5),
+            // 180 km/h, 160 km/h, 200 km/h and 50 km/h
+            Consist::Electric(_) => performance(50.0, 1.3, 1.2),
+            Consist::Diesel => performance(44.4, 1.1, 1.1),
+            Consist::Intercity => performance(55.6, 1.0, 1.1),
+            Consist::NarrowGauge => performance(13.9, 0.5, 0.7),
         }
     }
 }

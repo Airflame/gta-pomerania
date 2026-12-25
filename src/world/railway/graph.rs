@@ -32,9 +32,18 @@ const SERVICE_TRACK_SPEED: f32 = 11.1;
 const NARROW_GAUGE_SPEED: f32 = 8.3;
 /// km/h -> m/s
 const MS_PER_KMH: f32 = 1.0 / 3.6;
+/// The lines are rebuilt for this many times their real speeds (120 km/h becomes 200), up to this
+/// speed, m/s (200 km/h).
+const LINE_UPGRADE: f32 = 5.0 / 3.0;
+const MAX_LINE_SPEED: f32 = 55.6;
 
-/// The speed limit of a railway (m/s): its `maxspeed` tag in km/h, or one for its kind.
+/// The speed trains may run at on a railway (m/s): its real limit, upgraded.
 fn line_speed(tags: &Tags, gauge: Gauge) -> f32 {
+    (real_line_speed(tags, gauge) * LINE_UPGRADE).min(MAX_LINE_SPEED)
+}
+
+/// The real speed limit of a railway (m/s): its `maxspeed` tag in km/h, or one for its kind.
+fn real_line_speed(tags: &Tags, gauge: Gauge) -> f32 {
     if let Some(speed) = tags.get("maxspeed").and_then(|value| value.split(|character: char| !character.is_ascii_digit()).next()).and_then(|digits| digits.parse::<f32>().ok()) {
         return speed * MS_PER_KMH;
     }

@@ -1,10 +1,12 @@
 //! A train running its service: away off the map, running along its route (braking in time for
 //! speed limits, its next stop and the end of the line it holds) or standing at a stop, and
-//! turning back at a terminus. The player can ride along or drive it.
+//! turning back at a terminus. At a stop its doors open towards the platform, and shut before it
+//! leaves. The player can ride along or drive it.
 
 use super::consist::{Car, Performance};
-use super::dispatch::Dispatch;
-use crate::world::railway::{Railway, Route, StationKind, END_MARGIN};
+use super::dispatch::{Claim, Dispatch, Plan};
+use crate::world::perp;
+use crate::world::railway::{Railway, Route, StationKind, Step, END_MARGIN};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum TrainState {
@@ -12,7 +14,7 @@ pub enum TrainState {
     /// from now, once the line ahead is free
     Away { left: f32 },
     Running,
-    /// at a stop, leaving this many seconds from now
+    /// at a stop, leaving this many seconds from now at the earliest
     Dwelling { left: f32 },
 }
 
@@ -44,6 +46,10 @@ pub struct Train {
     released: usize,
     /// how long it has been held up for the line ahead, s
     waiting: f32,
+    /// how far its doors are open (0 shut, 1 open), and those of which sides open at this stop
+    /// (left and right, seen the way it goes)
+    pub doors: f32,
+    door_sides: [bool; 2],
     pub rider: Option<Rider>,
     /// the player's controls when driving: -1 (full brake) to 1 (full power)
     pub throttle: f32,
@@ -51,14 +57,28 @@ pub struct Train {
 
 /// How long trains stand at halts and stations, at a terminus before turning back, and how long
 /// they are away off the map before coming back, s.
-const HALT_DWELL: f32 = 20.0;
-const STATION_DWELL: f32 = 40.0;
-const TERMINUS_DWELL: f32 = 90.0;
-pub const OFF_MAP_TIME: f32 = 300.0;
+const HALT_DWELL: f32 = 18.0;
+const STATION_DWELL: f32 = 25.0;
+const TERMINUS_DWELL: f32 = 45.0;
+pub const OFF_MAP_TIME: f32 = 60.0;
+/// With the player aboard it stands at the edge at least this long, s.
+const EDGE_TIME: f32 = 8.0;
 /// A train asks for the line ahead this far before it would have to start braking for its end, m.
 const AUTHORITY_LOOKAHEAD: f32 = 400.0;
 /// A train kept waiting this long for the line is let go anyway (so no tangle lasts for ever), s.
-const MAX_WAIT: f32 = 180.0;
+/// Waiting for one to come the whole way along a single track takes up to about 15 minutes.
+const MAX_WAIT: f32 = 1800.0;
+/// The doors take this long to open or shut; a train starts to shut them this long before it is to
+/// leave, once the line ahead is free, s. People can pass while they are open this far.
+const DOOR_TIME: f32 = 1.6;
+const SHUTTING_TIME: f32 = 2.5;
+const PASSABLE_DOORS: f32 = 0.7;
+/// The platform at a stop is looked for this far beside the middle of the track, m.
+const PLATFORM_PROBES: [f32; 3] = [2.0, 2.6, 3.4];
+/// A train at a stop asks for the line ahead this long before it leaves, s.
+const ROUTE_SETTING_TIME: f32 = 5.0;
+/// A train held up asks for the line again this often, s.
+const ASK_INTERVAL: f32 = 1.0;
 /// A train away off the map tries again this often when the line is taken, s.
 const APPEAR_RETRY: f32 = 10.0;
 /// A train comes to rest at a stop when its front is this near the stopping point, m; it creeps
@@ -91,13 +111,16 @@ impl Train {
             authority: 0.0,
             released: 0,
             waiting: 0.0,
+            doors: 0.0,
+            door_sides: [false; 2],
             rider: None,
             throttle: 0.0,
         }
     }
 
+    /// Is it on the map? (Where the player is, it is seen also at its edge.)
     pub fn visible(&self) -> bool {
-        !matches!(self.state, TrainState::Away { .. })
+        !matches!(self.state, TrainState::Away { .. }) || self.rider.is_some()
     }
 
     pub fn standing(&self) -> bool {
@@ -108,9 +131,33 @@ impl Train {
         self.front - self.length
     }
 
-    /// Is it standing, held up by a train on the line ahead?
+    /// Is it standing, on the line or at a stop, held up by a train on the line ahead?
     pub fn held_up(&self) -> bool {
-        self.state == TrainState::Running && self.waiting > 0.0
+        self.standing() && self.waiting > 0.0
+    }
+
+    /// Can people pass through the doors on the left and on the right of the car numbered `car`,
+    /// as seen along its own front?
+    pub fn open_doors(&self, car: usize) -> [bool; 2] {
+        self.door_openness(car).map(|open| open > PASSABLE_DOORS)
+    }
+
+    /// How far the doors on the left and on the right of the car numbered `car` are open (0..1),
+    /// as seen along its own front.
+    pub fn door_openness(&self, car: usize) -> [f32; 2] {
+        let [left, right] = self.door_sides.map(|side| if side { self.doors } else { 0.0 });
+        if self.cars[car].reversed { [right, left] } else { [left, right] }
+    }
+
+    /// The car the driver sits in: the leading one, or on a train with a cab at one end only, the
+    /// one with that.
+    pub fn cab_car(&self) -> usize {
+        self.cars.iter().position(|car| car.kind.has_cab()).unwrap_or(0)
+    }
+
+    /// Is the player driving it?
+    pub fn driven(&self) -> bool {
+        self.rider.is_some_and(|rider| rider.driving)
     }
 
     /// The highest speed the line allows where it is now, m/s.
@@ -124,22 +171,54 @@ impl Train {
         (stop.distance + self.length * 0.5).clamp(self.length + END_MARGIN, route.path.length() - END_MARGIN)
     }
 
-    /// How far its front may go: the end of the line it holds, or with the player aboard, the last
-    /// stop before the line leaves the map.
+    /// How far its front may go: the end of the line it holds, or with the player aboard, the edge
+    /// of the map.
     fn limit_of_travel(&self, route: &Route) -> f32 {
-        match (self.rider, route.ends_off_map, route.stops.len()) {
-            // (where it is, if it is already past that stop)
-            (Some(_), true, count) if count > 0 => self.authority.min(self.stopping_point(route, count - 1).max(self.front)),
-            _ => self.authority,
-        }
+        if self.rider.is_some() { self.authority.min(route.path.length() - END_MARGIN) } else { self.authority }
     }
 
-    /// The edges of the path's segments between distances `from` and `to`.
-    fn edges_between(route: &Route, from: f32, to: f32) -> Vec<u32> {
+    /// The steps of the path between distances `from` and `to`.
+    fn steps_between(route: &Route, from: f32, to: f32) -> Vec<Step> {
         let path = &route.path;
         let first = path.distances.partition_point(|start| *start <= from).saturating_sub(1);
         let last = path.distances.partition_point(|start| *start < to).saturating_sub(1).min(path.steps.len() - 1);
-        (first..=last.max(first)).map(|segment| path.steps[segment].edge).collect()
+        path.steps[first..=last.max(first)].to_vec()
+    }
+
+    /// The line from `from` on to the first hold after `after` on route `route_index`, that hold,
+    /// and the next one where trains pass.
+    fn claim(&self, railway: &Railway, route_index: usize, from: f32, after: f32) -> Option<(Claim, f32, f32)> {
+        let route = &railway.routes[route_index];
+        let first = route.holds.iter().position(|hold| hold.distance > after + STOP_TOLERANCE)?;
+        let hold = route.holds[first];
+        let passing = route.holds[first..].iter().find(|next| next.passing).map_or(route.path.length(), |next| next.distance);
+        let beyond = if hold.passing { Vec::new() } else { Self::steps_between(route, hold.distance, passing) };
+        let place = self.standing_at(railway, route_index, passing).0;
+        Some((Claim { taken: Self::steps_between(route, from, hold.distance), beyond, place }, hold.distance, passing))
+    }
+
+    /// What it stands on at `hold`, a hold of route `route_index` where trains pass (nothing if the
+    /// line leaves the map there), and from which route and distance it goes on: at the end of the
+    /// route it has turned back.
+    fn standing_at(&self, railway: &Railway, route_index: usize, hold: f32) -> (Vec<Step>, usize, f32) {
+        let route = &railway.routes[route_index];
+        if route.holds.last().is_some_and(|last| hold < last.distance - STOP_TOLERANCE) {
+            return (Self::steps_between(route, hold - self.length, hold), route_index, hold);
+        }
+        if route.ends_off_map || route.stops.is_empty() {
+            return (Vec::new(), route_index, route.path.length());
+        }
+        let back_index = railway.return_route(route_index);
+        let back = &railway.routes[back_index];
+        let new_front = back.path.length() - (self.stopping_point(route, route.stops.len() - 1) - self.length);
+        (Self::steps_between(back, new_front - self.length, new_front), back_index, new_front)
+    }
+
+    /// What it does from `hold` on, a hold of route `route_index` where trains pass.
+    fn plan_from(&self, railway: &Railway, route_index: usize, hold: f32) -> Plan {
+        let (resting, next_route, front) = self.standing_at(railway, route_index, hold);
+        let next = self.claim(railway, next_route, front, front).map(|(claim, ..)| claim).unwrap_or_default();
+        Plan { resting, next }
     }
 
     /// Moves the train on by `dt` seconds. `index` is its own index (its name in `dispatch`).
@@ -154,32 +233,43 @@ impl Train {
                 return;
             }
             TrainState::Dwelling { left } => {
-                let left = (left - dt).max(0.0);
-                self.state = TrainState::Dwelling { left };
                 self.extend_authority(index, railway, dispatch, dt);
                 let route = &railway.routes[self.route];
                 let at_end = self.next_stop >= route.stops.len();
-                if left <= 0.0 {
-                    if at_end && !route.ends_off_map {
+                let turns_back = at_end && !route.ends_off_map;
+                let ready = turns_back || if self.driven() { self.throttle > 0.0 } else { self.waiting <= 0.0 };
+                let left = (left - dt).max(if ready { 0.0 } else { SHUTTING_TIME });
+                self.state = TrainState::Dwelling { left };
+                let shutting = ready && left < SHUTTING_TIME;
+                self.doors = (self.doors + if shutting { -dt } else { dt } / DOOR_TIME).clamp(0.0, 1.0);
+                if left <= 0.0 && self.doors <= 0.0 {
+                    if turns_back {
                         self.turn_back(index, railway, dispatch);
-                    } else if !(at_end && self.rider.is_some()) {
-                        // (with the player aboard, it stays at the last stop before the edge of the map)
+                    } else {
                         self.state = TrainState::Running;
                     }
                 }
             }
             TrainState::Running => {
+                self.doors = 0.0;
                 self.extend_authority(index, railway, dispatch, dt);
                 self.drive(railway, dt);
             }
         }
         self.release_behind(index, railway, dispatch);
         let route = &railway.routes[self.route];
-        if route.ends_off_map && self.front >= route.path.length() - END_MARGIN && self.rider.is_none() {
-            // off the edge of the map: back later the other way
+        if route.ends_off_map && self.front >= route.path.length() - END_MARGIN - STOP_TOLERANCE {
+            // off the edge of the map: back later the other way. With the player aboard it stands
+            // there meanwhile, out of the other trains' way as if it were off the map.
             dispatch.release_all(index);
             self.route = railway.return_route(self.route);
-            self.state = TrainState::Away { left: OFF_MAP_TIME };
+            self.state = TrainState::Away { left: if self.rider.is_some() { EDGE_TIME } else { OFF_MAP_TIME } };
+            if self.rider.is_some() {
+                self.lead_with_last_car();
+                self.front = self.length + END_MARGIN;
+                self.speed = 0.0;
+                self.next_stop = 0;
+            }
         }
     }
 
@@ -189,8 +279,8 @@ impl Train {
         let route = &railway.routes[self.route];
         let at_station = !route.starts_off_map && !route.stops.is_empty();
         let front = if at_station { self.stopping_point(route, 0) } else { self.length + END_MARGIN };
-        let Some(&first_hold) = route.holds.iter().find(|hold| **hold > front) else { return };
-        if !dispatch.try_reserve(index, &Self::edges_between(route, front - self.length, first_hold)) {
+        let Some((claim, first_hold, passing)) = self.claim(railway, self.route, front - self.length, front) else { return };
+        if !dispatch.try_reserve(index, claim, self.plan_from(railway, self.route, passing), 0.0, true) {
             self.state = TrainState::Away { left: APPEAR_RETRY };
             return;
         }
@@ -202,9 +292,10 @@ impl Train {
             self.speed = 0.0;
             self.next_stop = 1;
             self.state = TrainState::Dwelling { left: TERMINUS_DWELL };
+            self.door_sides = Self::platform_sides(railway, route, route.stops[0].distance);
         } else {
             self.next_stop = 0;
-            self.speed = self.allowed_speed(route, false, 0.0);
+            self.speed = if self.rider.is_some() { 0.0 } else { self.allowed_speed(route, false, 0.0) };
             self.state = TrainState::Running;
         }
     }
@@ -212,24 +303,40 @@ impl Train {
     /// Takes the line up to the next hold when the train is near the end of what it holds.
     fn extend_authority(&mut self, index: usize, railway: &Railway, dispatch: &mut Dispatch, dt: f32) {
         let route = &railway.routes[self.route];
-        let Some(&next_hold) = route.holds.iter().find(|hold| **hold > self.authority + STOP_TOLERANCE) else { return };
+        if self.authority >= route.path.length() - END_MARGIN {
+            return;
+        }
+        // (while it has yet to call at a stop, or stands at one for a while, others may use the line)
+        let stops_first = self.next_stop < route.stops.len() && self.stopping_point(route, self.next_stop) <= self.authority && !self.driven();
+        let stays = matches!(self.state, TrainState::Dwelling { left } if left > ROUTE_SETTING_TIME);
+        if stops_first || stays {
+            return;
+        }
         let braking_distance = self.speed * self.speed / (2.0 * self.performance.braking);
         if self.front + braking_distance + AUTHORITY_LOOKAHEAD < self.authority {
             return;
         }
-        let edges = Self::edges_between(route, self.authority, next_hold);
-        if dispatch.try_reserve(index, &edges) {
+        // (standing, it counts the time it waits, and asks again every so often)
+        let standing = self.speed < STANDING_SPEED;
+        let waited_before = self.waiting;
+        if standing {
+            self.waiting += dt;
+            if waited_before > 0.0 && (waited_before / ASK_INTERVAL).floor() == (self.waiting / ASK_INTERVAL).floor() {
+                return;
+            }
+        }
+        let Some((claim, next_hold, passing)) = self.claim(railway, self.route, self.authority, self.authority) else { return };
+        let plan = self.plan_from(railway, self.route, passing);
+        let passable = route.holds.iter().any(|hold| hold.passing && (hold.distance - self.authority).abs() < STOP_TOLERANCE);
+        if dispatch.try_reserve(index, claim.clone(), plan.clone(), self.waiting, passable) {
             self.authority = next_hold;
             self.waiting = 0.0;
             return;
         }
-        if self.speed < STANDING_SPEED {
-            self.waiting += dt;
-            if self.waiting > MAX_WAIT {
-                dispatch.reserve(index, &edges);
-                self.authority = next_hold;
-                self.waiting = 0.0;
-            }
+        if standing && self.waiting > MAX_WAIT {
+            dispatch.reserve(index, &claim.taken, plan);
+            self.authority = next_hold;
+            self.waiting = 0.0;
         }
     }
 
@@ -274,7 +381,7 @@ impl Train {
     /// the line it holds).
     fn drive(&mut self, railway: &Railway, dt: f32) {
         let route = &railway.routes[self.route];
-        let driven = self.rider.is_some_and(|rider| rider.driving);
+        let driven = self.driven();
         let allowed = self.allowed_speed(route, driven, self.speed * dt);
         let Performance { acceleration, braking, .. } = self.performance;
         let wanted = if driven {
@@ -322,10 +429,10 @@ impl Train {
     /// Stands at the next stop for as long as its kind of stop asks.
     fn call_at_stop(&mut self, railway: &Railway, route: &Route) {
         let station = &railway.scenery.stations[route.stops[self.next_stop].station as usize];
+        self.door_sides = Self::platform_sides(railway, route, route.stops[self.next_stop].distance);
         self.next_stop += 1;
         let last = self.next_stop >= route.stops.len();
-        let driven = self.rider.is_some_and(|rider| rider.driving);
-        let dwell = match (driven, last && !route.ends_off_map, station.kind) {
+        let dwell = match (self.driven(), last && !route.ends_off_map, station.kind) {
             // the player leaves when they like, but turning back takes a while
             (true, false, _) => 0.0,
             (true, true, _) => HALT_DWELL,
@@ -334,6 +441,15 @@ impl Train {
             (false, false, StationKind::Halt) => HALT_DWELL,
         };
         self.state = TrainState::Dwelling { left: dwell };
+    }
+
+    /// On which sides of the track (left, right) there is a platform at `distance` along `route`:
+    /// on the right if none is found.
+    fn platform_sides(railway: &Railway, route: &Route, distance: f32) -> [bool; 2] {
+        let place = route.path.at(distance);
+        let right = perp(place.direction);
+        let sides = [-1.0, 1.0].map(|side| PLATFORM_PROBES.iter().any(|across| railway.platform_top(place.point + right * (side * across)).is_some()));
+        if sides == [false; 2] { [false, true] } else { sides }
     }
 
     /// Gives back the edges its back has passed.
@@ -346,29 +462,38 @@ impl Train {
         }
     }
 
-    /// At the end of its route at a terminus: sets off back on the service's other route, its
-    /// last car now leading.
+    /// At the end of its route: sets off back on the service's other route, its last car now
+    /// leading.
     fn turn_back(&mut self, index: usize, railway: &Railway, dispatch: &mut Dispatch) {
-        self.route = railway.return_route(self.route);
-        let route = &railway.routes[self.route];
         // the new front is where the back was: the routes share these tracks the other way round
         let rear = self.rear();
+        self.route = railway.return_route(self.route);
+        let route = &railway.routes[self.route];
         let new_front = route.path.length() - rear;
         dispatch.release_all(index);
-        dispatch.reserve(index, &Self::edges_between(route, new_front - self.length, new_front));
+        let standing_on = Self::steps_between(route, new_front - self.length, new_front);
+        let next = self.claim(railway, self.route, new_front, new_front).map(|(claim, ..)| claim).unwrap_or_default();
+        dispatch.reserve(index, &standing_on, Plan { resting: standing_on.clone(), next });
         self.front = new_front;
         self.authority = new_front;
         self.released = route.path.distances.partition_point(|start| *start <= new_front - self.length).saturating_sub(1);
         self.next_stop = route.stops.iter().enumerate().position(|(stop, _)| self.stopping_point(route, stop) > new_front + TURN_BACK_SLACK).unwrap_or(route.stops.len());
+        self.lead_with_last_car();
+        self.speed = 0.0;
+        self.waiting = 0.0;
+        self.state = TrainState::Running;
+    }
+
+    /// Sets it going the other way where it stands: its last car now leads.
+    fn lead_with_last_car(&mut self) {
         self.cars.reverse();
         for car in &mut self.cars {
             car.reversed = !car.reversed;
         }
+        let cab_car = self.cab_car();
         if let Some(rider) = &mut self.rider {
-            rider.car = self.cars.len() - 1 - rider.car;
+            // (the driver walks to the cab at the other end)
+            rider.car = if rider.driving { cab_car } else { self.cars.len() - 1 - rider.car };
         }
-        self.speed = 0.0;
-        self.waiting = 0.0;
-        self.state = TrainState::Running;
     }
 }

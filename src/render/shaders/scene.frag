@@ -24,6 +24,7 @@ const float MATERIAL_WET = 64.0;
 const float MATERIAL_ADDITIVE = 96.0;
 const float MATERIAL_POOL = 112.0;
 const float MATERIAL_GLOW = 128.0;
+const float MATERIAL_GLASS = 144.0;
 const float MATERIAL_LEAF = 160.0;
 const float MATERIAL_POOL_TINT = 176.0;
 const float MATERIAL_ADDITIVE_TINT = 192.0;
@@ -41,6 +42,12 @@ const vec3 INDOOR_HAZE = vec3(1.0, 0.80, 0.93);
 const float INDOOR_HAZE_START = 12.0;
 const float INDOOR_HAZE_END = 150.0;
 const float INDOOR_HAZE_SHARE = 0.42;
+// Inside vehicles the sun shines in through the windows: up to this much brighter where it falls.
+const float INDOOR_SUNLIGHT = 0.75;
+
+// Window glass: how much of the sky it mirrors seen straight on, and at a glancing angle.
+const float GLASS_REFLECTION = 0.07;
+const float GLASS_GLANCING_REFLECTION = 0.75;
 
 // The ground under water (see `UNDER_WATER` in nature.glsl): wet, darker by this share; light rippling over it (caustics) in the
 // shallows, this bright, fading out by this depth (m), in patterns this big (m).
@@ -109,6 +116,20 @@ void main() {
         if (pool) shown *= smoothstep(lights.z, lights.w, view_distance);
 #endif
         gl_FragColor = vec4(v_color * lights_on * shown, 1.0);
+        return;
+    }
+
+    if (is_material(material, MATERIAL_GLASS)) {
+        float mirrored = GLASS_REFLECTION;
+        vec3 reflected = view_direction;
+#ifdef HAS_DERIVATIVES
+        vec3 pane = normalize(cross(dFdx(v_from_camera), dFdy(v_from_camera)));
+        reflected = reflect(view_direction, pane);
+        mirrored = mix(GLASS_REFLECTION, GLASS_GLANCING_REFLECTION, pow(1.0 - abs(dot(view_direction, pane)), 4.0));
+#endif
+        // (below the horizon it mirrors the ground, about as bright as the sky just over it)
+        reflected.y = max(abs(reflected.y), 0.02);
+        gl_FragColor = vec4(v_color * sky_color(normalize(reflected), sun_direction) * mirrored * (1.0 - fog_amount), 1.0);
         return;
     }
 
@@ -203,7 +224,14 @@ void main() {
     }
 #endif
     if (indoor) {
-        color = color * INDOOR_GRADE * (1.0 - INDOOR_LAMPLIGHT) + lamplit;
+        float sunlight = 0.0;
+#ifdef HAS_DERIVATIVES
+        float facing_sun = dot(normal, key_light.xyz);
+        if (surface.z > 0.5 && facing_sun > 0.0) {
+            sunlight = facing_sun * key_light_reaching(v_from_camera, normal, facing_sun, view_distance, false) * key_light.w * daylight;
+        }
+#endif
+        color = color * INDOOR_GRADE * (1.0 - INDOOR_LAMPLIGHT) * (1.0 + INDOOR_SUNLIGHT * sunlight) + lamplit;
     } else if (!self_lit) {
         color = color_grade(color * relit) + lamplit;
     }

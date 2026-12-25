@@ -1,5 +1,5 @@
 //! The camera: behind the player (near or far), in the driver's seat or the cockpit, or high
-//! above; on foot, over the shoulder or through the eyes, looking where the mouse points.
+//! above; aboard a train, inside it (see `trains::aboard`) or outside; on foot, over the shoulder or through the eyes, looking where the mouse points.
 //! Turned with the mouse, kept above the ground and out of buildings, and inside a location
 //! above its floor, under its ceiling and behind its walls.
 
@@ -8,6 +8,7 @@ use super::Game;
 use crate::geometry::lerp_angle;
 use crate::terrain;
 use crate::vehicle::aircraft::Flight;
+use crate::vehicle::train::layout::FLOOR as TRAIN_FLOOR;
 use crate::vehicle::VehicleKind;
 use crate::water;
 use macroquad::prelude::*;
@@ -28,6 +29,16 @@ impl CameraMode {
             CameraMode::Far => CameraMode::Hood,
             CameraMode::Hood => CameraMode::Top,
             CameraMode::Top => CameraMode::Chase,
+        }
+    }
+
+    /// The next mode aboard a train: from the inside (`Hood`) out to the views from outside.
+    pub fn next_aboard(self) -> CameraMode {
+        match self {
+            CameraMode::Hood => CameraMode::Chase,
+            CameraMode::Chase => CameraMode::Far,
+            CameraMode::Far => CameraMode::Top,
+            CameraMode::Top => CameraMode::Hood,
         }
     }
 }
@@ -86,6 +97,8 @@ const CHASE_HEIGHT: (f32, f32) = (1.9, 0.18);
 const FAR_DISTANCE: (f32, f32) = (9.0, 1.6);
 const FAR_HEIGHT: (f32, f32) = (4.5, 0.3);
 const PITCH_RAISE: f32 = 0.9;
+/// Behind a train they are this much higher, to see over the roofs of its cars, m.
+const TRAIN_RAISE: f32 = 4.0;
 /// The chase cameras look at a point this high above the vehicle, this far ahead.
 const LOOK_HEIGHT_VEHICLE: f32 = 1.3;
 const LOOK_AHEAD: f32 = 2.0;
@@ -93,12 +106,6 @@ const LOOK_AHEAD: f32 = 2.0;
 const HOOD_LOOK_DISTANCE: f32 = 10.0;
 const COCKPIT_LOOK_DOWN: f32 = -0.03;
 const HOOD_LOOK_DOWN: f32 = -0.05;
-/// In a train the camera follows its floor, this high above the rails, m; the hood camera is
-/// this share of the car's length forward of its middle (in the cab of a leading car), at the
-/// eye height of someone sitting.
-const TRAIN_FLOOR: f32 = 1.25;
-const TRAIN_HOOD_FORWARD_SHARE: f32 = 0.42;
-const TRAIN_HOOD_HEIGHT: f32 = 1.35;
 /// On foot the hood camera is the player's eyes: this high, this far forward of the middle of
 /// the body.
 const EYE_HEIGHT: f32 = 1.68;
@@ -128,6 +135,12 @@ const CEILING_CLEARANCE: f32 = 0.4;
 impl Game {
     /// Moves the camera after the player; returns the eye, the target and the up direction.
     pub(super) fn update_camera(&mut self, dt: f32) -> (Vec3, Vec3, Vec3) {
+        // aboard a train the passenger's eyes go with the car
+        if let (Some((eye, target, up)), Some(car)) = (self.view_from_train(), self.ridden_car()) {
+            self.camera.eye = eye;
+            self.camera.yaw = car.heading;
+            return (eye, target, up);
+        }
         // a swimmer lies forward in the water, the eyes turned with the body about the hips
         let body_pitch = self.on_foot.as_ref().map_or(0.0, |person| person.gait.body_pitch());
         let ridden = self.ridden_car();
@@ -190,6 +203,7 @@ impl Game {
                     (FAR_DISTANCE.0 + length * FAR_DISTANCE.1, FAR_HEIGHT.0 + length * FAR_HEIGHT.1)
                 };
                 let distance = distance * zoom;
+                let height = if ridden.is_some() { height + TRAIN_RAISE } else { height };
                 let pitch = self.camera.pitch;
                 let eye = followed - ahead * distance * pitch.cos() + Vec3::Y * (height + distance * pitch.sin().max(0.0) * PITCH_RAISE);
                 let target = followed + Vec3::Y * LOOK_HEIGHT_VEHICLE + ahead * LOOK_AHEAD;
@@ -213,12 +227,8 @@ impl Game {
                     let eye = followed + heading_ahead * eye_forward + Vec3::Y * eye_height;
                     (eye, eye + look * HOOD_LOOK_DISTANCE)
                 } else {
-                    let eye = match self.hood_vehicle() {
-                        // before its windscreen, leaning with it
-                        Some(index) => self.vehicles[index].transform().transform_point3(self.vehicles[index].kind.hood_eye()),
-                        // in a train: at the front of the car, in its cab when driving
-                        None => followed + heading_ahead * (length * TRAIN_HOOD_FORWARD_SHARE) + Vec3::Y * TRAIN_HOOD_HEIGHT,
-                    };
+                    // before the windscreen, leaning with the vehicle
+                    let eye = self.hood_vehicle().map_or(followed, |index| self.vehicles[index].transform().transform_point3(self.vehicles[index].kind.hood_eye()));
                     (eye, eye + Vec3::new(yaw.cos(), HOOD_LOOK_DOWN, yaw.sin()) * HOOD_LOOK_DISTANCE)
                 }
             }
