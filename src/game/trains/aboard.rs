@@ -12,6 +12,7 @@ use crate::cli::Args;
 use crate::vehicle::train::layout::{car_boundary, Layout};
 use crate::vehicle::train::{CarKind, CarPose, Rider, TrainState};
 use macroquad::prelude::*;
+use serde::{Deserialize, Serialize};
 use std::f32::consts::{PI, TAU};
 
 /// Walking and hurrying through a train, m/s; backwards at this share of the speed.
@@ -43,6 +44,7 @@ const STEP_OFF_PROBE: f32 = 2.0;
 const LOOKING_AHEAD_COSINE: f32 = 0.4;
 
 /// The player on a train.
+#[derive(Clone, Serialize, Deserialize)]
 pub(in crate::game) struct Passenger {
     /// where in the car they are, in plan in its own frame
     pub position: Vec2,
@@ -50,6 +52,7 @@ pub(in crate::game) struct Passenger {
     pub heading: f32,
     /// the seat they sit on
     seat: Option<usize>,
+    #[serde(skip, default = "Gait::new")]
     gait: Gait,
     /// the camera they had before they boarded
     camera_before: CameraMode,
@@ -464,6 +467,29 @@ impl Game {
         *if self.inside_train() { &mut self.passenger.heading } else { &mut self.camera.orbit } += args.yaw.unwrap_or(0.0);
         self.camera.pitch = args.pitch.unwrap_or(self.camera.pitch);
         self.trains.poses = vec![(index, self.trains.trains.poses(&self.world.railway, index))];
+    }
+
+    /// The player is no longer on the train they ride, if any (they are about to be put elsewhere).
+    pub(in crate::game) fn forget_train(&mut self) {
+        if let Some(index) = self.riding.take() {
+            let train = &mut self.trains.trains.trains[index];
+            train.rider = None;
+            train.throttle = 0.0;
+        }
+        self.passenger = Passenger::new();
+    }
+
+    /// Puts the player back aboard train `index` of a saved game, which knows them as its rider,
+    /// as `passenger`. Returns false if that cannot be.
+    pub(in crate::game) fn put_aboard(&mut self, index: usize, passenger: Passenger) -> bool {
+        let Some(train) = self.trains.trains.trains.get(index) else { return false };
+        let Some(car) = train.rider.and_then(|rider| train.cars.get(rider.car)) else { return false };
+        if passenger.seat.is_some_and(|seat| seat >= Layout::of(car.kind).seats.len()) {
+            return false;
+        }
+        self.riding = Some(index);
+        self.passenger = passenger;
+        true
     }
 
     /// The ridden car's pose.

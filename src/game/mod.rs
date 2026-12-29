@@ -13,7 +13,9 @@
 //! - `pedestrians`: the people walking around the player
 //! - `spawn_area`: where on the roads and walkways traffic and pedestrians appear
 //! - `trains`: the trains and the level crossings; boarding, riding and driving a train
-//! - `starting_place`: where the game starts
+//! - `title`: the title menu at the start
+//! - `starting_place`: how and where a new game starts
+//! - `saving`: saving the game and loading it again
 //! - `camera`: the chase, far, hood and top cameras (kept above the ground and the waves)
 //! - `scene`: drawing the 3D world
 //! - `lights`: the lamps and the vehicles' lights near the camera
@@ -29,10 +31,12 @@ mod overlay;
 mod pedestrians;
 mod person;
 mod pointer;
+mod saving;
 mod scene;
 mod shadows;
 mod spawn_area;
 mod starting_place;
+mod title;
 mod traffic;
 mod trains;
 mod vehicles;
@@ -44,20 +48,19 @@ pub use scene::OVERLAY_NEAR_PLANE;
 pub use camera::CameraMode;
 pub use scene::HIGH_VIEW_DISTANCE;
 
-use crate::cli::{Args, StartMenu};
-use crate::environment::daynight;
+use crate::cli::Args;
 use crate::environment::season::{Calendar, Season};
 use crate::environment::weather::{Weather, WeatherKind};
 use crate::osm;
 use crate::radio::Radio;
 use crate::render::{GpuMesh, Renderer};
+use crate::saves::Saves;
 use crate::settings::Settings;
 use crate::terrain;
 use crate::ui::hud::Hud;
-use crate::ui::menu::{self, Fleet, Menu};
+use crate::ui::menu::{self, Menu};
 use crate::vehicle::aircraft;
-use crate::vehicle::car::{GLOW_COLORS, PAINT};
-use crate::vehicle::{self, forward, Vehicle, VehicleKind};
+use crate::vehicle::{self, Vehicle, VehicleKind};
 use crate::water::Waves;
 use crate::world::locations::{Door, LoadedLocation};
 use crate::world::{Interior, Surroundings, World};
@@ -67,6 +70,7 @@ use on_foot::OnFoot;
 use pedestrians::Pedestrians;
 use person::PersonModel;
 use pointer::Pointer;
+use starting_place::StartingConditions;
 use traffic::Traffic;
 use trains::{Passenger, TrainSystem};
 
@@ -89,13 +93,6 @@ const INITIAL_FPS: f32 = 60.0;
 /// value each frame, and capped, m/s.
 const CAMERA_VELOCITY_SMOOTHING: f32 = 0.3;
 const MAX_CAMERA_SPEED: f32 = 120.0;
-/// The player's first car: hot pink with a cyan underglow.
-const PLAYER_PAINT: [f32; 3] = PAINT[0];
-const PLAYER_GLOW: [f32; 3] = GLOW_COLORS[1];
-/// An aircraft started in the air flies at this share above its stall speed, at this throttle.
-const AIRBORNE_START_SPEED: f32 = 1.5;
-const AIRBORNE_START_THROTTLE: f32 = 0.6;
-
 /// The location the player is in, and the door they came in by (which places it on the map).
 #[derive(Clone, Copy, Debug)]
 struct Inside {
@@ -170,8 +167,10 @@ pub struct Game {
     /// every frame waits until all the regions in sight are loaded (for screenshots)
     complete_world: bool,
     settings: Settings,
-    /// the pause menu (Esc); the game stands still while it is open
+    /// the title menu, the pause menu (Esc) and the spawn menus; the game stands still while one
+    /// is open
     menu: Menu,
+    saves: Saves,
     /// heard in any vehicle while the game goes on
     radio: Radio,
 }
@@ -188,22 +187,8 @@ impl Game {
         let pedestrians = Pedestrians::new(&renderer);
         let trains = TrainSystem::new(&world.railway, &renderer);
 
-        // the year starts today (or on --date) and runs, unless a season is held; the game starts
-        // a little before sunset. The weather is random, except in screenshots.
         let settings = Settings::load();
-        let held_season = args.season.unwrap_or(settings.season);
-        let held_weather = args.weather.unwrap_or(settings.weather);
-        let mut calendar = Calendar::new(held_season);
-        if let (Some((month, day)), None) = (args.date, held_season) {
-            calendar.set_date(month, day);
-        }
-        let time_of_day = args.time.unwrap_or_else(|| daynight::start_hour(calendar.declination())).rem_euclid(daynight::HOURS_PER_DAY);
-        let seed = if args.screenshot.is_some() {
-            1
-        } else {
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |since| since.as_nanos() as u64)
-        };
-        let weather = Weather::new(held_weather, &calendar, time_of_day, seed);
+        let StartingConditions { time_of_day, calendar, weather } = StartingConditions::new(args.season.unwrap_or(settings.season), args.weather.unwrap_or(settings.weather), args);
         let waves = Waves::for_wind(weather.wind.length());
         radio.tune(&settings.radio_station, settings.radio_off);
 
@@ -249,70 +234,19 @@ impl Game {
             complete_world: args.screenshot.is_some(),
             settings,
             menu: Menu::new(),
+            saves: Saves::new(),
             radio,
         }
     }
 
-    /// Puts the player in their first vehicle (an aircraft with `--fly` or `--craft`) at the
-    /// starting place, opens a menu if asked to and places the camera.
-    pub fn start(&mut self, args: &Args) {
-        let kind = match (args.craft, args.fly) {
-            (Some(kind), _) => kind,
-            (None, Some(_)) => VehicleKind::Plane,
-            _ => VehicleKind::Hatchback,
-        };
-        let mut player = Vehicle::new(kind, Vec2::ZERO, 0.0, 0.0, PLAYER_PAINT, PLAYER_GLOW);
-        player.is_player = true;
-        self.vehicles.push(player);
-        self.start_at_landmark(args.landmark.unwrap_or(0));
-        if let Some((latitude, longitude)) = args.position {
-            self.start_near(osm::project(latitude, longitude));
-        }
-        if let Some((latitude, longitude, height)) = args.walk {
-            // the player gets out where the vehicle was put, and is put on foot at the point
-            let position = osm::project(latitude, longitude);
-            if let Some(index) = self.player_index() {
-                self.vehicles[index].is_player = false;
-            }
-            let (yaw, y) = (args.yaw.unwrap_or(0.0), terrain::height(position) + height);
-            if !self.walk_in_at(position, y, yaw) {
-                let y = self.world.surface_height(position, y);
-                self.on_foot = Some(OnFoot::new(position, y, yaw));
-            }
-        }
-        if let Some(yaw) = args.yaw {
-            if let Some(index) = self.player_index() {
-                self.vehicles[index].heading = yaw;
-            }
-            self.camera.yaw = yaw;
-        }
-        if let (Some(altitude), Some(index)) = (args.fly, self.player_index()) {
-            let vehicle = &mut self.vehicles[index];
-            if let Some(flight) = vehicle.flight.as_mut() {
-                flight.altitude = altitude.max(0.0);
-                vehicle.y += flight.altitude;
-                if vehicle.kind != VehicleKind::Saucer {
-                    flight.speed = if flight.altitude > 0.0 { vehicle.kind.aero().stall_speed * AIRBORNE_START_SPEED } else { 0.0 };
-                    flight.throttle = AIRBORNE_START_THROTTLE;
-                    vehicle.velocity = forward(vehicle.heading) * flight.speed;
-                }
-            }
-        }
-        if let Some(number) = args.train {
-            self.ride_train(number, args);
-        }
-        self.show_message("Welcome to Koszalin! Press H for controls.");
-        if args.store_map {
-            self.show_store_map();
-        }
-        match args.menu {
-            Some(StartMenu::Cars) => self.menu.open_spawn(Fleet::Cars),
-            Some(StartMenu::Aircraft) => self.menu.open_spawn(Fleet::Aircraft),
-            Some(page) => self.menu.open_at(page == StartMenu::Settings),
-            None => {}
-        }
+    /// Puts the camera straight to where it follows the player from.
+    fn place_camera(&mut self) {
+        let (_, heading) = self.player_pose();
+        self.camera.yaw = heading;
         let (eye, _, _) = self.update_camera(1.0);
         self.camera.eye = eye;
+        self.last_eye = None;
+        self.camera_velocity = Vec3::ZERO;
     }
 
     /// The game loop, until the player quits (or the screenshot of `args` is taken).
@@ -325,7 +259,7 @@ impl Game {
             // the game stands still while the pause menu is open (and in the frame that closes it)
             let paused = self.menu.open;
             // (Esc closes the map of the stores rather than opening the menu)
-            let action = if self.stores.map_is_open() { menu::Action::None } else { self.menu.update(&mut self.settings) };
+            let action = if self.stores.map_is_open() { menu::Action::None } else { self.menu.update(&mut self.settings, &self.saves) };
             match action {
                 menu::Action::Quit => break,
                 // no camera jump from the mouse having moved over the menu
@@ -334,7 +268,15 @@ impl Game {
                     self.spawn_picked(kind);
                     self.last_mouse = Vec2::from(mouse_position());
                 }
-                menu::Action::None => {}
+                menu::Action::Save(slot) => {
+                    let result = self.save_game(slot);
+                    self.finish_with_slot(slot, result);
+                }
+                menu::Action::Load(slot) => {
+                    self.load_from_menu(slot);
+                }
+                // (a new game starts from the title menu only, see `choose_game`)
+                menu::Action::NewGame | menu::Action::None => {}
             }
             self.apply_settings();
             // the mouse looks around, unless the map or the menu needs the pointer (no camera

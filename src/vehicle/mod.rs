@@ -13,8 +13,10 @@ use crate::render::{GpuMesh, Renderer};
 use crate::world::World;
 use macroquad::math::{Mat4, Quat, Vec2, Vec3};
 use macroquad::rand::gen_range;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum VehicleKind {
     Hatchback,
     Sedan,
@@ -106,7 +108,7 @@ pub fn build_glow(kind: VehicleKind, renderer: &Renderer) -> GpuMesh {
 }
 
 /// How a vehicle leans with the ground under it, rad.
-#[derive(Clone, Copy, Default, Debug)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Tilt {
     /// nose up
     pub pitch: f32,
@@ -114,6 +116,8 @@ pub struct Tilt {
     pub roll: f32,
 }
 
+/// (Saved games keep the vehicles that are not traffic.)
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Vehicle {
     pub kind: VehicleKind,
     pub position: Vec2,
@@ -131,12 +135,14 @@ pub struct Vehicle {
     /// underglow colour (black = none)
     pub glow: [f32; 3],
     /// driven by the traffic AI (cars only)
+    #[serde(skip)]
     pub traffic: Option<car::TrafficState>,
     pub is_player: bool,
     pub parked_time: f32,
     /// flight state (aircraft only)
     pub flight: Option<aircraft::Flight>,
     /// held in a tractor beam this frame (no physics of its own)
+    #[serde(skip)]
     pub lifted: bool,
     /// driven into water deep enough to drown the engine: it no longer runs (cars only)
     pub flooded: bool,

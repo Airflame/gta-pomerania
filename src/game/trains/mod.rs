@@ -70,6 +70,14 @@ impl TrainSystem {
         }
     }
 
+    /// Puts saved `trains` in the place of these, which ran on the same `railway`.
+    pub fn put_back(&mut self, trains: Trains, railway: &Railway) {
+        /// long enough for the barriers to go down where a train is near, and up elsewhere, s
+        const SETTLING_TIME: f32 = 60.0;
+        self.trains = trains;
+        self.update_crossings(railway, SETTLING_TIME);
+    }
+
     /// The poses of the cars of train `index`, if it is in range this frame.
     pub fn poses_of(&self, index: usize) -> Option<&[CarPose]> {
         self.poses.iter().find(|(train, _)| *train == index).map(|(_, poses)| poses.as_slice())
@@ -123,7 +131,16 @@ impl Game {
         let railway = &self.world.railway;
         self.trains.trains.update(railway, dt);
         self.trains.update_crossings(railway, dt);
-        // pose the trains near the player
+        self.pose_trains();
+        if let Some((index, car)) = self.entered_doorway() {
+            self.enter_train(index, car);
+        }
+        self.push_off_the_track();
+    }
+
+    /// Works out where the cars of the trains near the player are.
+    pub(super) fn pose_trains(&mut self) {
+        let railway = &self.world.railway;
         let (player, _) = self.player_pose();
         let poses: Vec<(usize, Vec<CarPose>)> = (0..self.trains.trains.trains.len())
             .filter(|index| self.trains.trains.trains[*index].visible())
@@ -131,10 +148,6 @@ impl Game {
             .filter(|(_, poses)| poses.iter().any(|pose| pose.position.distance(player) < POSE_RANGE))
             .collect();
         self.trains.poses = poses;
-        if let Some((index, car)) = self.entered_doorway() {
-            self.enter_train(index, car);
-        }
-        self.push_off_the_track();
     }
 
     /// Pushes the vehicles and the person on foot that a train's cars overlap out to its side.

@@ -1,6 +1,6 @@
 //! The loading screen: a collage of redrawn photos of Koszalin and the coast (built by
 //! `tools/loading_art`), the logo in the bottom-left corner and the status text in the
-//! bottom-right one.
+//! bottom-right one. The title menu is drawn over it too.
 
 use super::fonts::{ascii, Fonts};
 use super::neon::{glow_text, logo, CYAN, LAVENDER};
@@ -27,7 +27,7 @@ const LINE_SPACING: f32 = 1.5;
 
 pub struct LoadingScreen {
     art: Texture2D,
-    /// loaded first, for the loading screen; then handed on to the HUD
+    /// loaded first, for the loading screen; the HUD shares them
     pub fonts: Fonts,
 }
 

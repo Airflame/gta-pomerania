@@ -70,6 +70,13 @@ impl Pedestrians {
         Pedestrians { list: Vec::new(), area: SpawnArea::default(), filling: false, crowd: CrowdModel::new(renderer, &LOOKS) }
     }
 
+    /// Takes everyone away and fills the streets again at once, as at the start.
+    pub fn refill(&mut self) {
+        self.list.clear();
+        self.area = SpawnArea::default();
+        self.filling = true;
+    }
+
     /// The people (where they are, and how high) that cars stop for: not those knocked down, who
     /// would hold up the traffic.
     pub fn standing(&self) -> impl Iterator<Item = (Vec2, f32)> {

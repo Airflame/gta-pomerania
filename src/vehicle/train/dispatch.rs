@@ -10,10 +10,11 @@
 //! has its turn before more of them do.
 
 use crate::world::railway::Step;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 /// The line a train asks for.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Claim {
     /// up to its next hold: this becomes the train's own
     pub taken: Vec<Step>,
@@ -37,7 +38,7 @@ impl Claim {
 }
 
 /// Where a train can be passed next, and what it asks for from there.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Plan {
     /// what it stands on there, headed the way it leaves (nothing if it leaves the map instead)
     pub resting: Vec<Step>,
@@ -45,6 +46,7 @@ pub struct Plan {
 }
 
 /// What a train asked for in vain.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 struct Request {
     claim: Claim,
     plan: Plan,
@@ -55,7 +57,7 @@ struct Request {
 /// A train that has waited this much longer than another goes first, s.
 const PATIENCE: f32 = 90.0;
 
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Dispatch {
     /// by reserved edge: the train it belongs to, and whether that runs over it from its start
     owners: HashMap<u32, (usize, bool)>,

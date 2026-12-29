@@ -12,8 +12,10 @@ use crate::vehicle::train::layout::FLOOR as TRAIN_FLOOR;
 use crate::vehicle::VehicleKind;
 use crate::water;
 use macroquad::prelude::*;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum CameraMode {
     Chase,
     Far,

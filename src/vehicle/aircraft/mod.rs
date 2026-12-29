@@ -20,6 +20,7 @@ pub use models::{beam_light, build_glow, build_model, Meshes};
 
 use crate::vehicle::VehicleKind;
 use macroquad::math::Vec3;
+use serde::{Deserialize, Serialize};
 
 /// What flies, in the order of the spawn menu.
 pub const AIRCRAFT: [VehicleKind; 3] = [VehicleKind::Plane, VehicleKind::Jet, VehicleKind::Saucer];
@@ -69,7 +70,7 @@ pub struct Aero {
 }
 
 /// A vehicle beamed up into a flying saucer.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Cargo {
     pub kind: VehicleKind,
     pub color: [f32; 3],
@@ -77,7 +78,7 @@ pub struct Cargo {
 }
 
 /// Flight state of an aircraft.
-#[derive(Default)]
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Flight {
     /// height of the wheels above the ground (or road) below, m
     pub altitude: f32,

@@ -61,6 +61,13 @@ pub struct Traffic {
     filling: bool,
 }
 
+impl Traffic {
+    /// The cars are gone: fills the roads again at once, as at the start.
+    pub(super) fn refill(&mut self) {
+        *self = Traffic { filling: true, ..Traffic::default() };
+    }
+}
+
 /// What a car may have to stop for.
 struct Obstacle {
     position: Vec2,

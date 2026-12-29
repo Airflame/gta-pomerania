@@ -90,7 +90,7 @@ const HELP: [&str; 35] = [
     "Shift           sprint (in deep water: swim faster)",
     "E               in a Żabka, at the portal: leap to another Żabka",
     "M               map of Pomerania (R on it: railway map and back)",
-    "Esc             pause menu (settings, quit)",
+    "Esc             pause menu (save, load, settings, quit)",
     "N               spawn a car: hatchback, sedan, estate, van or city bus",
     "J               spawn an aircraft: prop plane, jet or flying saucer",
     "R               reset car to the nearest road",
@@ -196,22 +196,17 @@ impl Game {
         self.hud.text(ATTRIBUTION, attribution_x, screen_h - ATTRIBUTION_ABOVE_BOTTOM, ATTRIBUTION_SIZE, ATTRIBUTION_COLOR);
     }
 
-    /// District and street (in a location: its name and the floor, in a store its address), right-aligned to `right`
-    /// upwards from `baseline`. Returns the baseline above them.
-    fn draw_location(&mut self, point: Vec2, right: f32, baseline: f32) -> f32 {
+    /// What the place of the player, at `point` in the world, is called: the district and the
+    /// street (empty if none is near); in a location its name and the floor, in a store its
+    /// address.
+    pub(super) fn place_names(&self, point: Vec2) -> (String, String) {
         if let Some((_, store)) = self.store() {
-            let (address, name) = (store.address.clone(), format!("Żabka, {}", store.town));
-            self.hud.neon_right(&name, right, baseline, DISTRICT_SIZE, CYAN);
-            self.hud.neon_right(&address, right, baseline - DISTRICT_SPACING, STREET_SIZE, PINK);
-            return baseline - DISTRICT_SPACING - STREET_SPACING;
+            return (format!("Żabka, {}", store.town), store.address.clone());
         }
         if let (Some(inside), Some(interior), Some(person)) = (self.inside, self.interior(), &self.on_foot) {
             let name = self.world.locations.list[inside.location].name.clone();
             let storey = interior.storey_at(person.position, self.player_height() + INDOOR_PROBE).unwrap_or(0);
-            let floor = if storey == 0 { "parter".to_string() } else { format!("piętro {storey}") };
-            self.hud.neon_right(&name, right, baseline, DISTRICT_SIZE, CYAN);
-            self.hud.neon_right(&floor, right, baseline - DISTRICT_SPACING, STREET_SIZE, PINK);
-            return baseline - DISTRICT_SPACING - STREET_SPACING;
+            return (name, if storey == 0 { "parter".to_string() } else { format!("piętro {storey}") });
         }
         let street = self.world.street_at(point).unwrap_or("").to_string();
         let district = match self.world.district_at(point) {
@@ -219,7 +214,14 @@ impl Game {
             Some((district, false)) => district.to_string(),
             None => "Koszalin".to_string(),
         };
-        let district_color = if mielno::in_resort(point) { SUNSET } else { CYAN };
+        (district, street)
+    }
+
+    /// The names of the player's place (see `place_names`), right-aligned to `right` upwards from
+    /// `baseline`. Returns the baseline above them.
+    fn draw_location(&mut self, point: Vec2, right: f32, baseline: f32) -> f32 {
+        let (district, street) = self.place_names(point);
+        let district_color = if self.inside.is_none() && mielno::in_resort(point) { SUNSET } else { CYAN };
         self.hud.neon_right(&district, right, baseline, DISTRICT_SIZE, district_color);
         let mut baseline = baseline - DISTRICT_SPACING;
         if !street.is_empty() {

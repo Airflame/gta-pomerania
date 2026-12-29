@@ -247,6 +247,21 @@ impl Railway {
             .map(|(station, _)| station)
     }
 
+    /// A number that tells the routes from those of another version of the map (FNV-1a over the
+    /// tracks they run on and the stations they stop at): trains saved on one railway do not fit
+    /// another.
+    pub fn fingerprint(&self) -> u64 {
+        const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+        const PRIME: u64 = 0x0100_0000_01b3;
+        let numbers = self.routes.iter().flat_map(|route| {
+            let steps = route.path.steps.iter().map(|step| u64::from(step.edge) << 1 | u64::from(step.forward));
+            let stops = route.stops.iter().map(|stop| u64::from(stop.station));
+            let sizes = [route.path.steps.len() as u64, route.stops.len() as u64, u64::from(route.starts_off_map), u64::from(route.ends_off_map)];
+            steps.chain(stops).chain(sizes)
+        });
+        numbers.fold(OFFSET_BASIS, |hash, number| (hash ^ number).wrapping_mul(PRIME))
+    }
+
     /// The service a route belongs to.
     pub fn spec_of(&self, route: usize) -> &'static ServiceSpec {
         &self.specs[self.routes[route].service]

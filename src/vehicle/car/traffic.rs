@@ -8,6 +8,7 @@ use macroquad::math::Vec2;
 use macroquad::rand::gen_range;
 
 /// Where a traffic car is on the road graph.
+#[derive(Clone)]
 pub struct TrafficState {
     /// the node the car came from, and which of its edges it follows
     pub from_node: u32,

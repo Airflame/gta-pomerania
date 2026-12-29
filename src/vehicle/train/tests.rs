@@ -178,3 +178,36 @@ fn doors_open_at_the_stops_and_are_shut_on_the_way() {
     }
     assert!(opened > 0, "they open");
 }
+
+/// Trains saved and loaded again run on as if nothing had happened.
+#[test]
+fn saved_trains_run_on_as_before() {
+    let railway = line_with_loop(vec![shuttle(2)]);
+    let mut trains = Trains::new(&railway);
+    trains.trains[1].rider = Some(Rider { car: 1, driving: false });
+    // (at moments all over their way: running, at stops and waiting for each other)
+    for moment in 0..20 {
+        for _ in 0..(97.0 / STEP) as usize {
+            trains.update(&railway, STEP);
+        }
+        let text = serde_json::to_string(&trains).unwrap();
+        let mut loaded: Trains = serde_json::from_str(&text).unwrap();
+        assert_eq!(loaded, trains, "at moment {moment}");
+        let mut going_on = trains.clone();
+        for _ in 0..(300.0 / STEP) as usize {
+            loaded.update(&railway, STEP);
+            going_on.update(&railway, STEP);
+        }
+        assert_eq!(loaded, going_on, "after moment {moment}");
+    }
+}
+
+#[test]
+fn the_fingerprint_tells_railways_apart() {
+    let line = || line_with_loop(vec![shuttle(1)]);
+    assert_eq!(line().fingerprint(), line().fingerprint());
+    let mut longer = shuttle(1);
+    longer.to = Terminus::OffMap { towards: "Delta", latitude: osm::unproject(Vec2::new(4000.0, 0.0)).0, longitude: osm::unproject(Vec2::new(4000.0, 0.0)).1 };
+    longer.via = &[];
+    assert_ne!(line_with_loop(vec![longer]).fingerprint(), line().fingerprint());
+}

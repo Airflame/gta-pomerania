@@ -124,3 +124,17 @@ fn the_particles_stay_in_their_box_as_the_camera_moves() {
         }
     }
 }
+
+/// Weather saved and loaded again changes on as it would have, spell after spell.
+#[test]
+fn saved_weather_goes_on_as_before() {
+    let summer = calendar(7, 10);
+    let mut weather = Weather::new(None, &summer, 13.0, 7);
+    run(&mut weather, &summer, 100);
+    let mut loaded: Weather = serde_json::from_str(&serde_json::to_string(&weather).unwrap()).unwrap();
+    for _ in 0..24 {
+        run(&mut weather, &summer, 60);
+        run(&mut loaded, &summer, 60);
+        assert_eq!((loaded.kind, loaded.cloud_cover, loaded.wetness, loaded.wind), (weather.kind, weather.cloud_cover, weather.wetness, weather.wind));
+    }
+}

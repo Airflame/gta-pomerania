@@ -8,6 +8,7 @@ use crate::osm::{tag, MapData, Tags};
 use crate::world::perp;
 use crate::world::roads::rail_style;
 use macroquad::math::Vec2;
+use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 
@@ -96,7 +97,7 @@ impl TrackEdge {
 }
 
 /// A step of a route: an edge, travelled from its start to its end (`forward`) or back.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct Step {
     pub edge: u32,
     pub forward: bool,

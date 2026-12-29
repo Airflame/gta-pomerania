@@ -4,7 +4,7 @@
 //! - `neon`: the neon look: palette, glowing text and tubes, logo, vignette, arrows
 //! - `fonts`: loading the fonts, ASCII fallback
 //! - `icon`: the window icon, drawn in code
-//! - `menu`: the pause and spawn menus
+//! - `menu`: the title, pause and spawn menus
 //! - `loading_screen`: what is shown while the world is built
 
 pub mod fonts;

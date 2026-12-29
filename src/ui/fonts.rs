@@ -5,7 +5,8 @@
 use macroquad::prelude::*;
 
 /// The HUD font and the script font of the logo, loaded before the world so the loading screen
-/// can use them.
+/// can use them (a cheap clone: the fonts' data is shared).
+#[derive(Clone)]
 pub struct Fonts {
     pub font: Option<Font>,
     pub title_font: Option<Font>,

@@ -114,6 +114,7 @@ const SWIM_RATE: f32 = 4.0;
 const CRAWL_PITCH: f32 = 1.4;
 
 /// The walking cycle of a person, advanced each frame by how they move.
+#[derive(Clone)]
 pub struct Gait {
     /// where in the cycle the legs are, rad (the left leg is furthest forward at a quarter turn)
     pub phase: f32,

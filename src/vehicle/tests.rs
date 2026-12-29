@@ -134,3 +134,20 @@ fn the_model_stands_on_the_wheels_facing_the_heading() {
     let nose = transform.transform_vector3(Vec3::X);
     assert!((nose - Vec3::Z).length() < 1e-5, "{nose}");
 }
+
+/// A saved vehicle is the same when loaded, but for what only traffic has.
+#[test]
+fn vehicles_are_saved_whole() {
+    let mut saucer = parked(VehicleKind::Saucer, Vec2::new(12.5, -7.25), 1.1);
+    saucer.is_player = true;
+    saucer.velocity = Vec2::new(0.1, -3.7);
+    saucer.y = 41.3;
+    saucer.lifted = true;
+    let flight = saucer.flight.as_mut().unwrap();
+    (flight.altitude, flight.throttle) = (33.3, 0.4);
+    flight.hold.push(aircraft::Cargo { kind: VehicleKind::Bus, color: [0.1, 0.2, 0.3], glow: [0.0; 3] });
+    let loaded: Vehicle = serde_json::from_str(&serde_json::to_string(&saucer).unwrap()).unwrap();
+    assert_eq!((loaded.kind, loaded.position, loaded.y, loaded.heading, loaded.velocity), (saucer.kind, saucer.position, saucer.y, saucer.heading, saucer.velocity));
+    assert_eq!((loaded.flight, loaded.color, loaded.glow, loaded.is_player), (saucer.flight, saucer.color, saucer.glow, true));
+    assert!(loaded.traffic.is_none() && !loaded.lifted);
+}

@@ -24,11 +24,12 @@ use crate::environment::daynight::{self, HOURS_PER_DAY};
 use crate::environment::season::{cyclic, Calendar};
 use crate::geometry::smoothstep;
 use macroquad::math::Vec2;
+use serde::{Deserialize, Serialize};
 use std::f32::consts::TAU;
 use std::ops::Range;
 
 /// The targets of the spell under way.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
 struct SpellTargets {
     cloud_cover: f32,
     precipitation: f32,
@@ -132,6 +133,7 @@ const SNOWING_TEMPERATURE: f32 = -1.0;
 const FULL_SNOWFALL: f32 = 0.2;
 
 /// A small random number generator (xorshift64*).
+#[derive(Clone, Serialize, Deserialize)]
 struct Random(u64);
 
 impl Random {
@@ -149,6 +151,8 @@ impl Random {
     }
 }
 
+/// (A saved game keeps all of it.)
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Weather {
     /// the weather of the spell under way (its look is eased in)
     pub kind: WeatherKind,

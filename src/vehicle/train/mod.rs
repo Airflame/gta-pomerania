@@ -24,9 +24,11 @@ pub use running::{Rider, Train, TrainState, OFF_MAP_TIME};
 
 use crate::world::railway::{Railway, Service};
 use dispatch::Dispatch;
+use serde::{Deserialize, Serialize};
 
-/// Every train on the network, and who holds which stretch of line.
-#[derive(Default)]
+/// Every train on the network, and who holds which stretch of line. (A saved game keeps them; they
+/// fit only the railway they ran on, see `Railway::fingerprint`.)
+#[derive(Clone, Default, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Trains {
     pub trains: Vec<Train>,
     dispatch: Dispatch,

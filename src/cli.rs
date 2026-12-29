@@ -12,11 +12,14 @@ const DEFAULT_SCREENSHOT_FRAMES: u32 = 90;
 /// Height above the ground of an `--eye` or `--look` point without one, m.
 const DEFAULT_POINT_HEIGHT: f32 = 1.5;
 
-/// The menu to start with open.
+/// The menu to start with open (the title menu: before the game).
 #[derive(Clone, Copy, PartialEq)]
 pub enum StartMenu {
+    Title,
     Main,
     Settings,
+    Save,
+    Load,
     Cars,
     Aircraft,
 }
@@ -36,9 +39,11 @@ pub struct Args {
     /// start with the map of the Żabka stores open (`--map zabka`, with `--walk` into a store)
     pub store_map: bool,
     pub map_zoom: Option<f32>,
-    /// start with a menu open (`--menu`, or `--menu settings` on its settings page,
-    /// `--menu cars` / `--menu aircraft` for a spawn menu)
+    /// start with a menu open (`--menu`, or `--menu settings` / `save` / `load` on that page of
+    /// it, `--menu cars` / `aircraft` for a spawn menu, `--menu title` for the title menu)
     pub menu: Option<StartMenu>,
+    /// start with the saved game of this slot (`--load`, numbered from 1; here from 0)
+    pub load: Option<usize>,
     pub camera: Option<CameraMode>,
     /// heading of the player and the camera, and the camera's pitch, rad (given in degrees)
     pub yaw: Option<f32>,
@@ -75,6 +80,16 @@ pub struct Args {
     pub car: Option<usize>,
     pub seat: Option<usize>,
     pub drive: bool,
+}
+
+impl Args {
+    /// Whether the game starts straight away, without the title menu: for a screenshot, or when
+    /// the options say where, in what or with which menu open to start.
+    pub fn skips_title(&self) -> bool {
+        let placed = self.landmark.is_some() || self.position.is_some() || self.walk.is_some() || self.train.is_some() || self.fly.is_some() || self.craft.is_some();
+        let looking = self.eye.is_some() || self.map || self.store_map || self.menu.is_some();
+        self.menu != Some(StartMenu::Title) && (self.screenshot.is_some() || self.load.is_some() || placed || looking)
+    }
 }
 
 /// "lat, lon" or "lat, lon, height" -> the point (the height defaults to `default_height`).
@@ -116,6 +131,7 @@ pub fn parse_args() -> Args {
         store_map: false,
         map_zoom: None,
         menu: None,
+        load: None,
         camera: None,
         yaw: None,
         pitch: None,
@@ -172,7 +188,10 @@ pub fn parse_args() -> Args {
             }
             "--menu" => {
                 let page = match next.as_deref() {
+                    Some("title") => Some(StartMenu::Title),
                     Some("settings") => Some(StartMenu::Settings),
+                    Some("save") => Some(StartMenu::Save),
+                    Some("load") => Some(StartMenu::Load),
                     Some("cars") => Some(StartMenu::Cars),
                     Some("aircraft") => Some(StartMenu::Aircraft),
                     _ => None,
@@ -180,6 +199,7 @@ pub fn parse_args() -> Args {
                 took_value = page.is_some();
                 args.menu = Some(page.unwrap_or(StartMenu::Main));
             }
+            "--load" => args.load = next.as_deref().and_then(|text| text.parse::<usize>().ok()).and_then(|number| number.checked_sub(1)),
             "--map-zoom" => args.map_zoom = Some(number(1.0)),
             "--throttle" => args.throttle = number(1.0),
             "--steer" => args.steering = number(0.0),

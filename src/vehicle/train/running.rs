@@ -7,8 +7,9 @@ use super::consist::{Car, Performance};
 use super::dispatch::{Claim, Dispatch, Plan};
 use crate::world::perp;
 use crate::world::railway::{Railway, Route, StationKind, Step, END_MARGIN};
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 pub enum TrainState {
     /// off the map (or not yet started): it appears at the start of its route this many seconds
     /// from now, once the line ahead is free
@@ -19,12 +20,13 @@ pub enum TrainState {
 }
 
 /// The player on board: in which car, and whether driving.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Rider {
     pub car: usize,
     pub driving: bool,
 }
 
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Train {
     /// the route it runs now (`Railway::routes`)
     pub route: usize,

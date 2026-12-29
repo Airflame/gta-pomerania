@@ -15,6 +15,7 @@ mod osm;
 mod parallel;
 mod radio;
 mod render;
+mod saves;
 mod scenery;
 mod settings;
 mod terrain;
@@ -112,13 +113,17 @@ async fn main() {
     let renderer = Renderer::new();
     let world = world::build(data, &sea, &renderer);
     println!("Loaded in {:.2}s, built in {:.2}s: {}", load_time, started.elapsed().as_secs_f32() - load_time, world.stats);
-    let hud = Hud::new(&world, &renderer, loading.fonts);
+    let hud = Hud::new(&world, &renderer, loading.fonts.clone());
     // the player's own radio stations (see tools/radio); screenshots are silent
     let library = find_data_file(&format!("{}/{}", radio::library::LIBRARY_FOLDER, radio::library::LIBRARY_FILE));
     let library_folder = library.as_ref().and_then(|file| std::path::Path::new(file).parent());
     let radio = Radio::new(library_folder, args.screenshot.is_none());
 
     let mut game = Game::new(world, hud, renderer, radio, &args);
-    game.start(&args);
+    if args.skips_title() {
+        game.start(&args);
+    } else if !game.choose_game(loading, &args).await {
+        return;
+    }
     game.run(&args).await;
 }

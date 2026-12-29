@@ -21,5 +21,8 @@ Thumbs.db
 # Player settings written by the game
 settings.json
 
+# Saved games
+/saves/
+
 # The player's own radio stations and music (tools/radio)
 /radio/

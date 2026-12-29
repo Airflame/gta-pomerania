@@ -112,7 +112,7 @@ fn month_start(month: u32) -> f32 {
 }
 
 /// The date in the game world.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Calendar {
     /// day of the year, 0 = 1 January (the fraction is the part of the day gone by)
     pub day: f32,

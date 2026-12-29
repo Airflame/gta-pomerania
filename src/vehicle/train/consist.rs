@@ -1,8 +1,10 @@
 //! What the trains are made of: the kinds of car, their sizes, and the consists of the services
 //! with their performance.
 
+use serde::{Deserialize, Serialize};
+
 /// A kind of railway car. Cars with a cab have it at their front (+x in the model).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum CarKind {
     /// the end car of an electric multiple unit, with a cab and a pantograph
     ElectricCab,
@@ -61,7 +63,7 @@ impl CarKind {
 }
 
 /// A car in a train, front to back: its kind, and whether it is turned round (its cab at the back).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct Car {
     pub kind: CarKind,
     pub reversed: bool,
@@ -84,7 +86,7 @@ pub enum Consist {
 }
 
 /// Top speed (m/s), acceleration and braking (m/s²) of a consist.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Performance {
     pub max_speed: f32,
     pub acceleration: f32,
