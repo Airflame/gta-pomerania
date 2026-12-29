@@ -5,6 +5,7 @@
 //! - `on_foot`: the player on foot (walking, wading, swimming), getting in and out of vehicles
 //! - `doors`: going in and out of the locations (the malls and the stores) through their doors
 //! - `zabka`: the Żabka stores: the assistant, and the portal with the map of the stores
+//! - `marker`: the marker set on the map, and the compass that shows it
 //! - `person`: how a person looks and moves, and their jointed model
 //! - `pointer`: catching the mouse pointer for looking around
 //! - `vehicles`: the physics of the player's and the parked vehicles, collisions between them,
@@ -26,6 +27,7 @@ mod camera;
 mod controls;
 mod doors;
 mod lights;
+mod marker;
 mod on_foot;
 mod overlay;
 mod pedestrians;
@@ -137,6 +139,8 @@ pub struct Game {
     map_zoom: f32,
     /// how far the full-screen map is moved from the player, m
     map_pan: Vec2,
+    /// the marker the player set on the map
+    marker: Option<Vec2>,
     show_help: bool,
     /// the message on the screen and how long it stays, s
     message: Option<(String, f32)>,
@@ -212,6 +216,7 @@ impl Game {
             railway_map: args.railway_map,
             map_zoom: args.map_zoom.unwrap_or_else(controls::default_map_zoom),
             map_pan: Vec2::ZERO,
+            marker: args.marker.map(|(latitude, longitude)| osm::project(latitude, longitude)),
             show_help: false,
             message: None,
             last_mouse: Vec2::from(mouse_position()),
@@ -315,7 +320,7 @@ impl Game {
             }
             self.last_eye = Some(eye);
             self.draw_world(eye, target, up);
-            self.draw_overlay();
+            self.draw_overlay(self.view_heading(eye, target));
 
             frame += 1;
             if let Some(path) = &args.screenshot

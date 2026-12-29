@@ -35,7 +35,7 @@ const PLAYER_CLEARANCE: f32 = 28.0;
 const TITLE: &str = "Pomerania";
 const TITLE_POSITION: Vec2 = Vec2::new(22.0, 58.0);
 const TITLE_SIZE: f32 = 44.0;
-const HELP: &str = "MAP  -  mouse wheel: zoom,  drag: pan,  R: railway map,  M: close";
+const HELP: &str = "MAP  -  mouse wheel: zoom,  drag: pan,  right click: marker,  R: railway map,  M: close";
 const HELP_GAP: f32 = 40.0;
 const HELP_Y: f32 = 50.0;
 const HELP_SIZE: f32 = 20.0;
@@ -47,8 +47,8 @@ const ATTRIBUTION_COLOR: Color = Color::from_rgba(200, 180, 230, 255);
 
 impl Hud {
     /// The map around the player in a square at (`x`, `y`), `metres` from the centre to the edges,
-    /// with the other vehicles as dots.
-    pub fn minimap(&mut self, renderer: &Renderer, (x, y, size): (f32, f32, f32), player: Pose, metres: f32, others: &[(Vec2, Color)]) {
+    /// with the other vehicles as dots and the marker if it is in there.
+    pub fn minimap(&mut self, renderer: &Renderer, (x, y, size): (f32, f32, f32), player: Pose, metres: f32, others: &[(Vec2, Color)], marker: Option<Vec2>) {
         let Pose { position: centre, heading } = player;
         let framed = size + 2.0 * MINIMAP_FRAME;
         draw_rectangle(x - MINIMAP_FRAME, y - MINIMAP_FRAME, framed, framed, MINIMAP_BACKGROUND);
@@ -70,6 +70,7 @@ impl Hud {
                 draw_circle(x + half + offset.x, y + half + offset.y, DOT_RADIUS, *color);
             }
         }
+        view.draw_minimap_marker(marker);
         arrow(vec2(x + half, y + half), heading, MINIMAP_ARROW_SIZE, PLAYER_ARROW);
         neon_rect(x - MINIMAP_FRAME, y - MINIMAP_FRAME, framed, framed, PINK);
         self.neon("N", x + half + NORTH_MARK_OFFSET.x, y + NORTH_MARK_OFFSET.y, NORTH_MARK_SIZE, CYAN);
@@ -77,7 +78,7 @@ impl Hud {
 
     /// The whole screen map, `zoom` times the size that fits the city on screen, centred `pan`
     /// metres from the player.
-    pub fn full_map(&mut self, renderer: &Renderer, world: &World, player: Pose, (zoom, pan): (f32, Vec2), others: &[(Vec2, Color)]) {
+    pub fn full_map(&mut self, renderer: &Renderer, world: &World, player: Pose, (zoom, pan): (f32, Vec2), others: &[(Vec2, Color)], marker: Option<Vec2>) {
         let Pose { position: player, heading } = player;
         let view = self.full_screen_view(player + pan, zoom);
         let View { area: Rect { w: screen_w, h: screen_h, .. }, centre, pixels_per_metre } = view;
@@ -96,6 +97,7 @@ impl Hud {
         self.place_names(world, &view, false, &mut places, &mut occupied);
         let player_on_screen = view.to_screen(player);
         occupied.reserve(player_on_screen, player_on_screen, PLAYER_CLEARANCE);
+        view.reserve_marker(marker, &mut occupied);
         // the borders and the other names are laid out and drawn again only when the view changes
         let layer = key((
             pixels_per_metre.to_bits(),
@@ -105,6 +107,7 @@ impl Hud {
             player_on_screen.y.to_bits(),
             screen_w.to_bits(),
             screen_h.to_bits(),
+            marker.map(|marker| (marker.x.to_bits(), marker.y.to_bits())),
         ));
         let names = if self.cache.layer_is(layer) {
             Vec::new()
@@ -126,6 +129,7 @@ impl Hud {
             let at = view.to_screen(*position);
             draw_circle(at.x, at.y, DOT_RADIUS, *color);
         }
+        view.draw_marker(marker);
         arrow(player_on_screen, heading, FULL_MAP_ARROW_SIZE, PLAYER_ARROW);
         self.draw_captions(HELP);
     }

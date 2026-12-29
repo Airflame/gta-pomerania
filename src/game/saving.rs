@@ -40,6 +40,9 @@ pub(super) struct SavedGame {
     trains: SavedTrains,
     /// the player has been welcomed to Mielno
     in_resort: bool,
+    /// the marker on the map (games saved before there was one have none)
+    #[serde(default)]
+    marker: Option<Vec2>,
 }
 
 /// Where the player is.
@@ -166,6 +169,7 @@ impl Game {
             camera: SavedCamera { mode: self.camera.mode, pitch: self.camera.pitch, zoom: self.camera.zoom },
             trains: SavedTrains { railway: self.world.railway.fingerprint(), trains: self.trains.trains.clone() },
             in_resort: self.in_resort,
+            marker: self.marker,
         }
     }
 
@@ -183,6 +187,7 @@ impl Game {
             self.settings.save();
         }
         self.in_resort = saved.in_resort;
+        self.marker = saved.marker;
 
         self.vehicles = saved.vehicles;
         self.traffic.refill();

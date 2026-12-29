@@ -7,6 +7,7 @@
 //! - `views`: the minimap and the full-screen map
 //! - `railway`: the railway map: the lines, the stations and the trains
 //! - `network`: the map of the Żabka stores to leap to
+//! - `marker`: the marker the player sets on the full-screen maps
 //! - `borders`: the dashed borders of the powiats and gminas
 //! - `places`: the names of the city, the towns, the villages and the districts
 //! - `water`: the names of the lakes and rivers
@@ -16,6 +17,7 @@
 
 mod borders;
 mod labels;
+mod marker;
 mod network;
 mod places;
 mod railway;
@@ -28,6 +30,7 @@ use crate::world::{MapLine, World};
 use borders::{border_lines, BorderLine};
 use macroquad::prelude::*;
 use network::Hologram;
+pub use marker::{draw_pin, MARKER_COLOR};
 pub use network::{Outcome, StoreMap, FLASH};
 pub use railway::TrainMarker;
 use std::collections::HashMap;
@@ -123,6 +126,11 @@ struct View {
 impl View {
     fn to_screen(self, point: Vec2) -> Vec2 {
         (point - self.centre) * self.pixels_per_metre + self.area.center()
+    }
+
+    /// The world point at a point of the screen.
+    fn to_world(self, on_screen: Vec2) -> Vec2 {
+        (on_screen - self.area.center()) / self.pixels_per_metre + self.centre
     }
 
     /// The corners of the world box the view shows.

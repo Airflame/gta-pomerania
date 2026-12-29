@@ -85,6 +85,12 @@ impl Hud {
         self.neon(text, right - width, y, size, color);
     }
 
+    /// Neon text with its middle at `centre`, starting on a whole pixel.
+    pub fn neon_centred(&mut self, text: &str, centre: f32, y: f32, size: f32, color: Color) {
+        let width = self.measure(text, size);
+        self.neon(text, (centre - width * 0.5).round(), y, size, color);
+    }
+
     /// The game logo; `(x, y)` is the start of the baseline of "Pomerania" (scale 1: the HUD size).
     pub fn logo(&mut self, x: f32, y: f32, scale: f32) {
         self.glow("GTA", x + LOGO_GTA_OFFSET.x * scale, y + LOGO_GTA_OFFSET.y * scale, LOGO_GTA_SIZE * scale, CYAN, Face::Hud);

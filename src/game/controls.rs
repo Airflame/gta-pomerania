@@ -203,7 +203,7 @@ impl Game {
     /// Mouse: on foot and inside a train it turns the player and looks up and down (held middle button: looks around
     /// them); in a vehicle it turns the camera round it and up and down, and the camera swings
     /// back behind it when the mouse stands still; the wheel sets the camera's distance. On the
-    /// map it pans and zooms.
+    /// map it pans and zooms, and a right click sets or removes the marker.
     pub(super) fn handle_mouse(&mut self, dt: f32) {
         let mouse = Vec2::from(mouse_position());
         let moved = mouse - self.last_mouse;
@@ -215,6 +215,9 @@ impl Game {
             }
             if is_mouse_button_down(MouseButton::Left) {
                 self.map_pan -= moved / self.hud.map.full_map_scale(self.map_zoom);
+            }
+            if is_mouse_button_pressed(MouseButton::Right) {
+                self.click_marker(mouse);
             }
         } else {
             if wheel != 0.0 {

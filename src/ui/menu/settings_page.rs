@@ -2,6 +2,7 @@
 
 use super::draw::{value_centre, value_left, SLIDER_MARGIN, SLIDER_TEXT_WIDTH, VALUE_WIDTH};
 use crate::settings::Settings;
+use crate::ui::METRES_PER_KM;
 use macroquad::math::{Rect, Vec2};
 
 /// The rows with a value to change (Back follows them).
@@ -14,7 +15,6 @@ const RADIO_VOLUME_ROW: usize = 3;
 const SEASON_ROW: usize = 4;
 /// A share times this is a percentage.
 const PERCENT: f32 = 100.0;
-const METRES_PER_KM: f32 = 1000.0;
 
 /// The ends of the slider's track in the value column of a row (x, in pixels).
 pub(super) fn slider_track(row: Rect) -> (f32, f32) {

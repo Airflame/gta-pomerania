@@ -1,5 +1,6 @@
 use super::pose::{foot_lift, ANKLE_HEIGHT, HIP_HALF_SPAN, HIP_HEIGHT, SHIN_LENGTH, THIGH_LENGTH};
 use super::*;
+use crate::geometry::angle_between;
 
 /// A frame of the game, s.
 const FRAME: f32 = 1.0 / 60.0;
@@ -16,11 +17,6 @@ fn walked(velocity: Vec2, seconds: f32) -> Gait {
         gait.advance(velocity, FRAME);
     }
     gait
-}
-
-/// The change of an angle from `before` to `after`, the short way round, rad.
-fn turned(before: f32, after: f32) -> f32 {
-    (after - before + PI).rem_euclid(TAU) - PI
 }
 
 #[test]
@@ -80,7 +76,7 @@ fn the_stride_follows_the_distance_walked() {
     let before = gait.phase;
     gait.advance(Vec2::new(speed, 0.0), FRAME);
     let expected = speed * FRAME / Stride::at(speed).cycle_length * TAU;
-    assert!((turned(before, gait.phase) - expected).abs() < 1e-3, "{} {expected}", turned(before, gait.phase));
+    assert!((angle_between(before, gait.phase) - expected).abs() < 1e-3, "{} {expected}", angle_between(before, gait.phase));
 }
 
 #[test]
@@ -89,7 +85,7 @@ fn walking_backwards_runs_the_stride_in_reverse() {
     assert!(gait.hip_turn.abs() < 1e-3);
     let before = gait.phase;
     gait.advance(Vec2::new(-2.5, 0.0), FRAME);
-    assert!(turned(before, gait.phase) < 0.0);
+    assert!(angle_between(before, gait.phase) < 0.0);
     // back and to the right: the hips turn to face forward and left
     let gait = walked(Vec2::new(-1.0, 1.0), 2.0);
     assert!((gait.hip_turn + FRAC_PI_2 * 0.5).abs() < 1e-3, "{}", gait.hip_turn);

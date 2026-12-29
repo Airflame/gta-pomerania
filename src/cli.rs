@@ -39,6 +39,8 @@ pub struct Args {
     /// start with the map of the Żabka stores open (`--map zabka`, with `--walk` into a store)
     pub store_map: bool,
     pub map_zoom: Option<f32>,
+    /// the marker set on the map at this latitude, longitude
+    pub marker: Option<(f64, f64)>,
     /// start with a menu open (`--menu`, or `--menu settings` / `save` / `load` on that page of
     /// it, `--menu cars` / `aircraft` for a spawn menu, `--menu title` for the title menu)
     pub menu: Option<StartMenu>,
@@ -130,6 +132,7 @@ pub fn parse_args() -> Args {
         railway_map: false,
         store_map: false,
         map_zoom: None,
+        marker: None,
         menu: None,
         load: None,
         camera: None,
@@ -201,6 +204,7 @@ pub fn parse_args() -> Args {
             }
             "--load" => args.load = next.as_deref().and_then(|text| text.parse::<usize>().ok()).and_then(|number| number.checked_sub(1)),
             "--map-zoom" => args.map_zoom = Some(number(1.0)),
+            "--marker" => args.marker = next.as_deref().and_then(|text| parse_pair(text, &[','])),
             "--throttle" => args.throttle = number(1.0),
             "--steer" => args.steering = number(0.0),
             "--zoom" => args.zoom = number(1.0),

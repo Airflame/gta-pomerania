@@ -14,7 +14,7 @@ use crate::world::World;
 use macroquad::prelude::*;
 use std::cmp::Reverse;
 
-const HELP: &str = "RAILWAY MAP  -  mouse wheel: zoom,  drag: pan,  R: main map,  M: close";
+const HELP: &str = "RAILWAY MAP  -  mouse wheel: zoom,  drag: pan,  right click: marker,  R: main map,  M: close";
 
 /// How a railway line is drawn: its number (empty for the narrow gauge), its colour and how many
 /// lanes it is moved to the right of its track, seen along the way out, to lie beside the lines
@@ -109,7 +109,7 @@ fn line_style(line: &str) -> &'static LineStyle {
 
 impl Hud {
     /// The full-screen railway map, at the zoom and pan of `full_map`.
-    pub fn railway_map(&mut self, world: &World, player: Pose, (zoom, pan): (f32, Vec2), trains: &[TrainMarker]) {
+    pub fn railway_map(&mut self, world: &World, player: Pose, (zoom, pan): (f32, Vec2), trains: &[TrainMarker], marker: Option<Vec2>) {
         let railway = &world.railway;
         let view = self.full_screen_view(player.position + pan, zoom);
         let area = view.area;
@@ -136,11 +136,13 @@ impl Hud {
         }
         let player_on_screen = view.to_screen(player.position);
         occupied.reserve(player_on_screen, player_on_screen, PLAYER_CLEARANCE);
+        view.reserve_marker(marker, &mut occupied);
         let mut names = self.draw_stations(railway, &view, &mut occupied);
         names.extend(self.draw_trains(railway, &view, trains, &mut occupied));
         for name in &names {
             self.neon(&name.text, name.start.x, name.start.y, name.size, name.color);
         }
+        view.draw_marker(marker);
         arrow(player_on_screen, player.heading, FULL_MAP_ARROW_SIZE, PLAYER_ARROW);
         self.draw_legend(&legend, legend_box);
         self.draw_captions(HELP);

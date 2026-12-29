@@ -1,4 +1,4 @@
-//! Drawing over the scene: the HUD while playing (minimap, logo, clock, weather, location,
+//! Drawing over the scene: the HUD while playing (compass, minimap, logo, clock, weather, location,
 //! speedometer, radio station, messages, help), or the full-screen map or railway map; and the menu
 //! over any of them.
 
@@ -60,11 +60,13 @@ const STALL_WARNING: f32 = 1.1;
 /// m/s -> km/h
 pub(super) const KMH_PER_MS: f32 = 3.6;
 /// The radio station tuned to, at the top in the middle: its name (baseline, size) and the song
-/// under it (baseline, size).
-const RADIO_STATION: (f32, f32) = (64.0, 36.0);
-const RADIO_SONG: (f32, f32) = (94.0, 20.0);
-/// Messages: this share of the screen's height down, at this size; they fade in their last second.
+/// under it (baseline, size); below the compass.
+const RADIO_STATION: (f32, f32) = (92.0, 36.0);
+const RADIO_SONG: (f32, f32) = (120.0, 20.0);
+/// Messages: this share of the screen's height down, but below the song of the radio (pixels), at
+/// this size; they fade in their last second.
 const MESSAGE_HEIGHT_SHARE: f32 = 0.18;
+const MIN_MESSAGE_BASELINE: f32 = 162.0;
 const MESSAGE_SIZE: f32 = 28.0;
 /// The map data attribution right of the minimap.
 const ATTRIBUTION: &str = "© OpenStreetMap contributors";
@@ -75,7 +77,7 @@ const ATTRIBUTION_COLOR: Color = Color::from_rgba(220, 200, 240, 170);
 
 /// The help: headings and lines of the controls.
 const HELP_HEADINGS: [&str; 5] = ["CONTROLS", "ON FOOT", "TRAINS", "FLYING", "FLYING SAUCER"];
-const HELP: [&str; 35] = [
+const HELP: [&str; 36] = [
     "CONTROLS",
     "W / S, arrows   accelerate / brake, reverse",
     "A / D           steer",
@@ -90,6 +92,7 @@ const HELP: [&str; 35] = [
     "Shift           sprint (in deep water: swim faster)",
     "E               in a Żabka, at the portal: leap to another Żabka",
     "M               map of Pomerania (R on it: railway map and back)",
+    "Right click     on the map: set or remove the marker on the compass",
     "Esc             pause menu (save, load, settings, quit)",
     "N               spawn a car: hatchback, sedan, estate, van or city bus",
     "J               spawn an aircraft: prop plane, jet or flying saucer",
@@ -128,8 +131,8 @@ const HELP_LINE_SIZE: f32 = 19.0;
 const HELP_TEXT: Color = Color::from_rgba(245, 235, 255, 255);
 
 impl Game {
-    /// Everything drawn over the scene.
-    pub(super) fn draw_overlay(&mut self) {
+    /// Everything drawn over the scene, which is seen along the heading `view_heading`.
+    pub(super) fn draw_overlay(&mut self, view_heading: f32) {
         let (position, heading) = self.player_pose();
         let player = Pose { position, heading };
         // (the minimap is always close enough for them)
@@ -146,25 +149,26 @@ impl Game {
             // (it covers the whole screen)
         } else if self.show_map && self.railway_map {
             let trains = self.train_markers();
-            self.hud.railway_map(&self.world, player, (self.map_zoom, self.map_pan), &trains);
+            self.hud.railway_map(&self.world, player, (self.map_zoom, self.map_pan), &trains, self.marker);
         } else if self.show_map {
-            self.hud.full_map(&self.renderer, &self.world, player, (self.map_zoom, self.map_pan), &others);
+            self.hud.full_map(&self.renderer, &self.world, player, (self.map_zoom, self.map_pan), &others, self.marker);
         } else {
             others.extend(self.train_dots());
-            self.draw_play_hud(player, &others);
+            self.draw_play_hud(player, view_heading, &others);
         }
         self.menu.draw(&mut self.hud, &self.settings);
         self.hud.end_frame();
     }
 
-    /// Minimap, logo, clock, location, speed, messages and help: the HUD while playing.
-    fn draw_play_hud(&mut self, player: Pose, others: &[(Vec2, Color)]) {
+    /// Compass, minimap, logo, clock, location, speed, messages and help: the HUD while playing.
+    fn draw_play_hud(&mut self, player: Pose, view_heading: f32, others: &[(Vec2, Color)]) {
         let (screen_w, screen_h) = (screen_width(), screen_height());
         let minimap_size = (screen_h * MINIMAP_SIZE_SHARE).clamp(MIN_MINIMAP_SIZE, MAX_MINIMAP_SIZE);
-        self.hud.minimap(&self.renderer, (MINIMAP_MARGIN, screen_h - minimap_size - MINIMAP_MARGIN, minimap_size), player, MINIMAP_RANGE, others);
+        self.hud.minimap(&self.renderer, (MINIMAP_MARGIN, screen_h - minimap_size - MINIMAP_MARGIN, minimap_size), player, MINIMAP_RANGE, others, self.marker);
 
         neon::vignette();
 
+        self.draw_compass(view_heading);
         self.hud.logo(LOGO_POSITION.x, LOGO_POSITION.y, 1.0);
         self.hud.neon(&format!("{:.0} FPS", self.fps), FPS_POSITION.x, FPS_POSITION.y, FPS_SIZE, LAVENDER);
         let right = screen_w - RIGHT_MARGIN;
@@ -186,7 +190,7 @@ impl Game {
         if let Some((message, time_left)) = &self.message {
             let alpha = time_left.min(1.0);
             let width = self.hud.measure(message, MESSAGE_SIZE);
-            self.hud.neon(message, (screen_w - width) * 0.5, screen_h * MESSAGE_HEIGHT_SHARE, MESSAGE_SIZE, Color { a: alpha, ..SUNSET });
+            self.hud.neon(message, (screen_w - width) * 0.5, (screen_h * MESSAGE_HEIGHT_SHARE).max(MIN_MESSAGE_BASELINE), MESSAGE_SIZE, Color { a: alpha, ..SUNSET });
         }
         self.draw_portal_hud();
         if self.show_help {

@@ -2,7 +2,7 @@
 //! glyph along a curve, and the screen segments the names already placed take up, which the
 //! next ones keep clear of.
 
-use crate::geometry::closest_point_on_segment;
+use crate::geometry::{angle_between, closest_point_on_segment};
 use macroquad::prelude::*;
 
 /// Names keep clear of each other by this share of their sizes added, measured at this many
@@ -145,7 +145,7 @@ pub(super) fn along_path(glyphs: &[(String, f32)], point_at: &dyn Fn(f32) -> Vec
             return None;
         }
         let angle = tangent.y.atan2(tangent.x);
-        let turn = |from: f32| (angle - from + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+        let turn = |from: f32| angle_between(from, angle);
         if turn(chord_angle).abs() > MAX_BEND || previous_angle.is_some_and(|previous| turn(previous).abs() > MAX_GLYPH_TURN) {
             return None;
         }

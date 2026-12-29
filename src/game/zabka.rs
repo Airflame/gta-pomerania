@@ -4,7 +4,7 @@
 
 use super::person::{Gait, Look, Pose};
 use super::{Game, Inside};
-use crate::geometry::lerp_angle;
+use crate::geometry::{angle_between, lerp_angle};
 use crate::render::{GpuMesh, Renderer};
 use crate::scenery::zabka::{self, Store};
 use crate::ui::map::{Outcome, StoreMap, FLASH};
@@ -131,7 +131,7 @@ impl Game {
             // (attention fades in with nearness, so that they do not snap round)
             let attention = ((NOTICED - towards.length()) / (NOTICED * 0.5)).clamp(0.0, 1.0);
             let wanted = lerp_angle(place.heading, towards.y.atan2(towards.x), attention);
-            let turn = (wanted - place.heading + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+            let turn = angle_between(place.heading, wanted);
             heading += turn.clamp(-MAX_TURN, MAX_TURN);
         }
         let root = Mat4::from_rotation_translation(Quat::from_rotation_y(-heading), Vec3::new(place.position.x, store.floor(), place.position.y));

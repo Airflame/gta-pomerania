@@ -280,6 +280,11 @@ pub fn extent<'a>(points: impl IntoIterator<Item = &'a Vec2>, axis: Vec2) -> (f3
     points.into_iter().fold((f32::MAX, f32::MIN), |(low, high), point| (low.min(point.dot(axis)), high.max(point.dot(axis))))
 }
 
+/// The turn from one angle to another the short way round, radians: -PI..PI.
+pub fn angle_between(from: f32, to: f32) -> f32 {
+    (to - from + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI
+}
+
 /// The angle `fraction` of the way from `from` to `to` (radians), turning the short way round.
 pub fn lerp_angle(from: f32, to: f32, fraction: f32) -> f32 {
     let mut difference = (to - from) % std::f32::consts::TAU;

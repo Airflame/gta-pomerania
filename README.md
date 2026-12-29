@@ -105,6 +105,7 @@ stay at ground level, the line above is raised over them and the passage under i
 | Mouse, wheel | look around the car (the camera swings back behind it when the mouse stands still), camera distance |
 | M | full map of the region (wheel: zoom, drag: pan): the city, towns and villages, and zoomed in the districts and street names; lakes and rivers; the borders of the powiats and gminas |
 | R (on the map) | railway map: only the railway lines, the stations and the trains on their way |
+| Right click (on either map) | set the marker there, or move it; on its pin: remove it |
 | Esc | pause menu: resume, save and load the game, settings (render distance, light distance, mouse sensitivity, radio volume, season, weather; saved to `settings.json`), quit |
 | N | spawn a car in front of you |
 | J | spawn a plane in front of you |
@@ -119,7 +120,7 @@ stay at ground level, the line above is raised over them and the passage under i
 ### Saving the game
 
 A saved game keeps where you are and in what, the parked cars around you, the time, the date and the weather (with the
-season and weather held in the settings, which loading sets again), and every train on the map. The traffic and the
+season and weather held in the settings, which loading sets again), your marker, and every train on the map. The traffic and the
 people in the streets are not kept: they appear anew around you. The games are files in the `saves` folder, beside
 `settings.json`. After an update of the map they still load, but the trains may start afresh; if you were aboard one, you
 then stand beside the track.
@@ -215,7 +216,8 @@ A neon, synthwave take on the real place.
   metal. Windows sit back in the wall behind frames and sills, with curtains, blinds or shelves of goods behind them.
 - **Water.** Clear and turquoise in the shallows, deep blue further out, reflecting the sky, with waves breaking on
   the Baltic beach.
-- **HUD.** Pink and cyan, with a dark neon map of places, streets, water and borders.
+- **HUD.** Pink and cyan, with a dark neon map of places, streets, water and borders. The compass at the top shows
+  which way you look and, once you have set a marker on the map, which way it is and how far in a straight line.
 - **Seasons and weather.** See [docs/seasons-weather.md](docs/seasons-weather.md).
 - **Radio.** Every vehicle has one, playing your own music. See [docs/radio.md](docs/radio.md).
 - **Loading screen.** A comic-style collage of local photos from Wikimedia Commons, rebuilt by
@@ -259,8 +261,8 @@ Each module starts with a comment saying what is in it and how it is divided.
 | `src/environment/` | the sky and the climate: the day and night cycle (`daynight`), the calendar (`season`), and the `weather` (spells, lightning, its look on the sky and the light, rain and snow) |
 | `src/render/` | miniquad renderer: meshes (`mesh`; the uv codes of what is drawn on them: `patterns`), GPU chunks, frustum `culling`, shader uniforms (`draw_uniforms`: those that change from draw to draw), the precipitation pass, the `water` pass (lakes, rivers and the sea with its waves), the `shadows` (cascaded shadow maps of the sun and the moon near the camera, cached maps of theirs out to the light distance, and a cached shadow map for each of the coloured `lights`, which light the scene per pixel; `light_data` hands them to the shader in a float texture and `light_tiles` lists the lights reaching each tile of the screen); GLSL shaders in `src/render/shaders/` (`ground.glsl`: picks the pattern of a ground cover; `nature.glsl`: the natural ones and the foliage; `paving.glsl`: asphalt, slabs, setts and the like; `facades.glsl`: walls, windows, shop fronts, roofs and bark; `patterns.glsl`: what these share; `shadows.glsl` and `lights.glsl`: looking up the shadow maps and adding the lights; `shadow.vert`/`.frag`: the depth-only shadow pass) |
 | `src/vehicle/` | vehicles: kinds, ground contact and collisions; `car` (driving, driving into the water, AI traffic, models), `aircraft` (flight, tractor beam, models, the light of their lamps) and `train` (consists, the `layout` of the cars inside, running on reserved track, the cars' `models` inside and out) |
-| `src/game/` | the game loop: camera, input (`controls`, the mouse `pointer`), walking, wading and swimming (`on_foot`), the jointed and animated `person`, the player's and parked vehicles, `traffic` around the player and the `pedestrians` on the pavements and paths (their routes, what they do about cars, drawing them near and far; both appear at places picked by `spawn_area`), the `trains` (walking about `aboard` them and driving them, the level crossings, the departure boards), the title menu (`title`), where a new game starts (`starting_place`), what a saved game holds and putting it back (`saving`), going through doors (`doors`), the assistant and the portal in the stores (`zabka`), drawing the scene and the HUD (`scene`, `overlay`), the shadow passes (`shadows`) and the lights near the camera (`lights`) |
-| `src/ui/` | the HUD (neon text, logo, fonts, text cache), the window `icon`, the minimap and full map (`map/`: borders, the names of places, lakes, rivers and streets, the `railway` map, and the `network` of Żabka stores as a hologram), the menus (`menu/`: title, pause, `settings_page`, the save `slots`, spawning), the loading screen |
+| `src/game/` | the game loop: camera, input (`controls`, the mouse `pointer`), walking, wading and swimming (`on_foot`), the jointed and animated `person`, the player's and parked vehicles, `traffic` around the player and the `pedestrians` on the pavements and paths (their routes, what they do about cars, drawing them near and far; both appear at places picked by `spawn_area`), the `trains` (walking about `aboard` them and driving them, the level crossings, the departure boards), the title menu (`title`), where a new game starts (`starting_place`), what a saved game holds and putting it back (`saving`), going through doors (`doors`), the `marker` set on the map and the way to it, the assistant and the portal in the stores (`zabka`), drawing the scene and the HUD (`scene`, `overlay`), the shadow passes (`shadows`) and the lights near the camera (`lights`) |
+| `src/ui/` | the HUD (neon text, logo, fonts, text cache), the `compass`, the window `icon`, the minimap and full map (`map/`: borders, the names of places, lakes, rivers and streets, the `railway` map, the player's `marker`, and the `network` of Żabka stores as a hologram), the menus (`menu/`: title, pause, `settings_page`, the save `slots`, spawning), the loading screen |
 | `tools/pbf2json` | separate tool: converts an `.osm.pbf` extract into the game's Overpass-style JSON |
 | `tools/dem` | separate tool: builds `assets/koszalin_dem.bin` from Terrain Tiles |
 | `tools/loading_art` | separate tool: builds the loading screen collage `assets/loading.png` from photos on Wikimedia Commons |
@@ -268,7 +270,7 @@ Each module starts with a comment saying what is in it and how it is divided.
 
 Debug flags for automated screenshots:
 `--screenshot out.png --frames 120 --at 3 --cam far --yaw 90 --zoom 4 --pitch 20 --throttle 1 --steer 0.3 --map --map-zoom 4`
-(`--map railway` opens the railway map, `--map zabka` with `--walk` into a Żabka the map of the stores; `--menu` opens the pause menu, `--menu settings`, `--menu save` or `--menu load` a page of it, `--menu title` the title menu; `--load 2` goes on with the game saved in slot 2; `--loading` takes the screenshot of the loading screen).
+(`--map railway` opens the railway map, `--map zabka` with `--walk` into a Żabka the map of the stores; `--marker 54.2028,16.1974` sets the marker at a latitude and longitude; `--menu` opens the pause menu, `--menu settings`, `--menu save` or `--menu load` a page of it, `--menu title` the title menu; `--load 2` goes on with the game saved in slot 2; `--loading` takes the screenshot of the loading screen).
 The title menu is skipped for screenshots and whenever a flag says where, in what or with which menu open to start.
 `--at` starts at a landmark: 1 Rynek Staromiejski, 2 Dworzec PKP, 3 Amfiteatr, 4 Politechnika (Śniadeckich campus), 5 Góra Chełmska,
 6 Bałtycki Teatr Dramatyczny, 7 Os. Unii Europejskiej, 8 Katedra, 9 Jamno, 0 Mielno (Jezioro Jamno). `--pos 54.2628,16.0560` starts at the road nearest to a
